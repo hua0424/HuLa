@@ -140,7 +140,13 @@
         {{ t('editor.commands.request_id') }}: {{ agentCommands.requestId.value }}
       </small>
       <small v-if="agentCommands.receipt.value?.error" class="block break-words">
-        {{ agentCommands.receipt.value.error }}
+        {{
+          agentCommands.receipt.value.status === 'unknown' &&
+          agentCommands.receipt.value.phase === 'outcome' &&
+          agentCommands.receipt.value.error === 'native_compact_submitted_outcome_unconfirmed'
+            ? agentCommands.receipt.value.text
+            : agentCommands.receipt.value.error
+        }}
       </small>
       <button
         v-if="agentCommands.requestId.value && ['approved', 'accepted', 'unknown'].includes(agentCommands.status.value)"

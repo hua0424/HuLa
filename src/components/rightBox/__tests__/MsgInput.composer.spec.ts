@@ -359,6 +359,78 @@ describe('#503 native command controls', () => {
     expect(wrapper.get('[data-testid="agent-command-cancel"]').text()).toContain('不停止')
     wrapper.unmount()
   })
+  it.each(['first terminal GET', 'reconciliation'])('shows Codex compact detail on %s', async (source) => {
+    commandApi.postAgentCommand.mockImplementation(async (body) =>
+      body.operation === 'invoke'
+        ? { ...body, status: 'accepted', phase: 'accepted' }
+        : {
+            ...body,
+            status: 'completed',
+            catalog: {
+              version: 'v1',
+              framework: 'codex',
+              capabilities: [
+                {
+                  id: 'session.compact',
+                  name: 'Compact',
+                  kind: 'command',
+                  supported: true,
+                  executable: true,
+                  defaultVisibility: 'public',
+                  parameters: []
+                }
+              ]
+            }
+          }
+    )
+    const wrapper = mountInput()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      getInputDom(wrapper).textContent = '/'
+      await wrapper.get('[data-testid="message-input"]').trigger('input')
+      await flushPromises()
+      await wrapper.get('[data-testid="agent-command-session-compact"]').trigger('click')
+      await wrapper.get('[data-testid="send-button"]').trigger('click')
+      await flushPromises()
+
+      const body = commandApi.postAgentCommand.mock.calls[1][0]
+      expect(body).toMatchObject({ operation: 'invoke', capabilityId: 'session.compact' })
+      const late = source === 'reconciliation'
+      const unknown = { ...body, status: 'unknown', phase: 'outcome', receiptRevision: 1 }
+      const receipt = {
+        ...unknown,
+        receiptRevision: late ? 2 : 1,
+        error: 'native_compact_submitted_outcome_unconfirmed',
+        text: '已提交；压缩结果未确认，不会自动重发。'
+      }
+      commandApi.getAgentCommand
+        .mockResolvedValueOnce(late ? { ...unknown, error: 'native_request_failed' } : receipt)
+        .mockResolvedValueOnce(receipt)
+      const expectUnknownReceipt = (detail: string) => {
+        expect(wrapper.get('[data-testid="agent-command-status"]').text()).toBe(zhEditor.commands.unknown)
+        const menu = wrapper.get('[data-testid="agent-command-menu"]')
+        expect(menu.text()).toContain(body.requestId)
+        expect(menu.text()).toContain(detail)
+        expect(menu.text()).not.toContain(receipt.error)
+      }
+
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(commandApi.getAgentCommand).toHaveBeenCalledExactlyOnceWith(body.requestId)
+      expectUnknownReceipt(late ? 'native_request_failed' : receipt.text)
+
+      await wrapper.get('[data-testid="agent-command-reconcile"]').trigger('click')
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(commandApi.getAgentCommand.mock.calls).toEqual([[body.requestId], [body.requestId]])
+      expectUnknownReceipt(receipt.text)
+      expect(commandApi.postAgentCommand).toHaveBeenCalledTimes(2)
+      expect(sendMock).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+      commandApi.getAgentCommand.mockReset()
+    }
+  })
   it.each(['desktop', 'web', 'android'])(
     '%s searches native models, validates and explicitly selects disconnected entries',
     async (surface) => {
