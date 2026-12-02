@@ -396,6 +396,59 @@ it.each([false, true])(
   }
 )
 
+it.each(['approved', 'rejected', 'expired', 'invalidated'])(
+  'does not relock the composer when the original pending POST arrives after %s WS',
+  async (approvalStatus) => {
+    const mounted = await setup()
+    mounted.editor.value.textContent = '/'
+    await mounted.commands.input()
+    mounted.commands.select(mounted.commands.capabilities.value[0])
+    let resolvePost!: (result: unknown) => void
+    api.postAgentCommand.mockImplementationOnce((body: AgentCommandRequest) => {
+      submitted = body
+      return new Promise((resolve) => {
+        resolvePost = resolve
+      })
+    })
+    const send = mounted.commands.send()
+    await flush()
+    const body = submitted
+    const expiresAt = Date.now() + 60_000
+    const { useMitt } = await import('../useMitt')
+    const { WsResponseMessageType } = await import('@/services/wsType')
+    const notify = (callerUid: string) =>
+      useMitt.emit(WsResponseMessageType.COMMAND_APPROVAL_RESULT, {
+        _sessionBinding: identity,
+        requestId: body.requestId,
+        roomId: body.roomId,
+        aiclawUid: body.aiclawUid,
+        callerUid,
+        approvalStatus
+      })
+    notify('22')
+    expect(mounted.commands.status.value).toBe('loading')
+    notify('11')
+    expect(mounted.commands.status.value).toBe(approvalStatus)
+    expect(mounted.commands.approvalLocked.value).toBe(false)
+
+    resolvePost({ ...body, status: 'pending', approvalStatus: 'pending', expiresAt })
+    await send
+    expect(mounted.commands.approvalLocked.value).toBe(false)
+    expect(mounted.commands.approvalExpiresAt.value).toBeUndefined()
+    expect(mounted.commands.status.value).toBe(approvalStatus)
+    expect(mounted.commands.requestId.value).toBe(body.requestId)
+    expect(api.postAgentCommand.mock.calls.filter(([request]) => request.operation === 'invoke')).toHaveLength(1)
+
+    if (approvalStatus === 'approved') {
+      expect(mounted.commands.receipt.value?.phase).toBe('dispatch')
+      await mounted.commands.reconcile()
+      expect(api.getAgentCommand).toHaveBeenCalledWith(body.requestId)
+      expect(mounted.commands.receipt.value?.phase).toBe('outcome')
+      expect(mounted.commands.status.value).toBe('completed')
+    }
+  }
+)
+
 it.each([false, true])(
   'keeps pending polling and approved WS monotonic across real input/IME (%s)',
   async (composing) => {

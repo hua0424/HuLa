@@ -182,12 +182,23 @@ export function useAgentCommands(
     unlockCommandApproval(uid, roomId, data.requestId)
     // Approval events cannot erase a verified native ACK or execution outcome.
     if (receipt.value?.phase === 'accepted' || receipt.value?.phase === 'outcome') return
-    if (receipt.value) {
+    // The bound decision may precede the original pending POST response. Keep that approval-only evidence.
+    const previous =
+      receipt.value ??
+      (trackedRequest?.operation === 'invoke'
+        ? {
+            requestId: data.requestId,
+            roomId,
+            aiclawUid: trackedRequest.aiclawUid,
+            operation: trackedRequest.operation
+          }
+        : undefined)
+    if (previous) {
       receipt.value =
         data.approvalStatus === 'approved'
-          ? { ...receipt.value, approvalStatus: 'approved', status: 'accepted', phase: 'dispatch', error: undefined }
+          ? { ...previous, approvalStatus: 'approved', status: 'accepted', phase: 'dispatch', error: undefined }
           : {
-              ...receipt.value,
+              ...previous,
               approvalStatus: data.approvalStatus,
               status: 'noop',
               phase: 'approval',
