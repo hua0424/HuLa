@@ -158,6 +158,148 @@ it('blocks missing model parameters then sends the exact disconnected native pai
   })
 })
 
+const openClawModelCapability = {
+  ...setModel,
+  scope: 'conversation' as const,
+  source: 'model',
+  permission: 'open' as const
+}
+const openClawModel = { providerId: 'gateway', modelId: 'chosen', label: 'Chosen', connected: true }
+const openClawModelRows = [
+  openClawModel,
+  ...Array.from({ length: 100 }, (_, n) => ({ ...openClawModel, modelId: `model-${String(n).padStart(2, '0')}` }))
+]
+
+it('uses the OpenClaw model snapshot version from the same menu scope across pages and submit', async () => {
+  vi.useFakeTimers()
+  const { editor, commands } = setup()
+  const scope = '1'.repeat(64)
+  const version = `openclaw-models:${scope}:${'3'.repeat(64)}`
+  const rows = openClawModelRows
+  const effect = { kind: 'model', providerId: 'gateway', modelId: 'chosen', effective: 'next_request' }
+  const capability = { ...openClawModelCapability, permission: 'approval_required' as const }
+  api.postAgentCommand.mockImplementation(async (body) => {
+    const { requestId, roomId, aiclawUid, operation } = body
+    const receipt = { requestId, roomId, aiclawUid, operation }
+    if (operation === 'invoke')
+      return { ...receipt, status: 'pending', approvalStatus: 'pending', expiresAt: Date.now() + 60_000 }
+    const targeted = body.capabilityId === 'model.set'
+    const offset = body.parameters?.offset ?? 0
+    return {
+      ...receipt,
+      status: 'completed',
+      catalog: {
+        framework: 'openclaw',
+        runtimeVersion: '2026.6.5',
+        capabilities: [capability],
+        version: targeted ? version : `openclaw-menu:${scope}:${'2'.repeat(64)}`,
+        ...(targeted && {
+          models: {
+            items: rows.slice(offset, offset + 100),
+            total: rows.length,
+            offset,
+            ...(offset === 0 ? { nextOffset: 100 } : {})
+          }
+        })
+      }
+    }
+  })
+  editor.value.textContent = '/'
+  await commands.input()
+  commands.select(commands.capabilities.value[0])
+  await commands.searchModels()
+  expect(commands.models.value).toMatchObject({ items: rows.slice(0, 100), offset: 0, nextOffset: 100 })
+  commands.chooseModel(commands.models.value!.items[0])
+  await commands.searchModels(100)
+  expect(commands.models.value).toEqual({ items: rows.slice(100), offset: 100, total: rows.length })
+  expect(api.postAgentCommand.mock.calls.filter(([body]) => body.operation === 'invoke')).toHaveLength(0)
+  expect(commands.receipt.value?.effect).toBeUndefined()
+  await commands.send()
+  expect(commands.approvalLocked.value).toBe(true)
+  expect(commands.receipt.value).toMatchObject({ status: 'pending', approvalStatus: 'pending' })
+  expect(commands.receipt.value?.effect).toBeUndefined()
+  const [{ requestId, roomId, aiclawUid, operation }] = api.postAgentCommand.mock.calls.at(-1)!
+  api.getAgentCommand.mockResolvedValueOnce({
+    requestId,
+    roomId,
+    aiclawUid,
+    operation,
+    status: 'completed',
+    phase: 'outcome',
+    generation: '1',
+    receiptRevision: 1,
+    approvalStatus: 'approved',
+    nativeRef: { sessionId: 'test-openclaw-session' },
+    effect
+  })
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(api.getAgentCommand).toHaveBeenCalledWith(requestId)
+  expect(commands.approvalLocked.value).toBe(false)
+  expect(commands.receipt.value?.effect).toEqual(effect)
+  expect(api.postAgentCommand.mock.calls.filter(([body]) => body.operation === 'invoke').map(([body]) => body)).toEqual(
+    [
+      expect.objectContaining({
+        capabilityId: 'model.set',
+        catalogVersion: version,
+        parameters: { providerId: 'gateway', modelId: 'chosen' }
+      })
+    ]
+  )
+})
+
+it.each(['digest scope', 'menu capability scope', 'page capability scope', 'policy', 'later-page'])(
+  'never submits an OpenClaw model from a changed %s',
+  async (change) => {
+    const { editor, commands } = setup()
+    const scope = '1'.repeat(64)
+    const rows = openClawModelRows
+    api.postAgentCommand.mockImplementation(async (body) => {
+      const { requestId, roomId, aiclawUid, operation } = body
+      const receipt = { requestId, roomId, aiclawUid, operation }
+      if (operation === 'invoke') return { ...receipt, status: 'failed', phase: 'outcome', error: 'catalog_stale' }
+      const targeted = body.capabilityId === 'model.set'
+      const offset = body.parameters?.offset ?? 0
+      const pageScope = change === 'digest scope' ? '2'.repeat(64) : scope
+      const wrongScope = change === (targeted ? 'page capability scope' : 'menu capability scope')
+      const capability = wrongScope ? { ...openClawModelCapability, scope: 'instance' } : openClawModelCapability
+      return {
+        ...receipt,
+        status: 'completed',
+        catalog: {
+          framework: 'openclaw',
+          runtimeVersion: '2026.6.5',
+          capabilities: targeted && change === 'policy' ? [] : [capability],
+          version: targeted
+            ? `openclaw-models:${pageScope}:${(offset ? '4' : '3').repeat(64)}`
+            : `openclaw-menu:${scope}:${'2'.repeat(64)}`,
+          ...(targeted && {
+            models: {
+              items: rows.slice(offset, offset + 100),
+              total: rows.length,
+              offset,
+              ...(offset === 0 ? { nextOffset: 100 } : {})
+            }
+          })
+        }
+      }
+    })
+    editor.value.textContent = '/'
+    await commands.input()
+    commands.select(commands.capabilities.value[0])
+    await commands.searchModels()
+    if (change === 'later-page') {
+      expect(commands.models.value?.items).toEqual(rows.slice(0, 100))
+      commands.chooseModel(commands.models.value!.items[0])
+      await commands.searchModels(100)
+    }
+    expect(commands.modelStatus.value).toBe('catalog_stale')
+    expect(commands.models.value).toBeUndefined()
+    expect(commands.selectedModel.value).toBeUndefined()
+    expect(await commands.send()).toBe(true)
+    expect(api.postAgentCommand.mock.calls.filter(([body]) => body.operation === 'invoke')).toHaveLength(0)
+  }
+)
+
 it.each(['budget', 'network'])(
   'retains verified native acceptance after %s and explicitly reconciles without POST',
   async (failure) => {
