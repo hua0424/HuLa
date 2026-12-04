@@ -14,6 +14,7 @@ import { useChatStore } from '@/stores/chat.ts'
 import { useGlobalStore } from '@/stores/global.ts'
 import { useGroupStore } from '@/stores/group.ts'
 import { useSettingStore } from '@/stores/setting.ts'
+import { useUserStore } from '@/stores/user'
 import { useMessageSender } from '@/hooks/useMessageSender'
 import { getSendBlockReason } from '@/utils/MessageSender'
 import { createRequestId, getCurrentBootAttempt, logBoot } from '@/utils/bootAttempt'
@@ -23,7 +24,7 @@ import { processClipboardImage } from '@/utils/ImageUtils.ts'
 import { getReplyContent } from '@/utils/MessageReply.ts'
 import { isPathUploadFile, isVideoUploadFile, type PathUploadFile, type UploadFile } from '@/utils/FileType'
 import { getMimeTypeFromExtension } from '@/utils/Formatting.ts'
-import { isMac, isMobile, isWindows } from '@/utils/PlatformConstants'
+import { isMac, isMobile, isWeb, isWindows } from '@/utils/PlatformConstants'
 import { type SelectionRange, useCommon } from './useCommon.ts'
 import { globalFileUploadQueue } from './useFileUploadQueue.ts'
 import { useTrigger } from './useTrigger'
@@ -91,6 +92,7 @@ export const useMsgInput = (messageInputDom: Ref) => {
   const chatStore = useChatStore()
   const globalStore = useGlobalStore()
   const { triggerInputEvent, insertNode, getMessageContentType, getEditorRange, imgPaste, reply, userUid } = useCommon()
+  const webUser = isWeb() ? useUserStore() : undefined
   const agentCommands = useAgentCommands(
     messageInputDom,
     () => ({
@@ -99,7 +101,8 @@ export const useMsgInput = (messageInputDom: Ref) => {
       group: chatStore.isGroup
     }),
     isAiclaw,
-    () => String(userUid.value || '')
+    () => String(userUid.value || ''),
+    { webCredentials: webUser ? () => webUser.userInfo : undefined }
   )
   const { getCursorSelectionRange, updateSelectionRange, focusOn } = useCursorManager()
 

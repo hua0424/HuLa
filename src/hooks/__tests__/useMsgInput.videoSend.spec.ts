@@ -76,6 +76,7 @@ vi.mock('@/hooks/useUpload', () => ({
 }))
 
 vi.mock('@/utils/PlatformConstants', () => ({
+  isWeb: () => false,
   isMac: vi.fn().mockReturnValue(false),
   isMobile: vi.fn().mockReturnValue(false),
   isWindows: vi.fn().mockReturnValue(true)

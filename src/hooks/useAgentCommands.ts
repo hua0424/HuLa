@@ -18,6 +18,7 @@ import {
   unlockCommandApproval
 } from '@/hooks/useAgentApproval'
 import { eventSession, sameSession, sessionBinding } from '@/services/sessionBinding'
+import { useWebCommandSession } from '@/services/webCommandSession'
 import { useMitt } from '@/hooks/useMitt'
 import { WsResponseMessageType, type CommandApprovalPayload } from '@/services/wsType'
 
@@ -29,8 +30,34 @@ export function useAgentCommands(
   editor: Ref<HTMLElement | undefined>,
   session: () => Target,
   isAgent: (uid: string) => boolean,
-  userId: () => string = () => ''
+  userId: () => string = () => '',
+  scope?: { webCredentials?: () => { uid?: string | number; token?: string } | undefined }
 ) {
+  const webSession = scope?.webCredentials && useWebCommandSession(scope.webCredentials)
+  const bindingFor = () => (webSession ? (webSession.verified.value?.binding ?? null) : sessionBinding.value)
+  const approvalLock = (roomId = session().roomId) => {
+    const binding = bindingFor()
+    if (webSession && !binding) return
+    return commandApprovalLock(userId(), roomId, binding)
+  }
+  const webStorage = () => {
+    if (!webSession?.verified.value?.persistent) return
+    try {
+      return window.sessionStorage
+    } catch {
+      // A browser can disable storage while a chat is mounted.
+    }
+  }
+  const remember = (
+    binding: ReturnType<typeof bindingFor>,
+    uid: string,
+    group: boolean,
+    body: AgentCommandRequest,
+    result?: AgentCommandResult
+  ) => {
+    const storage = webStorage()
+    if (!webSession || storage) saveCommandRecovery(binding, uid, group, body, result, storage)
+  }
   const mentions = new WeakMap<Element, string>()
   const catalog = shallowRef<AgentCatalog>()
   const selected = shallowRef<Intent & { capability: AgentCapability }>()
@@ -127,17 +154,21 @@ export function useAgentCommands(
     invalidate()
     status.value = ''
   }
-  const approvalLocked = computed(() => !!commandApprovalLock(userId(), session().roomId))
-  const approvalExpiresAt = computed(() => commandApprovalLock(userId(), session().roomId)?.expiresAt)
+  const approvalLocked = computed(() => !!approvalLock())
+  const approvalExpiresAt = computed(() => approvalLock()?.expiresAt)
+  watch(approvalExpiresAt, (value, previous) => {
+    if (value === undefined && previous !== undefined && previous <= Date.now() && status.value === 'pending') {
+      status.value = 'unknown'
+    }
+  })
   function restoreApprovalLock() {
     const s = session()
-    const saved = commandRecovery(userId(), s.roomId)
-    if (
-      saved &&
-      saved.group === s.group &&
-      isAgent(saved.receipt.aiclawUid) &&
-      (s.group || s.aiclawUid === saved.receipt.aiclawUid)
-    ) {
+    const binding = bindingFor()
+    const storage = webStorage()
+    if (webSession && !storage) return
+    const saved = commandRecovery(userId(), s.roomId, binding, storage)
+    // Recovery is a read of a submitted request, not authority to invoke a cached member.
+    if (saved && saved.group === s.group && (s.group || s.aiclawUid === saved.receipt.aiclawUid)) {
       const result = saved.receipt
       trackedRequest = {
         requestId: result.requestId,
@@ -150,7 +181,7 @@ export function useAgentCommands(
       status.value = saved.observed ? receiptStatus(result) : 'unknown'
       if (result.status === 'pending' && result.approvalStatus === 'pending') {
         if (result.expiresAt && result.expiresAt > Date.now()) {
-          lockCommandApproval(userId(), result.roomId, result.requestId, result.expiresAt)
+          lockCommandApproval(userId(), result.roomId, result.requestId, result.expiresAt, binding)
         } else status.value = 'unknown'
       }
       // Never restore a selection/parameters, replay POST, or replace a draft.
@@ -158,13 +189,19 @@ export function useAgentCommands(
       return
     }
     // Older mounted locks have no persisted execution metadata.
-    if (!sessionBinding.value) {
-      const lock = commandApprovalLock(userId(), s.roomId)
+    if (!binding) {
+      const lock = approvalLock(s.roomId)
       if (lock) {
         requestId.value = lock.requestId
         status.value = 'pending'
       }
     }
+  }
+  let reconnectRequest: AgentCommandRequest | undefined
+  const refreshTracked = () => {
+    if (!trackedRequest) return
+    if (busy.value) reconnectRequest = trackedRequest
+    else void reconcile()
   }
   const approvalResult = (data: CommandApprovalPayload) => {
     if (!data?.requestId || data.approvalStatus === 'pending') return
@@ -178,10 +215,16 @@ export function useAgentCommands(
       (trackedRequest && String(data.aiclawUid) !== trackedRequest.aiclawUid)
     )
       return
+    if (webSession) {
+      // Web WS events are hints only; the authenticated GET decides whether to unlock.
+      refreshTracked()
+      return
+    }
     // Only this identity/room/agent/request can release the current input lock.
     unlockCommandApproval(uid, roomId, data.requestId)
-    // Approval events cannot erase a verified native ACK or execution outcome.
-    if (receipt.value?.phase === 'accepted' || receipt.value?.phase === 'outcome') return
+    // Approval events cannot erase verified delivery, native ACK or execution outcome.
+    const phase = receipt.value?.phase
+    if (phase === 'delivered' || phase === 'accepted' || phase === 'outcome') return
     // The bound decision may precede the original pending POST response. Keep that approval-only evidence.
     const previous =
       receipt.value ??
@@ -218,24 +261,39 @@ export function useAgentCommands(
     }
   }
   const reconnected = (data: unknown) => {
-    if (sessionBinding.value && !sameSession(eventSession(data) ?? null, sessionBinding.value)) return
+    if (webSession) {
+      if (!webSession.verified.value) {
+        void webSession.ensure()
+        return
+      }
+    } else if (!sessionBinding.value || !sameSession(eventSession(data) ?? null, sessionBinding.value)) return
     if (!trackedRequest) restoreApprovalLock()
-    else void reconcile()
+    else refreshTracked()
   }
+  watch(busy, (waiting) => {
+    if (waiting) return
+    const pending = reconnectRequest
+    reconnectRequest = undefined
+    if (pending && pending === trackedRequest) void reconcile()
+  })
   useMitt.on(WsResponseMessageType.COMMAND_APPROVAL_RESULT, approvalResult)
-  useMitt.on(WsResponseMessageType.ONLINE, reconnected)
+  useMitt.on(WsResponseMessageType.COMMAND_TRANSPORT_RECONNECTED, reconnected)
+  if (webSession) window.addEventListener('online', reconnected)
   onScopeDispose(() => {
+    if (webSession) window.removeEventListener('online', reconnected)
     forgetRequest()
     epoch++
     useMitt.off(WsResponseMessageType.COMMAND_APPROVAL_RESULT, approvalResult)
-    useMitt.off(WsResponseMessageType.ONLINE, reconnected)
+    useMitt.off(WsResponseMessageType.COMMAND_TRANSPORT_RECONNECTED, reconnected)
   })
 
   const receiptStatus = (result?: AgentCommandResult) => {
     if (result?.status === 'pending' && result.expiresAt && result.expiresAt <= Date.now()) return 'unknown'
     if (result?.status === 'accepted') {
       if (result.phase === 'accepted') return 'accepted'
-      return result.approvalStatus === 'approved' ? 'approved' : 'unknown'
+      if (result.phase === 'delivered') return 'delivered'
+      if (result.approvalStatus === 'approved') return 'approved'
+      return result.phase === 'dispatch' ? 'dispatching' : 'unknown'
     }
     if (result?.status === 'noop' && result.approvalStatus && result.approvalStatus !== 'approved') {
       return result.approvalStatus
@@ -252,13 +310,17 @@ export function useAgentCommands(
     // A new menu lookup must not take ownership away from the submitted invocation.
     const primary =
       options.page === undefined && (body.operation === 'invoke' || trackedRequest?.operation !== 'invoke')
-    const binding = sessionBinding.value
+    const binding = bindingFor()
+    const webOrigin = webSession?.verified.value?.origin
+    const origin = webOrigin ?? binding
     const uid = userId()
+    if ((scope || binding) && (!uid || binding?.uid !== uid || (webSession && !webOrigin?.isCurrent()))) return
+    const queryResult = () => (origin ? getAgentCommand(body.requestId, origin) : getAgentCommand(body.requestId))
     const s = { ...session() }
-    const current = (query = !!options.reconcile) => {
-      if (uid !== userId() || !sameSession(binding, sessionBinding.value)) return false
-      // Only the same submitted invocation owns its GET, independently of editor/menu epochs.
-      if (query && primary && body.operation === 'invoke')
+    const current = () => {
+      if (uid !== userId() || !sameSession(binding, bindingFor()) || (webOrigin && !webOrigin.isCurrent())) return false
+      // A submitted invocation owns both its POST receipt and same-ID GET, not the editor.
+      if (primary && body.operation === 'invoke')
         return (
           trackedRequest === body &&
           requestId.value === body.requestId &&
@@ -279,11 +341,11 @@ export function useAgentCommands(
       trackedRequest = body
       trackedIntent = intent
       receipt.value = undefined
-      saveCommandRecovery(binding, uid, s.group, body)
+      remember(binding, uid, s.group, body)
     }
-    const consume = (incoming: AgentCommandResult | undefined, query = !!options.reconcile) => {
-      if (!current(query)) return false
-      const result = incoming && normalizeCommandReceipt(incoming)
+    const consume = (incoming: AgentCommandResult | undefined) => {
+      if (!current()) return false
+      let result = incoming && normalizeCommandReceipt(incoming)
       if (
         !result ||
         result.requestId !== body.requestId ||
@@ -309,54 +371,76 @@ export function useAgentCommands(
         )
           return false
         if (confirmed.status === 'unknown' && result.status === 'accepted') return false
-        if (!['accepted', 'unknown'].includes(confirmed.status)) return false
-        // A delayed dispatch observation cannot erase a proven native ACK.
-        if (confirmed.phase === 'accepted' && result.status === 'accepted' && result.phase !== 'accepted') return false
+        if (!['accepted', 'unknown'].includes(confirmed.status)) {
+          if (
+            !options.reconcile ||
+            confirmed.status !== result.status ||
+            confirmed.phase !== result.phase ||
+            confirmed.approvalStatus !== result.approvalStatus ||
+            confirmed.receiptRevision !== result.receiptRevision
+          )
+            return false
+        }
+        // Same-state GET may restore details not stored locally; absent details cannot erase evidence.
+        if (confirmed.status === result.status && confirmed.phase === result.phase) {
+          result = {
+            ...result,
+            error: result.error ?? confirmed.error,
+            text: result.text ?? confirmed.text,
+            effect: result.effect ?? confirmed.effect
+          }
+        }
+        // Neither delayed dispatch nor delivery can erase stronger evidence for the same ID.
+        if (result.status === 'accepted') {
+          if (confirmed.phase === 'accepted' && result.phase !== 'accepted') return false
+          if (confirmed.phase === 'delivered' && result.phase !== 'delivered' && result.phase !== 'accepted')
+            return false
+        }
       }
       confirmed = result
       if (primary) {
         receipt.value = result
         status.value = receiptStatus(result)
-        saveCommandRecovery(binding, uid, s.group, body, result)
+        remember(binding, uid, s.group, body, result)
         if (result.status === 'pending' && result.approvalStatus === 'pending' && result.expiresAt) {
-          lockCommandApproval(userId(), body.roomId, result.requestId, result.expiresAt)
+          lockCommandApproval(uid, body.roomId, result.requestId, result.expiresAt, binding)
         } else if (result.approvalStatus && result.approvalStatus !== 'pending') {
-          unlockCommandApproval(userId(), body.roomId, result.requestId)
+          unlockCommandApproval(uid, body.roomId, result.requestId, binding)
         }
       }
       return true
     }
+    const pendingHere = () => current() && approvalLock(body.roomId)?.requestId === body.requestId
     const pollPending = () => {
+      if (!pendingHere()) return
       stopApprovalPoll()
       approvalPollTimer = setTimeout(async () => {
         approvalPollTimer = undefined
-        if (!current(true) || !commandApprovalLock(userId(), body.roomId)) return
+        if (!pendingHere()) return
         try {
-          const next = await getAgentCommand(body.requestId)
-          if (!consume(next, true)) return
-          if (
-            next?.status === 'pending' &&
-            next.approvalStatus === 'pending' &&
-            commandApprovalLock(userId(), body.roomId)
-          )
-            pollPending()
+          consume(await queryResult())
         } catch {
-          // 网络失败不制造终态；锁到期或 WS/GET 成功前继续按服务端真相重试。
-          if (current(true) && commandApprovalLock(userId(), body.roomId)) pollPending()
+          // A transport failure does not decide the outcome or extend the server deadline.
         }
+        pollPending()
       }, 2_000)
     }
     try {
-      let result = options.reconcile ? await getAgentCommand(body.requestId) : await postAgentCommand(body)
-      if (!consume(result)) return
+      let result = options.reconcile
+        ? await queryResult()
+        : await (origin ? postAgentCommand(body, origin) : postAgentCommand(body))
+      if (!consume(result)) {
+        if (primary && options.reconcile) pollPending()
+        return
+      }
       // WS 可能丢失；pending 期间用有界 GET 兜底，批准/拒绝/过期后立即解锁。
       if (primary && result?.status === 'pending' && result.approvalStatus === 'pending') pollPending()
       // Bounded GET only; native work continues after the UI stops waiting.
       for (let attempt = 0; !options.reconcile && result?.status === 'accepted' && attempt < 10; attempt++) {
         await new Promise((resolve) => setTimeout(resolve, 1000))
-        if (!current(true)) return
-        result = await getAgentCommand(body.requestId)
-        if (!consume(result, true)) return
+        if (!current()) return
+        result = await queryResult()
+        if (!consume(result)) return
       }
       return confirmed
     } catch (error) {
@@ -366,14 +450,10 @@ export function useAgentCommands(
       // AiclawCommandPolicyService.DENIED_CLOSED/DENIED_APPROVAL 同一常量源（含后缀 :capabilityId），改动需两侧同步。
       const denied = error instanceof Error ? error.message : String(error ?? '')
       if (denied.includes('command_policy_denied_')) throw error
+      if (primary && options.reconcile) pollPending()
       return undefined
     } finally {
-      if (
-        current(!!options.reconcile || receipt.value?.requestId === body.requestId) &&
-        primary &&
-        requestId.value === body.requestId
-      )
-        status.value = receiptStatus(receipt.value)
+      if (current() && primary && requestId.value === body.requestId) status.value = receiptStatus(receipt.value)
     }
   }
 
@@ -428,6 +508,14 @@ export function useAgentCommands(
     const current = target()
     if (!current) return
     const generation = epoch
+    if (webSession) {
+      const verified = await webSession.ensure()
+      if (generation !== epoch || !same(current, target())) return
+      if (!verified?.origin.isCurrent()) {
+        status.value = 'unknown'
+        return
+      }
+    }
     busy.value = true
     status.value = 'loading'
     try {
@@ -674,7 +762,20 @@ export function useAgentCommands(
     },
     { flush: 'sync' }
   )
-  restoreApprovalLock()
+  if (webSession) {
+    watch(
+      webSession.verified,
+      (next, previous) => {
+        if (previous) {
+          forgetRequest()
+          cancel()
+        }
+        if (next) restoreApprovalLock()
+      },
+      { flush: 'sync' }
+    )
+    void webSession.ensure()
+  } else restoreApprovalLock()
   return {
     capabilities,
     selected,

@@ -17,9 +17,14 @@ const loginMocks = vi.hoisted(() => ({
   resetLoginState: vi.fn().mockResolvedValue(undefined),
   logout: vi.fn().mockResolvedValue(undefined)
 }))
-vi.mock('@/hooks/useLogin', () => ({
-  useLogin: () => loginMocks
+const webAuth = vi.hoisted(() => ({ epoch: 0 }))
+const beginWebLogoutMock = vi.hoisted(() => vi.fn(() => ++webAuth.epoch))
+vi.mock('@/hooks/useLogin', () => ({ useLogin: () => loginMocks }))
+vi.mock('@/services/webSocketWeb', () => ({ beginWebLogout: beginWebLogoutMock }))
+vi.mock('@/services/webCommandAuth', () => ({
+  isCurrentWebCommandAuth: (epoch: number) => webAuth.epoch === epoch
 }))
+const activeWebIdentity = { uid: '11', client: 'browser' }
 
 const settingStoreMock = vi.hoisted(() => ({
   toggleLogin: vi.fn(),
@@ -48,13 +53,14 @@ const showDialogMock = vi.hoisted(() => vi.fn())
 vi.mock('vant', () => ({ showDialog: showDialogMock }))
 vi.mock('vant/es/dialog/style', () => ({}))
 
-import { handleSessionExpired } from '@/utils/sessionExpired'
+import { handleSessionExpired, handleWebSessionExpired, handleWebTokenExpired } from '@/utils/sessionExpired'
 
 describe('handleSessionExpired（REQ-017 #198 跳登录重鉴）', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     platform.isMobile = false
     platform.isWeb = false
+    webAuth.epoch = 0
   })
 
   it('桌面端：先递交 sessionExpired 载荷给登录窗，再走 logout → resetLoginState → logout 序列', async () => {
@@ -98,6 +104,65 @@ describe('handleSessionExpired（REQ-017 #198 跳登录重鉴）', () => {
     expect(routerReplaceMock).toHaveBeenCalledWith('/mobile/login')
     expect(showDialogMock).not.toHaveBeenCalled()
     expect(sendWindowPayloadMock).not.toHaveBeenCalled()
+  })
+
+  it('accepts the current Web user’s HTTP expiry without an event client', async () => {
+    platform.isWeb = true
+
+    await handleWebTokenExpired({ uid: '11' }, activeWebIdentity)
+
+    expect(beginWebLogoutMock).toHaveBeenCalledTimes(1)
+    expect(loginMocks.logout).toHaveBeenCalledWith(1)
+    expect(routerReplaceMock).toHaveBeenCalledWith('/mobile/login')
+  })
+
+  it('ignores a Web expiry for a different user or an explicit different client', async () => {
+    platform.isWeb = true
+
+    await handleWebTokenExpired({ uid: '12' }, activeWebIdentity)
+    await handleWebTokenExpired({ uid: '11', client: 'another-device' }, activeWebIdentity)
+
+    expect(beginWebLogoutMock).not.toHaveBeenCalled()
+    expect(loginMocks.logout).not.toHaveBeenCalled()
+  })
+
+  it('suspends expired Web auth immediately and does not reset a login started before the async cleanup', async () => {
+    platform.isWeb = true
+    const expired = handleSessionExpired()
+    expect(beginWebLogoutMock).toHaveBeenCalledTimes(1)
+
+    webAuth.epoch++
+    await expired
+
+    expect(loginMocks.resetLoginState).not.toHaveBeenCalled()
+    expect(loginMocks.logout).not.toHaveBeenCalled()
+    expect(routerReplaceMock).not.toHaveBeenCalled()
+  })
+
+  it('does not navigate or change settings when a new login supersedes expiration during logout', async () => {
+    platform.isWeb = true
+    loginMocks.logout.mockImplementationOnce(async () => {
+      webAuth.epoch++
+    })
+
+    await handleSessionExpired()
+
+    expect(loginMocks.logout).toHaveBeenCalledWith(1)
+    expect(settingStoreMock.toggleLogin).not.toHaveBeenCalled()
+    expect(routerReplaceMock).not.toHaveBeenCalled()
+  })
+
+  it('ignores stale scoped expiry and runs only one teardown for the current origin', async () => {
+    platform.isWeb = true
+    await handleWebSessionExpired(() => false)
+    expect(beginWebLogoutMock).not.toHaveBeenCalled()
+
+    const current = () => webAuth.epoch === 0
+    await Promise.all([handleWebSessionExpired(current), handleWebSessionExpired(current), handleSessionExpired()])
+
+    expect(beginWebLogoutMock).toHaveBeenCalledTimes(1)
+    expect(loginMocks.logout).toHaveBeenCalledTimes(1)
+    expect(routerReplaceMock).toHaveBeenCalledTimes(1)
   })
 
   it('重入安全：并发两次触发只执行一次登出序列', async () => {

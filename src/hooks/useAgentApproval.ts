@@ -20,10 +20,8 @@ export type CommandApprovalLock = {
 const locks = reactive(new Map<string, CommandApprovalLock>())
 const timers = new Map<string, ReturnType<typeof setTimeout>>()
 
-const lockKey = (userId: string, roomId: string) => {
-  const binding = sessionBinding.value
-  return JSON.stringify([binding?.backendKey, binding?.uid, binding?.sessionEpoch, userId, roomId])
-}
+const lockKey = (userId: string, roomId: string, binding: SessionIdentity | null) =>
+  JSON.stringify([binding?.backendKey, binding?.uid, binding?.sessionEpoch, userId, roomId])
 
 /** One latest submitted invocation per identity/room, not an execution queue. No payload or grant is stored. */
 export type CommandRecovery = {
@@ -43,6 +41,7 @@ export type CommandRecovery = {
     | 'generation'
     | 'nativeRef'
     | 'receiptRevision'
+    | 'error'
   >
 }
 const recoveryKey = (binding: SessionIdentity, roomId: string) =>
@@ -76,7 +75,13 @@ function recoveryReceipt(raw: AgentCommandResult): CommandRecovery['receipt'] | 
     phase: result.phase,
     generation: result.generation,
     nativeRef,
-    receiptRevision: result.receiptRevision
+    receiptRevision: result.receiptRevision,
+    error:
+      result.status === 'unknown' &&
+      result.phase === 'outcome' &&
+      result.error === 'native_compact_submitted_outcome_unconfirmed'
+        ? result.error
+        : undefined
   }
 }
 
@@ -85,34 +90,31 @@ export function saveCommandRecovery(
   userId: string,
   group: boolean,
   body: AgentCommandRequest,
-  result?: AgentCommandResult
+  result?: AgentCommandResult,
+  webStorage?: Storage
 ) {
-  if (
-    !binding ||
-    binding.uid !== userId ||
-    !sameSession(binding, sessionBinding.value) ||
-    !canWriteScopedSnapshot() ||
-    body.operation !== 'invoke'
-  )
-    return
+  if (!binding || binding.uid !== userId || body.operation !== 'invoke') return
+  if (!webStorage && (!sameSession(binding, sessionBinding.value) || !canWriteScopedSnapshot())) return
   const receipt = recoveryReceipt(result ?? { ...body, status: 'unknown' })
   if (!receipt) return
   try {
-    homeWindowOnlyStorage().setItem(
-      recoveryKey(binding, body.roomId),
-      JSON.stringify({ binding, group, observed: !!result, receipt })
-    )
+    const storage = webStorage ?? homeWindowOnlyStorage()
+    storage.setItem(recoveryKey(binding, body.roomId), JSON.stringify({ binding, group, observed: !!result, receipt }))
   } catch {
     // Storage can be disabled/full; mounted GET recovery and server execution remain independent.
   }
 }
 
-export function commandRecovery(userId: string, roomId: string): CommandRecovery | undefined {
-  const binding = sessionBinding.value
+export function commandRecovery(
+  userId: string,
+  roomId: string,
+  binding = sessionBinding.value,
+  webStorage?: Storage
+): CommandRecovery | undefined {
   if (!binding || binding.uid !== userId || !roomId) return
   try {
     const saved: Partial<CommandRecovery> | null = JSON.parse(
-      homeWindowOnlyStorage().getItem(recoveryKey(binding, roomId)) ?? 'null'
+      (webStorage ?? homeWindowOnlyStorage()).getItem(recoveryKey(binding, roomId)) ?? 'null'
     )
     const result = saved?.receipt
     if (
@@ -132,7 +134,8 @@ export function commandRecovery(userId: string, roomId: string): CommandRecovery
       ) ||
       (result.approvalStatus !== undefined &&
         !['pending', 'approved', 'rejected', 'expired', 'invalidated'].includes(result.approvalStatus)) ||
-      (result.phase !== undefined && !['dispatch', 'accepted', 'outcome', 'approval'].includes(result.phase)) ||
+      (result.phase !== undefined &&
+        !['dispatch', 'delivered', 'accepted', 'outcome', 'approval'].includes(result.phase)) ||
       (result.generation !== undefined && typeof result.generation !== 'string') ||
       (result.receiptRevision !== undefined && !Number.isSafeInteger(result.receiptRevision))
     )
@@ -155,8 +158,12 @@ function release(key: string, requestId?: string) {
 }
 
 /** 当前用户在当前房间的待审批锁；到点即失效，避免依赖客户端时钟以外的推断。 */
-export function commandApprovalLock(userId: string, roomId: string): CommandApprovalLock | undefined {
-  const key = lockKey(userId, roomId)
+export function commandApprovalLock(
+  userId: string,
+  roomId: string,
+  binding = sessionBinding.value
+): CommandApprovalLock | undefined {
+  const key = lockKey(userId, roomId, binding)
   const lock = locks.get(key)
   if (!lock) return undefined
   if (lock.expiresAt <= Date.now()) {
@@ -167,9 +174,15 @@ export function commandApprovalLock(userId: string, roomId: string): CommandAppr
 }
 
 /** 服务端原始绝对期限；恢复不续期。仅解锁输入，不推断请求未执行或停止已批准的工作。 */
-export function lockCommandApproval(userId: string, roomId: string, requestId: string, expiresAt: number) {
+export function lockCommandApproval(
+  userId: string,
+  roomId: string,
+  requestId: string,
+  expiresAt: number,
+  binding = sessionBinding.value
+) {
   if (!userId || !roomId || !requestId) return
-  const key = lockKey(userId, roomId)
+  const key = lockKey(userId, roomId, binding)
   const existing = locks.get(key)
   if (existing?.requestId === requestId) return
   const previous = timers.get(key)
@@ -181,8 +194,13 @@ export function lockCommandApproval(userId: string, roomId: string, requestId: s
   )
 }
 
-export function unlockCommandApproval(userId: string, roomId: string, requestId?: string) {
-  release(lockKey(userId, roomId), requestId)
+export function unlockCommandApproval(
+  userId: string,
+  roomId: string,
+  requestId?: string,
+  binding = sessionBinding.value
+) {
+  release(lockKey(userId, roomId, binding), requestId)
 }
 
 /** 单测隔离用；生产不调用。 */

@@ -102,6 +102,8 @@ export enum WsResponseMessageType {
   COMMAND_APPROVAL_REQUEST = 'commandApprovalRequest',
   /** aichatoverview#505：发起人收到审批终态（仅用于立即解锁当前房间输入框） */
   COMMAND_APPROVAL_RESULT = 'commandApprovalResult',
+  /** aichatoverview#509：本地连接就绪通知，供命令状态恢复使用 */
+  COMMAND_TRANSPORT_RECONNECTED = 'commandTransportReconnected',
   /** REQ-016 #194：资料变更通知（改名/简介/头像 profile；好友备注 remark） */
   USER_INFO_CHANGE = 'userInfoChange',
   /**

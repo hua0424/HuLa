@@ -44,7 +44,9 @@ import { ThemeEnum } from '@/enums'
 import { useGlobalStore } from '@/stores/global'
 import { useSettingStore } from '@/stores/setting.ts'
 import { useUserStore } from '@/stores/user'
-import { useLogin } from '@/hooks/useLogin'
+import { beginWebLogout, useLogin } from '@/hooks/useLogin'
+import { isCurrentWebCommandAuth } from '@/services/webCommandSession'
+import { isWeb } from '@/utils/PlatformConstants'
 import { showDialog } from 'vant'
 import * as ImRequestUtils from '@/utils/ImRequestUtils'
 import router from '@/router'
@@ -139,6 +141,8 @@ async function handleLogout() {
     cancelButtonText: '取消'
   })
     .then(async () => {
+      const webLogoutEpoch = isWeb() ? beginWebLogout() : undefined
+      const logoutIsCurrent = () => webLogoutEpoch === undefined || isCurrentWebCommandAuth(webLogoutEpoch)
       try {
         await ImRequestUtils.logout({ autoLogin: true })
         logoutSuccess = true
@@ -146,15 +150,16 @@ async function handleLogout() {
         console.error('服务器登出失败：', error)
       }
 
-      // 无论服务器登出是否成功，都执行本地状态清理
+      // 无论服务器登出是否成功，都只清理原登录上下文。
+      if (!logoutIsCurrent()) return
       try {
-        // 2. 重置登录状态
         await resetLoginState()
-        // 3. 最后调用登出方法(这会创建登录窗口或发送登出事件)
-        await logout()
+        if (!logoutIsCurrent()) return
+        await logout(webLogoutEpoch)
+        if (!logoutIsCurrent()) return
 
         settingStore.toggleLogin(false, false)
-        info('登出账号')
+        if (webLogoutEpoch === undefined) info('登出账号')
         isTrayMenuShow.value = false
 
         if (logoutSuccess) {

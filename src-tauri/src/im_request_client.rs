@@ -185,6 +185,13 @@ impl ImRequestClient {
         let mut retry_count = 0;
         const MAX_RETRY_COUNT: u8 = 2;
         let is_logout = path == ImUrl::Logout.get_url().1;
+        let is_command_post = method == http::Method::POST
+            && (path == ImUrl::AiclawCommands.get_url().1
+                || matches!(
+                    path.strip_prefix("im/aiclaw/commands/")
+                        .and_then(|suffix| suffix.split_once('/')),
+                    Some((request_id, "approve" | "reject")) if !request_id.is_empty()
+                ));
 
         loop {
             // 使用 build_request 构建请求
@@ -257,6 +264,10 @@ impl ImRequestClient {
                         return Err(anyhow::anyhow!("token过期，刷新token失败"));
                     }
                     self.start_refresh_token().await?;
+                    if is_command_post {
+                        // Keep the refreshed session for receipt queries; never replay a command write.
+                        return Err(anyhow::anyhow!("命令结果未确认"));
+                    }
                     retry_count += 1;
                     continue;
                 }
@@ -1429,7 +1440,94 @@ pub trait ImRequest {
 
 #[cfg(test)]
 mod command_route_tests {
-    use super::ImUrl;
+    use super::{ApiResult, ImRequestClient, ImUrl, json};
+    use std::time::Duration;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn command_posts_refresh_without_replay_and_other_requests_still_retry() {
+        let receipt_path = "im/aiclaw/commands/test-id";
+        let expired = r#"{"success":false,"code":406}"#;
+        let refreshed =
+            r#"{"success":true,"code":200,"data":{"token":"fresh","refreshToken":"new-refresh"}}"#;
+        let verified = r#"{"success":true,"code":200,"data":"verified"}"#;
+        for (method, path, no_replay) in [
+            ("POST", "im/aiclaw/commands", true),
+            ("POST", "im/aiclaw/commands/test-id/approve", true),
+            ("POST", "im/aiclaw/commands/test-id/reject", true),
+            ("GET", receipt_path, false),
+            ("POST", "im/aiclaw/thinking/by-trigger", false),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let mut client =
+                ImRequestClient::new(format!("http://{}", listener.local_addr().unwrap())).unwrap();
+            client.token = Some("expired".into());
+            client.refresh_token = Some("old-refresh".into());
+            let (next_method, next_path) = if no_replay {
+                ("GET", receipt_path)
+            } else {
+                (method, path)
+            };
+            let server = async {
+                for (verb, route, token, body) in [
+                    (method, path, Some("expired"), expired),
+                    ("POST", ImUrl::RefreshToken.get_url().1, None, refreshed),
+                    (next_method, next_path, Some("fresh"), verified),
+                ] {
+                    let (socket, _) = listener.accept().await.unwrap();
+                    let mut stream = BufReader::new(socket);
+                    let mut headers = String::new();
+                    while !headers.ends_with("\r\n\r\n") {
+                        assert_ne!(stream.read_line(&mut headers).await.unwrap(), 0);
+                    }
+                    assert_eq!(
+                        headers.lines().next().unwrap(),
+                        format!("{verb} /{route} HTTP/1.1")
+                    );
+                    let header = |prefix| {
+                        headers
+                            .lines()
+                            .find_map(|line| line.strip_prefix(prefix).map(str::trim))
+                    };
+                    assert_eq!(header("token:"), token);
+                    let length = header("content-length:").unwrap().parse().unwrap();
+                    stream.read_exact(&mut vec![0; length]).await.unwrap();
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    stream.write_all(response.as_bytes()).await.unwrap();
+                }
+            };
+            let requests = async {
+                let result: Result<ApiResult<String>, _> = client
+                    .request(
+                        method.parse().unwrap(),
+                        path,
+                        Some(json!({"requestId": "test-id"})),
+                        None::<()>,
+                    )
+                    .await;
+                let response = if no_replay {
+                    assert_eq!(result.unwrap_err().to_string(), "命令结果未确认");
+                    client
+                        .request(http::Method::GET, receipt_path, None::<()>, None::<()>)
+                        .await
+                        .unwrap()
+                } else {
+                    result.unwrap()
+                };
+                assert_eq!(response.data.as_deref(), Some("verified"));
+                assert_eq!(client.refresh_token.as_deref(), Some("new-refresh"));
+            };
+            tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(server, requests);
+            })
+            .await
+            .unwrap();
+        }
+    }
 
     #[test]
     fn command_routes_parse_to_expected_method_and_path() {

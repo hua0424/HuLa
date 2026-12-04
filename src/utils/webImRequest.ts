@@ -1,6 +1,7 @@
 import { ImUrlEnum } from '@/enums'
 import { WsResponseMessageType } from '@/services/wsType'
 import { useMitt } from '@/hooks/useMitt'
+import { captureActiveWebCommandAuth } from '@/services/webCommandAuth'
 
 /** 与 Rust im_request_client.rs 保持一致的 HTTP 方法 + 路径映射 */
 const URL_MAP: Record<string, { method: string; path: string }> = {
@@ -182,8 +183,15 @@ const WEB_IM_REQUEST_TIMEOUT_MS = 30_000
 /**
  * Web 模式 IM HTTP 请求工具，替代 invoke('im_request_command')
  */
-export async function webImRequest<T = any>(url: ImUrlEnum, body?: any, params?: Record<string, any>): Promise<T> {
-  const result = await webImRequestRaw(url, body, params)
+export type WebImRequestOrigin = { token: string; isCurrent: () => boolean; onExpired?: () => void }
+
+export async function webImRequest<T = any>(
+  url: ImUrlEnum,
+  body?: any,
+  params?: Record<string, any>,
+  origin?: WebImRequestOrigin
+): Promise<T> {
+  const result = await webImRequestRaw(url, body, params, origin)
   return (result && typeof result === 'object' && 'code' in result ? result.data : result) as T
 }
 
@@ -204,7 +212,12 @@ export async function webImRequestWithSync<T = any>(
   }
 }
 
-async function webImRequestRaw(url: ImUrlEnum, body?: any, params?: Record<string, any>): Promise<any> {
+async function webImRequestRaw(
+  url: ImUrlEnum,
+  body?: any,
+  params?: Record<string, any>,
+  origin?: WebImRequestOrigin
+): Promise<any> {
   const baseUrl = import.meta.env.VITE_WEB_API_URL
   if (!baseUrl) {
     throw new Error('[webImRequest] VITE_WEB_API_URL 未配置')
@@ -245,10 +258,21 @@ async function webImRequestRaw(url: ImUrlEnum, body?: any, params?: Record<strin
     if (qs) fullUrl += `?${qs}`
   }
 
-  // 获取用户 token
+  const authEpoch = captureActiveWebCommandAuth()
   const { useUserStore } = await import('@/stores/user')
   const userStore = useUserStore()
-  const token = (userStore.userInfo as any)?.token
+  const getToken = () => {
+    const userInfo = userStore.userInfo
+    return userInfo && 'token' in userInfo && typeof userInfo.token === 'string' ? userInfo.token : undefined
+  }
+  const token = origin?.token ?? getToken()
+  const uid = userStore.userInfo?.uid
+  const assertOrigin = () => {
+    if (origin && (!origin.isCurrent() || getToken() !== token)) {
+      throw new Error('[webImRequest] 账号或后端代次已失效')
+    }
+  }
+  assertOrigin()
 
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -260,7 +284,8 @@ async function webImRequestRaw(url: ImUrlEnum, body?: any, params?: Record<strin
 
   const fetchOptions: RequestInit = {
     method,
-    headers
+    headers,
+    ...(origin && method === 'GET' ? { cache: 'no-store' } : {})
   }
 
   // GET 不带 body，其他方法（含 DELETE）有 body 时携带
@@ -287,17 +312,28 @@ async function webImRequestRaw(url: ImUrlEnum, body?: any, params?: Record<strin
     clearTimeout(timer)
   }
 
+  assertOrigin()
   if (!response.ok) {
+    if (response.status === 401) origin?.onExpired?.()
     throw new Error(`[webImRequest] HTTP ${response.status}: ${response.statusText}`)
   }
 
   const result = await response.json()
+  assertOrigin()
 
   // 后端统一响应格式: { code, success, data, msg }
   // code 406 = Token 已过期（HTTP 状态码仍为 200，需判断 code 字段）
   if (result && typeof result === 'object' && 'code' in result) {
     if (result.code === 406) {
-      useMitt.emit(WsResponseMessageType.TOKEN_EXPIRED, { uid: userStore.userInfo?.uid })
+      if (origin) origin.onExpired?.()
+      else if (
+        token &&
+        authEpoch !== undefined &&
+        captureActiveWebCommandAuth() === authEpoch &&
+        getToken() === token
+      ) {
+        useMitt.emit(WsResponseMessageType.TOKEN_EXPIRED, { uid })
+      }
       throw new Error('[webImRequest] Token 已过期 (code 406)')
     }
     if (result.code !== 200 && result.code !== 0) {

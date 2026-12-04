@@ -1,5 +1,7 @@
 import { ImUrlEnum } from '@/enums'
+import type { SessionIdentity } from '@/services/sessionBinding'
 import { imRequest } from '@/utils/ImRequestUtils'
+import { webImRequest, type WebImRequestOrigin } from '@/utils/webImRequest'
 
 export type AgentCapability = {
   id: string
@@ -39,7 +41,7 @@ export type AgentCommandResult = Pick<AgentCommandRequest, 'requestId' | 'roomId
   status: 'pending' | 'accepted' | 'completed' | 'failed' | 'noop' | 'unsupported' | 'unknown' | 'offline'
   approvalStatus?: AgentCommandApprovalStatus
   expiresAt?: number
-  phase?: 'dispatch' | 'accepted' | 'outcome' | 'approval'
+  phase?: 'dispatch' | 'delivered' | 'accepted' | 'outcome' | 'approval'
   generation?: string
   nativeRef?: { sessionId: string; inputId?: string; messageId?: string; parentId?: string; turnId?: string }
   effect?:
@@ -54,10 +56,18 @@ export type AgentCommandResult = Pick<AgentCommandRequest, 'requestId' | 'roomId
 }
 
 // Never opt into the wrapper's retry mode: a lost response is not permission to invoke again.
-export const postAgentCommand = (body: AgentCommandRequest) =>
-  imRequest<AgentCommandResult>({ url: ImUrlEnum.AICLAW_COMMANDS, body }, { showError: false })
-export const getAgentCommand = (requestId: string) =>
-  imRequest<AgentCommandResult>({ url: ImUrlEnum.AICLAW_COMMAND_RESULT, params: { requestId } }, { showError: false })
+type CommandOrigin = SessionIdentity | WebImRequestOrigin
+export const postAgentCommand = (body: AgentCommandRequest, origin?: CommandOrigin) =>
+  origin && 'token' in origin
+    ? webImRequest<AgentCommandResult>(ImUrlEnum.AICLAW_COMMANDS, body, undefined, origin)
+    : imRequest<AgentCommandResult>({ url: ImUrlEnum.AICLAW_COMMANDS, body, binding: origin }, { showError: false })
+export const getAgentCommand = (requestId: string, origin?: CommandOrigin) =>
+  origin && 'token' in origin
+    ? webImRequest<AgentCommandResult>(ImUrlEnum.AICLAW_COMMAND_RESULT, undefined, { requestId }, origin)
+    : imRequest<AgentCommandResult>(
+        { url: ImUrlEnum.AICLAW_COMMAND_RESULT, params: { requestId }, binding: origin },
+        { showError: false }
+      )
 
 /** aichatoverview#505：主人待审批列表（服务端只返回当前认证主人的申请）。 */
 export type AgentCommandApproval = {

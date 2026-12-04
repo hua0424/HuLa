@@ -135,7 +135,9 @@
       <small
         v-if="
           agentCommands.requestId.value &&
-          ['pending', 'approved', 'accepted', 'unknown'].includes(agentCommands.status.value)
+          ['pending', 'approved', 'dispatching', 'delivered', 'accepted', 'unknown'].includes(
+            agentCommands.status.value
+          )
         ">
         {{ t('editor.commands.request_id') }}: {{ agentCommands.requestId.value }}
       </small>
@@ -144,12 +146,15 @@
           agentCommands.receipt.value.status === 'unknown' &&
           agentCommands.receipt.value.phase === 'outcome' &&
           agentCommands.receipt.value.error === 'native_compact_submitted_outcome_unconfirmed'
-            ? agentCommands.receipt.value.text
+            ? agentCommands.receipt.value.text || t('editor.commands.compact_submitted')
             : agentCommands.receipt.value.error
         }}
       </small>
       <button
-        v-if="agentCommands.requestId.value && ['approved', 'accepted', 'unknown'].includes(agentCommands.status.value)"
+        v-if="
+          agentCommands.requestId.value &&
+          ['approved', 'dispatching', 'delivered', 'accepted', 'unknown'].includes(agentCommands.status.value)
+        "
         type="button"
         data-testid="agent-command-reconcile"
         :aria-label="t('editor.commands.reconcile')"

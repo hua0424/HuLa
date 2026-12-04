@@ -36,6 +36,7 @@ vi.mock('@/services/agentCommands', () => ({ postAgentCommand: vi.fn(), getAgent
 
 import { MsgEnum } from '@/enums'
 import { postAgentCommand } from '@/services/agentCommands'
+import { sessionBinding } from '@/services/sessionBinding'
 import { useCommon } from '@/hooks/useCommon'
 import { useMsgInput } from '@/hooks/useMsgInput'
 
@@ -226,6 +227,7 @@ describe('mention cursor restoration through the real picker and selection hooks
   })
 
   it('retains picker provenance after restoration and suppresses command discovery during IME', async () => {
+    sessionBinding.value = { backendKey: 'test-backend', uid: '11', sessionEpoch: 7 }
     vi.mocked(postAgentCommand).mockImplementation(async (body) => ({ ...body, status: 'completed' }))
     const { editor, input, mention } = setup()
     select(mention.firstChild!, 1)
@@ -245,7 +247,8 @@ describe('mention cursor restoration through the real picker and selection hooks
         roomId: 'room-1',
         aiclawUid: 'agent',
         operation: 'discover'
-      })
+      }),
+      sessionBinding.value
     )
     expect(editor.querySelector('#aitSpan')).toBe(mention)
   })

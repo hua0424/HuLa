@@ -121,7 +121,7 @@ it('hydrates after a real module reset using only storage and the authoritative 
   const restored = await setup()
   restored.editor.value.textContent = 'new ordinary draft'
   await flush()
-  expect(api.getAgentCommand).toHaveBeenCalledWith(submitted.requestId)
+  expect(api.getAgentCommand).toHaveBeenCalledWith(submitted.requestId, identity)
   expect(api.postAgentCommand).toHaveBeenCalledTimes(2)
   expect(restored.commands.approvalExpiresAt.value).toBe(expiresAt)
   expect(restored.commands.approvalLocked.value).toBe(true)
@@ -183,7 +183,7 @@ it('normalizes an existing decimal-string cache at hydration without renewing th
   api.getAgentCommand.mockRejectedValueOnce(new Error('offline'))
   const restored = await setup()
   await flush()
-  expect(api.getAgentCommand).toHaveBeenCalledWith(submitted.requestId)
+  expect(api.getAgentCommand).toHaveBeenCalledWith(submitted.requestId, identity)
   expect(restored.commands.approvalExpiresAt.value).toBe(expiresAt)
   expect(restored.commands.approvalLocked.value).toBe(true)
   vi.advanceTimersByTime(10_000)
@@ -213,6 +213,17 @@ it.each(invalidDeadlines)('does not persist an invalid wire deadline as observed
   expect(api.postAgentCommand).toHaveBeenCalledTimes(2)
 })
 
+it('releases the mounted approval lock at the original deadline without fabricating an outcome', async () => {
+  api.getAgentCommand.mockRejectedValue(new Error('offline'))
+  const mounted = await submit()
+  await vi.advanceTimersByTimeAsync(60_001)
+  expect(mounted.commands.approvalLocked.value).toBe(false)
+  expect(mounted.commands.status.value).toBe('unknown')
+  await mounted.commands.reconcile()
+  expect(api.getAgentCommand).toHaveBeenLastCalledWith(submitted.requestId, identity)
+  expect(api.postAgentCommand).toHaveBeenCalledTimes(2)
+})
+
 it('recovers on remount and reconnect with the original ID despite a changed draft and never replays POST', async () => {
   const old = await submit()
   old.scope.stop()
@@ -223,9 +234,13 @@ it('recovers on remount and reconnect with the original ID despite a changed dra
   const { useMitt } = await import('../useMitt')
   const { WsResponseMessageType } = await import('@/services/wsType')
   useMitt.emit(WsResponseMessageType.ONLINE, { _sessionBinding: identity })
+  useMitt.emit('commandTransportReconnected', { _sessionBinding: { ...identity, sessionEpoch: 8 } })
+  await flush()
+  expect(api.getAgentCommand).toHaveBeenCalledTimes(1)
+  useMitt.emit('commandTransportReconnected', { _sessionBinding: identity })
   await flush()
   expect(api.getAgentCommand).toHaveBeenCalledTimes(2)
-  expect(api.getAgentCommand).toHaveBeenLastCalledWith(submitted.requestId)
+  expect(api.getAgentCommand).toHaveBeenLastCalledWith(submitted.requestId, identity)
   expect(api.postAgentCommand).toHaveBeenCalledTimes(2)
   expect(restored.commands.status.value).toBe('completed')
   expect(restored.commands.approvalLocked.value).toBe(false)
@@ -442,7 +457,7 @@ it.each(['approved', 'rejected', 'expired', 'invalidated'])(
     if (approvalStatus === 'approved') {
       expect(mounted.commands.receipt.value?.phase).toBe('dispatch')
       await mounted.commands.reconcile()
-      expect(api.getAgentCommand).toHaveBeenCalledWith(body.requestId)
+      expect(api.getAgentCommand).toHaveBeenCalledWith(body.requestId, identity)
       expect(mounted.commands.receipt.value?.phase).toBe('outcome')
       expect(mounted.commands.status.value).toBe('completed')
     }
@@ -552,9 +567,9 @@ it('keeps a submitted ID queryable on reconnect after real input and loss of the
   await pending
   const { useMitt } = await import('../useMitt')
   const { WsResponseMessageType } = await import('@/services/wsType')
-  useMitt.emit(WsResponseMessageType.ONLINE, { _sessionBinding: identity })
+  useMitt.emit(WsResponseMessageType.COMMAND_TRANSPORT_RECONNECTED, { _sessionBinding: identity })
   await flush()
-  expect(api.getAgentCommand).toHaveBeenCalledWith(body.requestId)
+  expect(api.getAgentCommand).toHaveBeenCalledWith(body.requestId, identity)
   expect(mounted.commands.status.value).toBe('completed')
   expect(mounted.commands.requestId.value).toBe(body.requestId)
   expect(mounted.editor.value.textContent).toBe('my pending draft')

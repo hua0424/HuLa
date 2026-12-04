@@ -16,6 +16,8 @@ import { useUserStatusStore } from '../stores/userStatus'
 import { useUserStore } from '../stores/user'
 import { useLoginHistoriesStore } from '../stores/loginHistory'
 import rustWebSocketClient from '@/services/webSocketRust'
+import { beginWebLogout } from '@/services/webSocketWeb'
+import { isCurrentWebCommandAuth } from '@/services/webCommandAuth'
 import { useEmojiStore } from '@/stores/emoji'
 import { getAllUserState, getUserDetail } from '../utils/ImRequestUtils'
 import { useNetwork } from '@vueuse/core'
@@ -42,6 +44,8 @@ import { useI18nGlobal } from '../services/i18n'
 import { useInitialSyncStore } from '@/stores/initialSync'
 import { openExternalUrl } from './useLinkSegments'
 import { TokenManager } from '@/utils/TokenManager'
+
+export { beginWebLogout }
 
 export const useLogin = () => {
   const { resizeWindow } = useWindow()
@@ -146,24 +150,28 @@ export const useLogin = () => {
    * 顺序：先落盘阅读位置并保留旧绑定 origin 做原生清理，再清 live 身份；不清 loginHistory/各账号缓存。
    * 原生“被新登录取代”失败意味着新身份已接管，此时不得清理新身份。
    */
-  const logout = async () => {
+  const logout = async (webLogoutEpoch?: number) => {
+    const webEpoch = isWeb() ? (webLogoutEpoch ?? beginWebLogout()) : undefined
+    if (webEpoch !== undefined && !isCurrentWebCommandAuth(webEpoch)) return
     // aichatoverview#352：登出前落盘阅读位置（同账号下次登录可恢复；失败不挡登出）。
     await chatStore.flushReadingPositions().catch(() => {})
+    if (webEpoch !== undefined && !isCurrentWebCommandAuth(webEpoch)) return
     globalStore.updateCurrentSessionRoomId('')
     // aichatoverview#285：退出即清理历史浏览进度与进行中请求，旧请求结果不再写入
     chatStore.clearHistoryProgress()
+    if (webEpoch !== undefined) {
+      userStore.clearActiveIdentity()
+      return
+    }
 
     // 退出前保留旧绑定 origin；过早清 user 会破坏正在完成的旧绑定清理。
-    const logoutOrigin = isWeb() ? null : await captureSessionBinding().catch(() => null)
+    const logoutOrigin = await captureSessionBinding().catch(() => null)
     const sendLogoutEvent = async () => {
-      const binding = isWeb() ? null : logoutOrigin ? logoutOrigin : await captureSessionBinding().catch(() => null)
+      const binding = logoutOrigin ?? (await captureSessionBinding().catch(() => null))
       if (binding) {
         await invokeSilently(TauriCommand.UPDATE_USER_LAST_OPT_TIME, { binding })
         await invokeSilently('ws_disconnect', { binding })
         await invokeWithErrorHandler(TauriCommand.REMOVE_TOKENS, { binding }, { showError: false })
-      } else if (isWeb()) {
-        await invokeSilently(TauriCommand.UPDATE_USER_LAST_OPT_TIME, { binding })
-        await invokeSilently('ws_disconnect', { binding })
       }
     }
 

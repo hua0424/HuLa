@@ -375,6 +375,33 @@ it('rejects a foreign accepted POST before polling and reconciles only the origi
   expect(api.postAgentCommand).toHaveBeenCalledTimes(2)
 })
 
+it('distinguishes plugin delivery from dispatch and native acceptance without replaying the invoke', async () => {
+  vi.useFakeTimers()
+  const { editor, commands } = setup()
+  editor.value.textContent = '/'
+  await commands.input()
+  commands.select(commands.capabilities.value[0])
+  api.postAgentCommand.mockImplementationOnce(async (body) => ({ ...body, status: 'accepted', phase: 'dispatch' }))
+  const send = commands.send()
+  const body = api.postAgentCommand.mock.calls[1][0]
+  api.getAgentCommand
+    .mockResolvedValueOnce({ ...body, status: 'accepted', phase: 'delivered' })
+    .mockResolvedValueOnce({ ...body, status: 'accepted', phase: 'dispatch' })
+  await vi.advanceTimersByTimeAsync(0)
+  expect(commands.status.value).toBe('dispatching')
+  await vi.advanceTimersByTimeAsync(1_000)
+  expect(commands.status.value).toBe('delivered')
+  await vi.advanceTimersByTimeAsync(1_000)
+  await send
+  expect(commands.status.value).toBe('delivered')
+  api.getAgentCommand.mockResolvedValueOnce({ ...body, status: 'accepted', phase: 'accepted' })
+  await commands.reconcile()
+  expect(commands.status.value).toBe('accepted')
+  expect(commands.requestId.value).toBe(body.requestId)
+  expect(api.getAgentCommand).toHaveBeenCalledWith(body.requestId)
+  expect(api.postAgentCommand).toHaveBeenCalledTimes(2)
+})
+
 it('pages the full inventory, retains explicit selection across pages and resets new search to zero', async () => {
   vi.useFakeTimers()
   const { editor, commands } = setup()
@@ -679,7 +706,7 @@ it('rejects mismatched response correlation and foreign capabilities', async () 
   expect(await commands.send()).toBe(false)
   expect(api.postAgentCommand).toHaveBeenCalledTimes(2)
 })
-it('ignores invoke results after a silent editor mutation', async () => {
+it('retains the original invocation receipt after a new draft without modifying that draft', async () => {
   const { editor, commands } = setup()
   editor.value.textContent = '/'
   await commands.input()
@@ -694,10 +721,14 @@ it('ignores invoke results after a silent editor mutation', async () => {
   const pending = commands.send()
   const body = api.postAgentCommand.mock.calls[1][0]
   editor.value.textContent = 'new draft'
-  resolve({ ...body, status: 'completed' })
+  await commands.input()
+  resolve({ ...body, status: 'pending', approvalStatus: 'pending', expiresAt: Date.now() + 60_000 })
   await pending
-  expect(commands.status.value).toBe('')
-  expect(await commands.send()).toBe(false)
+  expect(commands.status.value).toBe('pending')
+  expect(commands.approvalLocked.value).toBe(true)
+  expect(commands.requestId.value).toBe(body.requestId)
+  expect(editor.value.textContent).toBe('new draft')
+  expect(api.postAgentCommand).toHaveBeenCalledTimes(2)
 })
 it('does not discover for human targets or ambiguous group mentions', async () => {
   const { editor, session, commands } = setup()
