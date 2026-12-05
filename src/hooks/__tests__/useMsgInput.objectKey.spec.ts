@@ -2,6 +2,8 @@ import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ref } from 'vue'
 
+vi.mock('@/utils/AiclawUtils', () => ({ isAiclaw: () => false }))
+
 const sharedMocks = vi.hoisted(() => ({
   contentType: 1,
   updateMsg: vi.fn(),
@@ -146,6 +148,7 @@ vi.mock('@/strategy/MessageStrategy', () => {
 })
 
 vi.mock('@/utils/PlatformConstants', () => ({
+  isWeb: () => false,
   isMac: vi.fn().mockReturnValue(false),
   isMobile: vi.fn().mockReturnValue(false),
   isWindows: vi.fn().mockReturnValue(true)

@@ -338,6 +338,7 @@ export async function getBadgesBatch(body: CacheBadgeReq[], options?: { showErro
 }
 
 export async function groupListMember(roomId: string, options?: { showError?: boolean }) {
+  if (isWeb()) return await imRequest<UserItem[]>({ url: ImUrlEnum.GROUP_LIST_MEMBER, params: { roomId } }, options)
   const args: Record<string, any> = { roomId, room_id: roomId }
   return await invokeWithErrorHandler(TauriCommand.GET_ROOM_MEMBERS, args, {
     errorType: ErrorType.Network,

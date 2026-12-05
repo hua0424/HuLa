@@ -147,7 +147,7 @@ export class RustWebSocketClient {
 
       await invoke('ws_init_connection', { params })
 
-      info('[RustWS] WebSocket 连接初始化成功')
+      info('[RustWS] WebSocket 连接已安排，等待连接状态事件')
     } catch (err) {
       error(`[RustWS] 连接初始化失败: ${err}`)
       throw err
@@ -199,7 +199,7 @@ export class RustWebSocketClient {
   async forceReconnect(): Promise<void> {
     try {
       await invoke('ws_force_reconnect')
-      info('[RustWS] 强制重连成功')
+      info('[RustWS] 强制重连已安排，等待连接状态事件')
     } catch (err) {
       error(`[RustWS] 强制重连失败: ${err}`)
       throw err
@@ -654,6 +654,18 @@ export class RustWebSocketClient {
       await listen('ws-group-config-change', (event: any) => {
         info(`群配置变更广播: ${JSON.stringify(event.payload)}`)
         useMitt.emit(WsResponseMessageType.AICLAW_GROUP_CONFIG_UPDATE, event.payload)
+      })
+    )
+
+    // aichatoverview#505：主人待审批 / 发起人审批终态
+    this.listenerController.add(
+      await listen('ws-command-approval-request', (event: any) => {
+        useMitt.emit(WsResponseMessageType.COMMAND_APPROVAL_REQUEST, event.payload)
+      })
+    )
+    this.listenerController.add(
+      await listen('ws-command-approval-result', (event: any) => {
+        useMitt.emit(WsResponseMessageType.COMMAND_APPROVAL_RESULT, event.payload)
       })
     )
 

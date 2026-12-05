@@ -3,6 +3,174 @@
     <!-- 录音模式 -->
     <VoiceRecorder v-show="isVoiceMode" @cancel="handleVoiceCancel" @send="sendVoiceDirect" />
 
+    <!-- Shared desktop/Web/Android command discovery; selection never sends by itself. -->
+    <section
+      v-if="agentCommands && (agentCommands.capabilities.value.length || agentCommands.status.value)"
+      data-testid="agent-command-menu"
+      :aria-label="t('editor.commands.title')"
+      class="absolute bottom-full left-0 right-0 z-996 px-12px py-6px text-13px max-h-[min(180px,30dvh)] overflow-auto bg-[--center-bg-color] text-[--text-color] rounded-8px border-(1px solid [--box-shadow-color]) shadow-md">
+      <div
+        v-if="!agentCommands.selected.value && agentCommands.status.value !== 'changed'"
+        class="flex flex-col gap-4px">
+        <button
+          v-for="capability in agentCommands.capabilities.value"
+          :key="capability.id"
+          type="button"
+          :data-testid="`agent-command-${capability.id.replace(/[^a-z0-9-]/gi, '-').toLowerCase()}`"
+          :aria-label="capability.name"
+          :disabled="agentCommands.busy.value || !agentCommands.canSubmit(capability)"
+          @click="agentCommands.select(capability)"
+          class="text-left rounded p-6px border border-gray-300 disabled:opacity-50">
+          <strong>{{ capability.name }}</strong>
+          <span>· {{ capability.kind }} · {{ capability.scope }}</span>
+          <small v-if="capability.source" data-testid="agent-command-source">
+            · {{ t('editor.commands.source') }}: {{ capability.source }}
+          </small>
+          <div>{{ capability.description }}</div>
+          <small v-if="agentCommands.submissionOnly(capability)">{{ t('editor.commands.submission_only') }}</small>
+          <small v-else-if="!agentCommands.canSubmit(capability)">
+            {{ capability.reason || t('editor.commands.metadata') }}
+          </small>
+        </button>
+      </div>
+      <div v-if="agentCommands.selected.value" class="flex flex-col gap-4px" @keydown.enter.stop>
+        <strong>{{ agentCommands.selected.value.capability.name }}</strong>
+        <small v-if="agentCommands.submissionOnly(agentCommands.selected.value.capability)">
+          {{ t('editor.commands.submission_only') }}
+        </small>
+        <n-input
+          v-if="agentCommands.selected.value.capability.id.startsWith('skill:')"
+          v-model:value="agentCommands.arguments.value"
+          type="textarea"
+          :rows="2"
+          :maxlength="4096"
+          :disabled="agentCommands.submitted.value"
+          data-testid="agent-command-arguments"
+          :input-props="{ 'aria-label': t('editor.commands.arguments') }"
+          :placeholder="t('editor.commands.arguments')" />
+        <template v-if="agentCommands.selected.value.capability.id === 'model.set'">
+          <n-input
+            v-model:value="agentCommands.modelQuery.value"
+            :maxlength="256"
+            :disabled="agentCommands.submitted.value"
+            data-testid="agent-command-model-query"
+            :input-props="{ 'aria-label': t('editor.commands.model_query') }"
+            :placeholder="t('editor.commands.model_query')" />
+          <button
+            type="button"
+            data-testid="agent-command-model-search"
+            :aria-label="t('editor.commands.search')"
+            :disabled="agentCommands.modelsBusy.value || agentCommands.submitted.value"
+            @click="agentCommands.searchModels()">
+            {{ t('editor.commands.search') }}
+          </button>
+          <small v-if="agentCommands.selectedModel.value" data-testid="agent-command-model-selected">
+            {{ t('editor.commands.model_selected') }}: {{ agentCommands.selectedModel.value.label }} ({{
+              agentCommands.selectedModel.value.providerId
+            }}
+            · {{ agentCommands.selectedModel.value.modelId }})
+          </small>
+          <small>{{ t('editor.commands.model_selection_hint') }}</small>
+          <div v-if="agentCommands.modelsBusy.value" role="status">{{ t('editor.commands.loading') }}</div>
+          <div v-if="agentCommands.modelStatus.value" role="status">
+            {{ t(`editor.commands.${agentCommands.modelStatus.value}`) }}
+          </div>
+          <template v-if="agentCommands.models.value">
+            <small data-testid="agent-command-model-total">
+              {{
+                t('editor.commands.model_total', {
+                  total: agentCommands.models.value.total,
+                  offset: agentCommands.models.value.offset
+                })
+              }}
+            </small>
+            <button
+              v-for="(model, index) in agentCommands.models.value.items"
+              :key="index"
+              type="button"
+              data-testid="agent-command-model-option"
+              :aria-label="`${model.label} (${model.providerId} · ${model.modelId})`"
+              :aria-pressed="
+                agentCommands.selectedModel.value?.providerId === model.providerId &&
+                agentCommands.selectedModel.value?.modelId === model.modelId
+              "
+              :disabled="agentCommands.modelsBusy.value || agentCommands.submitted.value"
+              class="text-left rounded p-6px border border-gray-300 disabled:opacity-50 break-words"
+              @click="agentCommands.chooseModel(model)">
+              {{ model.label }} ({{ model.providerId }} · {{ model.modelId }}) ·
+              {{ t(model.connected ? 'editor.commands.connected' : 'editor.commands.disconnected') }}
+            </button>
+            <div class="flex gap-12px">
+              <button
+                type="button"
+                data-testid="agent-command-model-prev"
+                :aria-label="t('editor.commands.previous')"
+                :disabled="
+                  agentCommands.modelsBusy.value ||
+                  agentCommands.submitted.value ||
+                  agentCommands.models.value.offset === 0
+                "
+                @click="agentCommands.searchModels(Math.max(0, agentCommands.models.value.offset - 100))">
+                {{ t('editor.commands.previous') }}
+              </button>
+              <button
+                type="button"
+                data-testid="agent-command-model-next"
+                :aria-label="t('editor.commands.next')"
+                :disabled="
+                  agentCommands.modelsBusy.value ||
+                  agentCommands.submitted.value ||
+                  agentCommands.models.value.nextOffset === undefined
+                "
+                @click="agentCommands.searchModels(agentCommands.models.value.nextOffset)">
+                {{ t('editor.commands.next') }}
+              </button>
+            </div>
+          </template>
+        </template>
+      </div>
+      <div v-if="agentCommands.status.value" role="status" aria-live="polite" data-testid="agent-command-status">
+        {{ t(`editor.commands.${agentCommands.status.value}`) }}
+      </div>
+      <small
+        v-if="
+          agentCommands.requestId.value &&
+          ['pending', 'approved', 'dispatching', 'delivered', 'accepted', 'unknown'].includes(
+            agentCommands.status.value
+          )
+        ">
+        {{ t('editor.commands.request_id') }}: {{ agentCommands.requestId.value }}
+      </small>
+      <small v-if="agentCommands.receipt.value?.error" class="block break-words">
+        {{
+          agentCommands.receipt.value.status === 'unknown' &&
+          agentCommands.receipt.value.phase === 'outcome' &&
+          agentCommands.receipt.value.error === 'native_compact_submitted_outcome_unconfirmed'
+            ? agentCommands.receipt.value.text || t('editor.commands.compact_submitted')
+            : agentCommands.receipt.value.error
+        }}
+      </small>
+      <button
+        v-if="
+          agentCommands.requestId.value &&
+          ['approved', 'dispatching', 'delivered', 'accepted', 'unknown'].includes(agentCommands.status.value)
+        "
+        type="button"
+        data-testid="agent-command-reconcile"
+        :aria-label="t('editor.commands.reconcile')"
+        :disabled="agentCommands.busy.value"
+        @click="agentCommands.reconcile()">
+        {{ t('editor.commands.reconcile') }}
+      </button>
+      <button
+        type="button"
+        data-testid="agent-command-cancel"
+        :aria-label="t('editor.commands.cancel')"
+        @click="agentCommands.cancel()">
+        {{ t('editor.commands.cancel') }}
+      </button>
+    </section>
+
     <!-- 输入框表单 -->
     <form
       v-show="!isVoiceMode"
@@ -263,6 +431,7 @@ const pendingFiles = ref<UploadFile[]>([])
 
 /** 引入useMsgInput的相关方法 */
 const {
+  agentCommands,
   inputKeyDown,
   handleAit,
   handleInput,

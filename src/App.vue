@@ -33,7 +33,8 @@ import LockScreen from '@/views/LockScreen.vue'
 import MemoryMonitor from '@/components/common/MemoryMonitor.vue'
 import { unreadCountManager } from '@/utils/UnreadCountManager'
 import { handleUserInfoChange, type UserInfoChangePayload } from '@/utils/userInfoChange'
-import { handleSessionExpired } from '@/utils/sessionExpired'
+import { handleSessionExpired, handleWebTokenExpired } from '@/utils/sessionExpired'
+import webSocketWebClient from '@/services/webSocketWeb'
 import {
   type LoginSuccessResType,
   type OnStatusChangeType,
@@ -314,10 +315,14 @@ useMitt.on(WsResponseMessageType.WS_AUTH_FAILED, async () => {
 })
 
 useMitt.on(WsResponseMessageType.TOKEN_EXPIRED, async (wsTokenExpire: WsTokenExpire) => {
+  if (isWeb()) {
+    await handleWebTokenExpired(wsTokenExpire, userStore.userInfo)
+    return
+  }
   if (Number(userUid.value) === Number(wsTokenExpire.uid) && userStore.userInfo!.client === wsTokenExpire.client) {
     const { useLogin } = await import('@/hooks/useLogin')
     const { resetLoginState, logout } = useLogin()
-    if (isMobile() || isWeb()) {
+    if (isMobile()) {
       try {
         // 1. 先重置登录状态（不请求接口，只清理本地）
         await resetLoginState()
@@ -348,7 +353,7 @@ useMitt.on(WsResponseMessageType.TOKEN_EXPIRED, async (wsTokenExpire: WsTokenExp
       } catch (error) {
         console.error('处理token过期失败：', error)
       }
-    } else if (!isWeb()) {
+    } else {
       // 桌面端处理：聚焦主窗口并显示远程登录弹窗
       const { WebviewWindow } = await import('@tauri-apps/api/webviewWindow')
       const home = await WebviewWindow.getByLabel('home')
@@ -650,6 +655,8 @@ const handleWebsocketEvent = async (event: any) => {
   lastWsConnectionState = nextState || previousState
 
   if (!shouldHandleReconnect) return
+  // This event was admitted by listenBound; keep the exact origin on the payload.
+  useMitt.emit(WsResponseMessageType.COMMAND_TRANSPORT_RECONNECTED, payload)
   // 防止并行重连/同步导致 syncLoading 卡死
   if (isReconnectInFlight || chatStore.syncLoading) return
   isReconnectInFlight = true
@@ -744,7 +751,11 @@ onMounted(() => {
   window.addEventListener('visibilitychange', handleVisibilityForThinkingCalibration)
   window.addEventListener('online', handleOnlineForRecovery)
 
-  if (!isWeb()) {
+  if (isWeb()) {
+    void webSocketWebClient
+      .initCachedConnect(router)
+      .catch((error) => console.error('[WebWS] 恢复缓存连接失败:', error))
+  } else {
     addListener(listenBound('websocket-event', handleWebsocketEvent), 'websocket-event')
   }
 

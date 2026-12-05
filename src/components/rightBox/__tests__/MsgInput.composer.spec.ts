@@ -2,6 +2,15 @@ import { mount, flushPromises } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { nextTick, ref } from 'vue'
+import { useAgentCommands } from '@/hooks/useAgentCommands'
+import { useMitt } from '@/hooks/useMitt'
+import { clearCommandApprovalLocks } from '@/hooks/useAgentApproval'
+import { WsResponseMessageType } from '@/services/wsType'
+import zhEditor from '../../../../locales/zh-CN/editor.json'
+
+const commandApi = vi.hoisted(() => ({ postAgentCommand: vi.fn(), getAgentCommand: vi.fn() }))
+const platform = vi.hoisted(() => ({ mobile: false, web: false }))
+vi.mock('@/services/agentCommands', () => commandApi)
 
 /**
  * #45 空消息内联错误 的单元/组件测试。
@@ -31,9 +40,9 @@ vi.mock('@/stores/chat', () => ({
 
 // --- 平台：固定桌面端（isMobile=false 才渲染桌面发送行 + send-button + composer-error） ---
 vi.mock('@/utils/PlatformConstants', () => ({
-  isMobile: () => false,
+  isMobile: () => platform.mobile,
   isMac: () => false,
-  isWeb: () => false
+  isWeb: () => platform.web
 }))
 
 // --- 路由汇聚点（经自动导入子组件传递引入真实 router -> 大量副作用），与被测逻辑无关 ---
@@ -70,26 +79,41 @@ const sendMock = vi.fn().mockResolvedValue(undefined)
 const disabledSendRef = ref(false)
 const inputKeyDownMock = vi.fn()
 vi.mock('@/hooks/useMsgInput.ts', () => ({
-  useMsgInput: () => ({
-    inputKeyDown: inputKeyDownMock,
-    handleAit: vi.fn(),
-    handleInput: vi.fn(),
-    msgInput: ref(''),
-    send: sendMock,
-    sendLocationDirect: vi.fn(),
-    sendFilesDirect: vi.fn(),
-    sendVoiceDirect: vi.fn(),
-    sendEmojiDirect: vi.fn(),
-    personList: ref([]),
-    disabledSend: disabledSendRef,
-    ait: ref(false),
-    chatKey: ref('Enter'),
-    menuList: ref([]),
-    selectedAitKey: ref(-1),
-    updateSelectionRange: vi.fn(),
-    focusOn: vi.fn(),
-    getCursorSelectionRange: vi.fn()
-  })
+  useMsgInput: (editor: ReturnType<typeof ref<HTMLElement>>) => {
+    const commands = useAgentCommands(
+      editor,
+      () => ({ roomId: 'room-1', aiclawUid: 'agent', group: false }),
+      (uid) => uid === 'agent',
+      () => '11'
+    )
+    const text = ref('')
+    return {
+      agentCommands: commands,
+      inputKeyDown: inputKeyDownMock,
+      handleAit: vi.fn(),
+      handleInput: (event: InputEvent) => {
+        text.value = editor.value?.innerHTML || ''
+        return commands.input(event.isComposing)
+      },
+      msgInput: text,
+      send: async () => {
+        if (!(await commands.send())) await sendMock()
+      },
+      sendLocationDirect: vi.fn(),
+      sendFilesDirect: vi.fn(),
+      sendVoiceDirect: vi.fn(),
+      sendEmojiDirect: vi.fn(),
+      personList: ref([]),
+      disabledSend: disabledSendRef,
+      ait: ref(false),
+      chatKey: ref('Enter'),
+      menuList: ref([]),
+      selectedAitKey: ref(-1),
+      updateSelectionRange: vi.fn(),
+      focusOn: vi.fn(),
+      getCursorSelectionRange: vi.fn()
+    }
+  }
 }))
 
 // --- useAiclawSession：上传能力 seam；本测试只关心 composer 错误，给默认不限 ---
@@ -100,9 +124,6 @@ vi.mock('@/hooks/useAiclawSession', () => ({
 }))
 
 // --- hooks / 工具汇聚点：仅提供被测无关的安全默认 ---
-vi.mock('@/hooks/useMitt.ts', () => ({
-  useMitt: { on: vi.fn(), off: vi.fn(), emit: vi.fn() }
-}))
 vi.mock('@/views/moreWindow/settings/config.ts', () => ({ useSendOptions: () => ref([]) }))
 
 // --- store mock：仅提供模板/setup 读到的安全默认值 ---
@@ -132,7 +153,7 @@ const i18n = createI18n({
   legacy: false,
   locale: 'zh-CN',
   messages: {
-    'zh-CN': { editor: { send: '发送', placeholder: '请输入', send_or_newline: '{send} 发送 / {newline} 换行' } }
+    'zh-CN': { editor: zhEditor }
   }
 })
 
@@ -165,6 +186,9 @@ const mountInput = () =>
   })
 
 beforeEach(() => {
+  platform.mobile = false
+  platform.web = false
+  commandApi.postAgentCommand.mockReset()
   sendMock.mockClear()
   inputKeyDownMock.mockClear()
   disabledSendRef.value = false
@@ -173,12 +197,432 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  clearCommandApprovalLocks()
   vi.clearAllMocks()
 })
 
 // 取到组件内部输入框 DOM（getInputContent 读它的 textContent）
 const getInputDom = (wrapper: ReturnType<typeof mountInput>) =>
   wrapper.get('[data-testid="message-input"]').element as HTMLElement
+
+describe('#503 native command controls', () => {
+  it.each(['desktop', 'android'])('%s sends the selected Claude skill for receipt only', async (surface) => {
+    platform.mobile = surface === 'android'
+    const skill = {
+      id: 'skill:real-project-skill',
+      kind: 'skill',
+      source: 'skill',
+      name: 'real-project-skill',
+      supported: true,
+      executable: false,
+      reason: 'submission_only',
+      defaultVisibility: 'public',
+      scope: 'conversation',
+      parameters: [{ name: 'arguments', type: 'string', required: false }]
+    }
+    commandApi.postAgentCommand.mockImplementation(async (body) =>
+      body.operation === 'discover'
+        ? {
+            ...body,
+            status: 'completed',
+            catalog: {
+              version: 'v1',
+              framework: 'cc',
+              runtimeVersion: '2.1.195',
+              capabilities: [skill, { ...skill, id: 'skill:shadowed', source: 'mcp' }]
+            }
+          }
+        : { ...body, status: 'noop', phase: 'outcome' }
+    )
+    const wrapper = mountInput()
+    getInputDom(wrapper).textContent = '/'
+    await wrapper.get('[data-testid="message-input"]').trigger('input')
+    await flushPromises()
+    const button = wrapper.get('[data-testid="agent-command-skill-real-project-skill"]')
+    expect(button.attributes('disabled')).toBeUndefined()
+    expect(button.text()).toContain('仅发送给插件，不执行。')
+    expect(wrapper.get('[data-testid="agent-command-skill-shadowed"]').attributes('disabled')).toBeDefined()
+    await button.trigger('click')
+    expect(commandApi.postAgentCommand).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-testid="agent-command-skill-real-project-skill"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="agent-command-menu"]').text()).toContain('仅发送给插件，不执行。')
+    await wrapper.get('[data-testid="agent-command-arguments"] textarea').setValue('  original\narguments  ')
+    await wrapper.get(`[data-testid="${platform.mobile ? 'mobile-send-button' : 'send-button'}"]`).trigger('click')
+    await flushPromises()
+    expect(commandApi.postAgentCommand).toHaveBeenCalledTimes(2)
+    expect(commandApi.postAgentCommand.mock.calls[1][0]).toMatchObject({
+      operation: 'invoke',
+      roomId: 'room-1',
+      aiclawUid: 'agent',
+      capabilityId: 'skill:real-project-skill',
+      catalogVersion: 'v1',
+      parameters: { arguments: '  original\narguments  ' }
+    })
+    expect(wrapper.get('[data-testid="agent-command-status"]').text()).toBe(
+      '本次请求未产生原生效果；详情见当前会话回执。'
+    )
+    expect(sendMock).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+  it.each([undefined, 'command', 'mcp'])(
+    'keeps skill source %s metadata-only even when execution flags are true',
+    async (source) => {
+      commandApi.postAgentCommand.mockImplementation(async (body) => ({
+        ...body,
+        status: 'completed',
+        catalog: {
+          version: 'v1',
+          capabilities: [
+            {
+              id: 'skill:shadowed',
+              name: 'Shadowed',
+              kind: 'skill',
+              source,
+              supported: true,
+              executable: true,
+              defaultVisibility: 'public',
+              parameters: []
+            }
+          ]
+        }
+      }))
+      const wrapper = mountInput()
+      getInputDom(wrapper).textContent = '/'
+      await wrapper.get('[data-testid="message-input"]').trigger('input')
+      await flushPromises()
+      const button = wrapper.get('[data-testid="agent-command-skill-shadowed"]')
+      expect(button.attributes('disabled')).toBeDefined()
+      expect(button.text()).toContain('仅供发现')
+      await button.trigger('click')
+      expect(commandApi.postAgentCommand).toHaveBeenCalledTimes(1)
+      expect(sendMock).not.toHaveBeenCalled()
+      expect(wrapper.find('[data-testid="agent-command-arguments"]').exists()).toBe(false)
+      wrapper.unmount()
+    }
+  )
+  it.each(['unknown', 'approved'])('reconciles a %s command through the public GET-only control', async (state) => {
+    commandApi.postAgentCommand.mockImplementation(async (body) => {
+      if (body.operation === 'invoke') {
+        if (state === 'unknown') throw new Error('lost response')
+        return { ...body, status: 'pending', approvalStatus: 'pending', expiresAt: Date.now() + 60_000 }
+      }
+      return {
+        ...body,
+        status: 'completed',
+        catalog: {
+          version: 'v1',
+          capabilities: [
+            {
+              id: 'session.reset',
+              name: 'Reset',
+              kind: 'command',
+              supported: true,
+              executable: true,
+              defaultVisibility: 'public',
+              parameters: []
+            }
+          ]
+        }
+      }
+    })
+    const wrapper = mountInput()
+    getInputDom(wrapper).textContent = '/'
+    await wrapper.get('[data-testid="message-input"]').trigger('input')
+    await flushPromises()
+    await wrapper.get('[data-testid="agent-command-session-reset"]').trigger('click')
+    await wrapper.get('[data-testid="send-button"]').trigger('click')
+    await flushPromises()
+    const body = commandApi.postAgentCommand.mock.calls[1][0]
+    if (state === 'approved') {
+      useMitt.emit(WsResponseMessageType.COMMAND_APPROVAL_RESULT, {
+        ...body,
+        callerUid: '11',
+        approvalStatus: 'approved'
+      })
+      await nextTick()
+      expect(wrapper.text()).toContain(body.requestId)
+    }
+    commandApi.getAgentCommand.mockResolvedValue({
+      ...body,
+      status: 'completed',
+      phase: 'outcome',
+      approvalStatus: state === 'approved' ? 'approved' : undefined,
+      receiptRevision: 2,
+      reconciled: true,
+      effect: { kind: 'reset', sessionId: 'new-session', generation: '2' }
+    })
+    await wrapper.get('[data-testid="agent-command-reconcile"]').trigger('click')
+    await flushPromises()
+    expect(commandApi.getAgentCommand).toHaveBeenCalledExactlyOnceWith(body.requestId)
+    expect(commandApi.postAgentCommand).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('[data-testid="agent-command-status"]').text()).toContain('完成')
+    expect(wrapper.get('[data-testid="agent-command-cancel"]').text()).toContain('不停止')
+    wrapper.unmount()
+  })
+  it.each(['first terminal GET', 'reconciliation'])('shows Codex compact detail on %s', async (source) => {
+    commandApi.postAgentCommand.mockImplementation(async (body) =>
+      body.operation === 'invoke'
+        ? { ...body, status: 'accepted', phase: 'accepted' }
+        : {
+            ...body,
+            status: 'completed',
+            catalog: {
+              version: 'v1',
+              framework: 'codex',
+              capabilities: [
+                {
+                  id: 'session.compact',
+                  name: 'Compact',
+                  kind: 'command',
+                  supported: true,
+                  executable: true,
+                  defaultVisibility: 'public',
+                  parameters: []
+                }
+              ]
+            }
+          }
+    )
+    const wrapper = mountInput()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      getInputDom(wrapper).textContent = '/'
+      await wrapper.get('[data-testid="message-input"]').trigger('input')
+      await flushPromises()
+      await wrapper.get('[data-testid="agent-command-session-compact"]').trigger('click')
+      await wrapper.get('[data-testid="send-button"]').trigger('click')
+      await flushPromises()
+
+      const body = commandApi.postAgentCommand.mock.calls[1][0]
+      expect(body).toMatchObject({ operation: 'invoke', capabilityId: 'session.compact' })
+      const late = source === 'reconciliation'
+      const unknown = { ...body, status: 'unknown', phase: 'outcome', receiptRevision: 1 }
+      const receipt = {
+        ...unknown,
+        receiptRevision: late ? 2 : 1,
+        error: 'native_compact_submitted_outcome_unconfirmed',
+        text: '已提交；压缩结果未确认，不会自动重发。'
+      }
+      commandApi.getAgentCommand
+        .mockResolvedValueOnce(late ? { ...unknown, error: 'native_request_failed' } : receipt)
+        .mockResolvedValueOnce(receipt)
+      const expectUnknownReceipt = (detail: string) => {
+        expect(wrapper.get('[data-testid="agent-command-status"]').text()).toBe(zhEditor.commands.unknown)
+        const menu = wrapper.get('[data-testid="agent-command-menu"]')
+        expect(menu.text()).toContain(body.requestId)
+        expect(menu.text()).toContain(detail)
+        expect(menu.text()).not.toContain(receipt.error)
+      }
+
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(commandApi.getAgentCommand).toHaveBeenCalledExactlyOnceWith(body.requestId)
+      expectUnknownReceipt(late ? 'native_request_failed' : receipt.text)
+
+      await wrapper.get('[data-testid="agent-command-reconcile"]').trigger('click')
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(commandApi.getAgentCommand.mock.calls).toEqual([[body.requestId], [body.requestId]])
+      expectUnknownReceipt(receipt.text)
+      expect(commandApi.postAgentCommand).toHaveBeenCalledTimes(2)
+      expect(sendMock).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+      commandApi.getAgentCommand.mockReset()
+    }
+  })
+  it.each(['desktop', 'web', 'android'])(
+    '%s searches native models, validates and explicitly selects disconnected entries',
+    async (surface) => {
+      platform.mobile = surface === 'android'
+      platform.web = surface === 'web'
+      const capability = {
+        id: 'model.set',
+        name: 'Switch model',
+        kind: 'model',
+        supported: true,
+        executable: true,
+        defaultVisibility: 'public',
+        parameters: [
+          { name: 'providerId', type: 'string', required: true },
+          { name: 'modelId', type: 'string', required: true }
+        ]
+      }
+      commandApi.postAgentCommand.mockImplementation(async (body) => ({
+        ...body,
+        status: 'completed',
+        catalog: {
+          version: 'v1',
+          capabilities: [capability],
+          models: {
+            items: [{ providerId: 'p/a', modelId: 'm/b', label: 'Native disconnected', connected: false }],
+            total: 8944,
+            offset: 0,
+            nextOffset: 100
+          }
+        }
+      }))
+      const wrapper = mountInput()
+      getInputDom(wrapper).textContent = '/'
+      await wrapper.get('[data-testid="message-input"]').trigger('input')
+      await flushPromises()
+      await wrapper.get('[data-testid="agent-command-model-set"]').trigger('click')
+      const send = wrapper.get(`[data-testid="${platform.mobile ? 'mobile-send-button' : 'send-button'}"]`)
+      await send.trigger('click')
+      await flushPromises()
+      expect(commandApi.postAgentCommand).toHaveBeenCalledTimes(1)
+      expect(sendMock).not.toHaveBeenCalled()
+      expect(wrapper.get('[data-testid="agent-command-status"]').text()).toContain('参数')
+      const search = wrapper.get('[data-testid="agent-command-model-query"] input')
+      await search.setValue('native')
+      await search.trigger('keydown.enter')
+      expect(commandApi.postAgentCommand).toHaveBeenCalledTimes(1)
+      await wrapper.get('[data-testid="agent-command-model-search"]').trigger('click')
+      await flushPromises()
+      expect(commandApi.postAgentCommand.mock.calls[1][0]).toMatchObject({
+        operation: 'discover',
+        capabilityId: 'model.set',
+        parameters: { query: 'native', offset: 0 }
+      })
+      expect(wrapper.get('[data-testid="agent-command-model-total"]').text()).toContain('8944')
+      const option = wrapper.get('[data-testid="agent-command-model-option"]')
+      expect(option.attributes('disabled')).toBeUndefined()
+      await option.trigger('click')
+      expect(wrapper.get('[data-testid="agent-command-model-selected"]').text()).toContain('p/a')
+      await send.trigger('click')
+      await flushPromises()
+      expect(commandApi.postAgentCommand.mock.calls[2][0]).toMatchObject({
+        operation: 'invoke',
+        parameters: { providerId: 'p/a', modelId: 'm/b' }
+      })
+      expect(sendMock).not.toHaveBeenCalled()
+      wrapper.unmount()
+    }
+  )
+  it.each(['desktop', 'web', 'android'])(
+    '%s edits native skill arguments without invoking on Enter or selection',
+    async (surface) => {
+      platform.mobile = surface === 'android'
+      platform.web = surface === 'web'
+      commandApi.postAgentCommand.mockImplementation(async (body) => ({
+        ...body,
+        status: 'completed',
+        catalog: {
+          version: 'v1',
+          capabilities: [
+            {
+              id: 'skill:fixture',
+              name: 'Fixture',
+              kind: 'skill',
+              source: 'skill',
+              supported: true,
+              executable: true,
+              defaultVisibility: 'public',
+              parameters: [{ name: 'arguments', type: 'string', required: false }]
+            }
+          ]
+        }
+      }))
+      const wrapper = mountInput()
+      getInputDom(wrapper).textContent = '/'
+      await wrapper.get('[data-testid="message-input"]').trigger('input')
+      await flushPromises()
+      expect(wrapper.get('[data-testid="agent-command-source"]').text()).toContain('skill')
+      await wrapper.get('[data-testid="agent-command-skill-fixture"]').trigger('click')
+      const field = wrapper.get('[data-testid="agent-command-arguments"] textarea')
+      await field.setValue('  literal <url>\n argument  ')
+      await field.trigger('keydown.enter')
+      expect(commandApi.postAgentCommand).toHaveBeenCalledTimes(1)
+      expect(sendMock).not.toHaveBeenCalled()
+      await wrapper.get(`[data-testid="${platform.mobile ? 'mobile-send-button' : 'send-button'}"]`).trigger('click')
+      await flushPromises()
+      expect(commandApi.postAgentCommand.mock.calls[1][0]).toMatchObject({
+        capabilityId: 'skill:fixture',
+        parameters: { arguments: '  literal <url>\n argument  ' }
+      })
+      expect(sendMock).not.toHaveBeenCalled()
+      wrapper.unmount()
+    }
+  )
+})
+
+describe('#502 shared command menu', () => {
+  it.each(['desktop', 'web', 'android'])('%s selects explicitly then uses ordinary Send', async (surface) => {
+    platform.mobile = surface === 'android'
+    platform.web = surface === 'web'
+    const model = {
+      id: 'model.list',
+      name: 'Models',
+      kind: 'model',
+      description: 'Native models',
+      supported: true,
+      executable: true,
+      defaultVisibility: 'public',
+      scope: 'instance',
+      parameters: []
+    }
+    commandApi.postAgentCommand.mockImplementation(async (body) => ({
+      ...body,
+      status: 'completed',
+      catalog: {
+        version: 'v1',
+        framework: 'opencode',
+        runtimeVersion: '1',
+        capabilities: [
+          model,
+          { ...model, id: 'skill.list', name: 'Skills', executable: false },
+          { ...model, id: 'hidden', defaultVisibility: 'hidden' }
+        ]
+      }
+    }))
+    const wrapper = mountInput()
+    getInputDom(wrapper).textContent = '/'
+    await wrapper.get('[data-testid="message-input"]').trigger('input')
+    await flushPromises()
+    // Happy DOM cannot measure layout; the real-browser check verifies viewport bounds and unchanged composer height.
+    expect(wrapper.get('[data-testid="agent-command-menu"]').classes()).toEqual(
+      expect.arrayContaining([
+        'absolute',
+        'bottom-full',
+        'left-0',
+        'right-0',
+        'z-996',
+        'overflow-auto',
+        'bg-[--center-bg-color]',
+        'max-h-[min(180px,30dvh)]'
+      ])
+    )
+    expect(wrapper.get('[data-testid="agent-command-skill-list"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.find('[data-testid="agent-command-hidden"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="agent-command-cancel"]').attributes('aria-label')).toBeTruthy()
+    await wrapper.get('[data-testid="agent-command-model-list"]').trigger('click')
+    expect(commandApi.postAgentCommand).toHaveBeenCalledTimes(1)
+    expect(wrapper.get('[data-testid="agent-command-status"]').text()).toContain('请点击发送')
+    await wrapper.get(`[data-testid="${platform.mobile ? 'mobile-send-button' : 'send-button'}"]`).trigger('click')
+    await flushPromises()
+    expect(commandApi.postAgentCommand).toHaveBeenCalledTimes(2)
+    expect(commandApi.postAgentCommand.mock.calls[1][0]).toMatchObject({
+      operation: 'invoke',
+      capabilityId: 'model.list',
+      roomId: 'room-1',
+      aiclawUid: 'agent'
+    })
+    expect(sendMock).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+  it('typed slash without explicit selection remains ordinary text', async () => {
+    commandApi.postAgentCommand.mockImplementation(async (body) => ({ ...body, status: 'unsupported' }))
+    const wrapper = mountInput()
+    getInputDom(wrapper).textContent = '/models'
+    await wrapper.get('[data-testid="message-input"]').trigger('input')
+    await flushPromises()
+    await wrapper.get('[data-testid="send-button"]').trigger('click')
+    await flushPromises()
+    expect(sendMock).toHaveBeenCalledTimes(1)
+    expect(commandApi.postAgentCommand.mock.calls.every(([body]) => body.operation === 'discover')).toBe(true)
+    wrapper.unmount()
+  })
+})
 
 describe('#45 空消息内联错误', () => {
   // 关键：测「可达触发」——不直调 handleDesktopSend，而是经真实 send-button 点击 / 回车，

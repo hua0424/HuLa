@@ -878,6 +878,15 @@ export enum ImUrlEnum {
   AICLAW_THINKING_DETAIL = 'aiclawThinkingDetail',
   /** 按触发消息批量反查 aiclaw thinking 元数据（REQ-014 / ADR-0007） */
   AICLAW_THINKING_BY_TRIGGER = 'aiclawThinkingByTrigger',
+  AICLAW_COMMANDS = 'aiclawCommands',
+  AICLAW_COMMAND_RESULT = 'aiclawCommandResult',
+  /** aichatoverview#505：主人审批（空 body，仅冻结申请的所有者） */
+  AICLAW_COMMAND_APPROVE = 'aiclawCommandApprove',
+  AICLAW_COMMAND_REJECT = 'aiclawCommandReject',
+  AICLAW_COMMAND_APPROVALS = 'aiclawCommandApprovals',
+  /** aichatoverview#504：主人命令权限（默认规则查看、群覆盖、指定名单） */
+  AICLAW_COMMAND_POLICY = 'aiclawCommandPolicy',
+  AICLAW_COMMAND_POLICY_UPDATE = 'aiclawCommandPolicyUpdate',
 
   // 文件下载签名
   /** 文件下载签名（BL-003 sign-on-access：客户端传 msgId，服务端反查 roomId+objectKey 返回临时 URL） */

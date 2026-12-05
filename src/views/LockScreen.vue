@@ -101,7 +101,7 @@
           :size="0"
           class="options text-(14px [--chat-text-color])">
           <p @click="isUnlockPage = false">{{ t('message.lock_screen.return_action') }}</p>
-          <p @click="logout">{{ t('message.lock_screen.logout_action') }}</p>
+          <p @click="logout()">{{ t('message.lock_screen.logout_action') }}</p>
           <p>{{ t('message.lock_screen.forgot_password') }}</p>
           <p @click="unlock">{{ t('message.lock_screen.enter_system_action') }}</p>
         </n-flex>

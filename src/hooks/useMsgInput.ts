@@ -7,11 +7,14 @@ import type { Ref } from 'vue'
 import { nextTick } from 'vue'
 import { LimitEnum, MessageStatusEnum, MittEnum, MsgEnum, UploadSceneEnum } from '@/enums'
 import { useMitt } from '@/hooks/useMitt.ts'
+import { useAgentCommands } from '@/hooks/useAgentCommands'
+import { isAiclaw } from '@/utils/AiclawUtils'
 import type { BaseUserItem } from '@/stores/cached.ts'
 import { useChatStore } from '@/stores/chat.ts'
 import { useGlobalStore } from '@/stores/global.ts'
 import { useGroupStore } from '@/stores/group.ts'
 import { useSettingStore } from '@/stores/setting.ts'
+import { useUserStore } from '@/stores/user'
 import { useMessageSender } from '@/hooks/useMessageSender'
 import { getSendBlockReason } from '@/utils/MessageSender'
 import { createRequestId, getCurrentBootAttempt, logBoot } from '@/utils/bootAttempt'
@@ -21,7 +24,7 @@ import { processClipboardImage } from '@/utils/ImageUtils.ts'
 import { getReplyContent } from '@/utils/MessageReply.ts'
 import { isPathUploadFile, isVideoUploadFile, type PathUploadFile, type UploadFile } from '@/utils/FileType'
 import { getMimeTypeFromExtension } from '@/utils/Formatting.ts'
-import { isMac, isMobile, isWindows } from '@/utils/PlatformConstants'
+import { isMac, isMobile, isWeb, isWindows } from '@/utils/PlatformConstants'
 import { type SelectionRange, useCommon } from './useCommon.ts'
 import { globalFileUploadQueue } from './useFileUploadQueue.ts'
 import { useTrigger } from './useTrigger'
@@ -56,14 +59,28 @@ export function useCursorManager() {
 
     const selection = window.getSelection()
     if (!selection) return
-    const selectionRange = getCursorSelectionRange()
-    if (!selectionRange) return
-
-    const range = document.createRange()
-    range.selectNodeContents(editor)
-    range.collapse(false)
-    selection?.removeAllRanges()
-    selection?.addRange(selectionRange.range)
+    const isEditableRange = (candidate?: Range): candidate is Range =>
+      !!candidate &&
+      [candidate.startContainer, candidate.endContainer].every((node) => {
+        if (!editor.contains(node)) return false
+        let element = node instanceof Element ? node : node.parentElement
+        while (element && element !== editor) {
+          if (element.getAttribute('contenteditable') === 'false') return false
+          element = element.parentElement
+        }
+        return true
+      })
+    const cached = getCursorSelectionRange()?.range
+    const current = selection.rangeCount ? selection.getRangeAt(0) : undefined
+    let range = isEditableRange(cached) ? cached : isEditableRange(current) ? current : undefined
+    if (!range) {
+      range = document.createRange()
+      range.selectNodeContents(editor)
+      range.collapse(false)
+    }
+    selection.removeAllRanges()
+    selection.addRange(range)
+    updateSelectionRange({ range, selection })
   }
 
   return { getCursorSelectionRange, updateSelectionRange, focusOn }
@@ -74,8 +91,20 @@ export const useMsgInput = (messageInputDom: Ref) => {
   const groupStore = useGroupStore()
   const chatStore = useChatStore()
   const globalStore = useGlobalStore()
-  const { getCursorSelectionRange, updateSelectionRange, focusOn } = useCursorManager()
   const { triggerInputEvent, insertNode, getMessageContentType, getEditorRange, imgPaste, reply, userUid } = useCommon()
+  const webUser = isWeb() ? useUserStore() : undefined
+  const agentCommands = useAgentCommands(
+    messageInputDom,
+    () => ({
+      roomId: String(globalStore.currentSessionRoomId || ''),
+      aiclawUid: String(globalStore.currentSession?.detailId || ''),
+      group: chatStore.isGroup
+    }),
+    isAiclaw,
+    () => String(userUid.value || ''),
+    { webCredentials: webUser ? () => webUser.userInfo : undefined }
+  )
+  const { getCursorSelectionRange, updateSelectionRange, focusOn } = useCursorManager()
 
   const createRafProgressUpdater = (tempMsgId: string) => {
     let scheduled = false
@@ -102,6 +131,7 @@ export const useMsgInput = (messageInputDom: Ref) => {
   const msgInput = ref('')
   /** 发送按钮是否禁用 */
   const disabledSend = computed(() => {
+    if (agentCommands.approvalLocked.value) return true
     const plainText = stripHtml(msgInput.value)
     return (
       plainText.length === 0 ||
@@ -402,6 +432,8 @@ export const useMsgInput = (messageInputDom: Ref) => {
       window.$message.warning(blockReason === 'no-session' ? '请先选择会话再发送' : '登录身份未就绪，请稍后重试')
       return
     }
+    if (isChinese.value) return
+    if (await agentCommands.send()) return
     const sendAttempt = getCurrentBootAttempt()
     const sendReadyReq = sendAttempt ? createRequestId(sendAttempt, 'send_ready') : ''
     if (sendAttempt) {
@@ -594,7 +626,12 @@ export const useMsgInput = (messageInputDom: Ref) => {
   }
 
   /** 当输入框手动输入值的时候触发input事件(使用vueUse的防抖) */
-  const handleInput = useDebounceFn(async (e: Event) => {
+  const handleInput = (e: Event) => {
+    // Invalidate command intent before the ordinary editor's debounced work.
+    void agentCommands.input(isChinese.value || (e as InputEvent).isComposing)
+    return handleOrdinaryInput(e)
+  }
+  const handleOrdinaryInput = useDebounceFn(async (e: Event) => {
     const inputElement = e.target as HTMLInputElement
 
     // 检查输入框内容，如果只有空白字符、br标签或空元素则清空
@@ -650,7 +687,8 @@ export const useMsgInput = (messageInputDom: Ref) => {
     if (disabledSend.value) {
       e.preventDefault()
       e.stopPropagation()
-      resetInput()
+      // 待审批不是空输入：拦住发送，但保留用户正在写的内容。
+      if (!agentCommands.approvalLocked.value) resetInput()
       return
     }
 
@@ -733,6 +771,8 @@ export const useMsgInput = (messageInputDom: Ref) => {
     const userInfo = groupStore.getUserInfo(item.uid)
     const displayName = userInfo?.myName || item.name
 
+    // Trust only nodes actually created by this picker, never pasted data-ait-uid attributes.
+    const previousMentions = new Set(messageInputDom.value.querySelectorAll('[id="aitSpan"]'))
     // 无论是哪种情况，都在当前光标位置插入@提及
     insertNode(
       MsgEnum.AIT,
@@ -742,6 +782,9 @@ export const useMsgInput = (messageInputDom: Ref) => {
       },
       {} as HTMLElement
     )
+    messageInputDom.value.querySelectorAll('[id="aitSpan"]').forEach((node: Element) => {
+      if (!previousMentions.has(node)) agentCommands.registerMention(node, String(item.uid))
+    })
     triggerInputEvent(messageInputDom.value)
     ait.value = false
   }
@@ -971,12 +1014,14 @@ export const useMsgInput = (messageInputDom: Ref) => {
       /** 正在输入拼音时触发 */
       messageInputDom.value.addEventListener('compositionstart', () => {
         isChinese.value = true
+        agentCommands.invalidate()
       })
       /** 结束输入拼音时触发 */
       messageInputDom.value.addEventListener('compositionend', (e: CompositionEvent) => {
         setTimeout(() => {
           isChinese.value = false
           aitKey.value = e.data
+          void agentCommands.input()
         }, 10)
       })
     }
@@ -1384,6 +1429,7 @@ export const useMsgInput = (messageInputDom: Ref) => {
   }
 
   return {
+    agentCommands,
     imgPaste,
     inputKeyDown,
     handleAit,
