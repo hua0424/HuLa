@@ -14,6 +14,8 @@ pub const V2_WS_CLOSED_EVENT: &str = "v2-ws-closed";
 
 const WS_AUTH_TIMEOUT_MS: u64 = 5_000;
 const WS_DEFAULT_HEARTBEAT_MS: u64 = 25_000;
+const WS_MIN_HEARTBEAT_MS: u64 = 5_000;
+const WS_MAX_HEARTBEAT_MS: u64 = 120_000;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -46,10 +48,9 @@ pub struct V2WsConnectInput {
 }
 
 async fn emit_state(app: &AppHandle, manager: &V2SessionManager, epoch: u64, state: &str) {
-    if manager.current_epoch() != epoch {
+    if !manager.set_ws_state_for_epoch(epoch, state).await {
         return;
     }
-    manager.set_ws_state(state).await;
     let _ = app.emit(
         V2_WS_STATE_EVENT,
         V2WsStateEventPayload {
@@ -69,11 +70,17 @@ pub async fn v2_ws_connect(
     state.v2_session.require_epoch(epoch)?;
 
     let manager: Arc<V2SessionManager> = Arc::clone(&state.v2_session);
+    let mut connect_cancel_rx = manager.subscribe_epoch_cancel();
     emit_state(&app_handle, &manager, epoch, "CONNECTING").await;
 
-    let (ws_stream, _) = tokio_tungstenite::connect_async(&input.ws_url)
-        .await
-        .map_err(|e| format!("WS_CONNECT_FAILED: {e}"))?;
+    let ws_stream = tokio::select! {
+        _ = V2SessionManager::wait_epoch_cancelled(&mut connect_cancel_rx, epoch) => {
+            return Err(format!("SESSION_EPOCH_STALE: ws connect cancelled epoch={epoch}"));
+        }
+        res = tokio_tungstenite::connect_async(&input.ws_url) => {
+            res.map_err(|e| format!("WS_CONNECT_FAILED: {e}"))?.0
+        }
+    };
 
     if manager.current_epoch() != epoch {
         return Err(format!("SESSION_EPOCH_STALE: ws connect epoch={epoch}"));
@@ -90,13 +97,20 @@ pub async fn v2_ws_connect(
     })
     .to_string();
 
-    sink.send(Message::Text(auth_frame.into()))
-        .await
-        .map_err(|e| format!("WS_AUTH_SEND_FAILED: {e}"))?;
+    tokio::select! {
+        _ = V2SessionManager::wait_epoch_cancelled(&mut connect_cancel_rx, epoch) => {
+            let _ = sink.close().await;
+            return Err(format!("SESSION_EPOCH_STALE: ws auth cancelled epoch={epoch}"));
+        }
+        res = sink.send(Message::Text(auth_frame.into())) => {
+            res.map_err(|e| format!("WS_AUTH_SEND_FAILED: {e}"))?;
+        }
+    }
 
     let (outbound_tx, mut outbound_rx) = mpsc::unbounded_channel::<String>();
     let app_clone = app_handle.clone();
     let manager_clone = Arc::clone(&manager);
+    let mut task_cancel_rx = manager.subscribe_epoch_cancel();
     let ping_tx = outbound_tx.clone();
 
     let task = tokio::spawn(async move {
@@ -113,6 +127,10 @@ pub async fn v2_ws_connect(
 
         loop {
             tokio::select! {
+                _ = V2SessionManager::wait_epoch_cancelled(&mut task_cancel_rx, epoch) => {
+                    let _ = sink.close().await;
+                    break;
+                }
                 _ = &mut auth_deadline, if !is_ready => {
                     close_code = Some(1008);
                     close_reason = Some("WS_AUTH_TIMEOUT".to_string());
@@ -154,11 +172,9 @@ pub async fn v2_ws_connect(
                                         .and_then(|p| p.get("heartbeatIntervalMs"))
                                         .and_then(|v| v.as_u64())
                                     {
-                                        if ms >= 1_000 {
-                                            heartbeat_ms = ms;
-                                            heartbeat_interval = tokio::time::interval(Duration::from_millis(heartbeat_ms));
-                                            heartbeat_interval.tick().await;
-                                        }
+                                        heartbeat_ms = ms.clamp(WS_MIN_HEARTBEAT_MS, WS_MAX_HEARTBEAT_MS);
+                                        heartbeat_interval = tokio::time::interval(Duration::from_millis(heartbeat_ms));
+                                        heartbeat_interval.tick().await;
                                     }
                                     emit_state(&app_clone, &manager_clone, epoch, "READY").await;
                                 }
@@ -203,20 +219,28 @@ pub async fn v2_ws_connect(
     });
 
     manager
-        .set_ws_handle(V2WsHandle {
+        .bind_ws_for_epoch(
             epoch,
-            outbound_tx,
-            task,
-        })
+            V2WsHandle {
+                epoch,
+                outbound_tx,
+                task,
+            },
+        )
         .await?;
 
     Ok(())
 }
 
 #[tauri::command]
-pub async fn v2_ws_disconnect(state: State<'_, crate::AppData>) -> Result<(), String> {
-    state.v2_session.abort_ws().await;
-    Ok(())
+pub async fn v2_ws_disconnect(
+    state: State<'_, crate::AppData>,
+    session_epoch: u64,
+) -> Result<(), String> {
+    state
+        .v2_session
+        .disconnect_ws_for_epoch(session_epoch)
+        .await
 }
 
 #[tauri::command]

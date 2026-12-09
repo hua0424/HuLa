@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, State};
-use tokio::sync::{Mutex, mpsc};
+use tokio::sync::{Mutex, mpsc, watch};
 use tokio::task::JoinHandle;
 
 pub const V2_SESSION_CHANGED_EVENT: &str = "v2-session-changed";
@@ -64,18 +64,25 @@ impl std::fmt::Debug for V2SessionBinding {
     }
 }
 
+struct V2SessionInner {
+    epoch: u64,
+    binding: Option<V2SessionBinding>,
+    ws_handle: Option<V2WsHandle>,
+    ws_state: String,
+}
+
 pub struct V2SessionManager {
-    epoch: AtomicU64,
-    slot: Mutex<Option<V2SessionBinding>>,
-    ws_handle: Mutex<Option<V2WsHandle>>,
-    ws_state: Mutex<String>,
+    epoch_atomic: AtomicU64,
+    inner: Mutex<V2SessionInner>,
+    epoch_tx: watch::Sender<u64>,
     http_client: reqwest::Client,
+    streaming_client: reqwest::Client,
 }
 
 impl std::fmt::Debug for V2SessionManager {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("V2SessionManager")
-            .field("epoch", &self.epoch.load(Ordering::SeqCst))
+            .field("epoch", &self.epoch_atomic.load(Ordering::SeqCst))
             .finish()
     }
 }
@@ -87,13 +94,23 @@ impl V2SessionManager {
             .connect_timeout(Duration::from_secs(10))
             .build()
             .map_err(|e| format!("初始化 V2 HTTP Client 失败: {e}"))?;
+        let streaming_client = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(15))
+            .build()
+            .map_err(|e| format!("初始化 V2 Streaming HTTP Client 失败: {e}"))?;
+        let (epoch_tx, _) = watch::channel(0_u64);
 
         Ok(Self {
-            epoch: AtomicU64::new(0),
-            slot: Mutex::new(None),
-            ws_handle: Mutex::new(None),
-            ws_state: Mutex::new("DISCONNECTED".to_string()),
+            epoch_atomic: AtomicU64::new(0),
+            inner: Mutex::new(V2SessionInner {
+                epoch: 0,
+                binding: None,
+                ws_handle: None,
+                ws_state: "DISCONNECTED".to_string(),
+            }),
+            epoch_tx,
             http_client,
+            streaming_client,
         })
     }
 
@@ -101,8 +118,27 @@ impl V2SessionManager {
         &self.http_client
     }
 
+    pub fn streaming_client(&self) -> &reqwest::Client {
+        &self.streaming_client
+    }
+
+    pub fn subscribe_epoch_cancel(&self) -> watch::Receiver<u64> {
+        self.epoch_tx.subscribe()
+    }
+
+    pub async fn wait_epoch_cancelled(rx: &mut watch::Receiver<u64>, expected_epoch: u64) {
+        loop {
+            if *rx.borrow_and_update() != expected_epoch {
+                return;
+            }
+            if rx.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+
     pub fn current_epoch(&self) -> u64 {
-        self.epoch.load(Ordering::SeqCst)
+        self.epoch_atomic.load(Ordering::SeqCst)
     }
 
     pub fn require_epoch(&self, expected_epoch: u64) -> Result<(), String> {
@@ -119,12 +155,17 @@ impl V2SessionManager {
         &self,
         expected_epoch: u64,
     ) -> Result<V2SessionBinding, String> {
-        self.require_epoch(expected_epoch)?;
-        let guard = self.slot.lock().await;
-        let binding = guard.as_ref().ok_or_else(|| {
+        let guard = self.inner.lock().await;
+        if guard.epoch != expected_epoch {
+            return Err(format!(
+                "SESSION_EPOCH_STALE: expected={expected_epoch}, current={}",
+                guard.epoch
+            ));
+        }
+        let binding = guard.binding.as_ref().ok_or_else(|| {
             format!("SESSION_EPOCH_STALE: no active v2 session (expected={expected_epoch})")
         })?;
-        if binding.session_epoch != expected_epoch || self.current_epoch() != expected_epoch {
+        if binding.session_epoch != expected_epoch {
             return Err(format!(
                 "SESSION_EPOCH_STALE: expected={expected_epoch}, active={}",
                 binding.session_epoch
@@ -134,9 +175,9 @@ impl V2SessionManager {
     }
 
     pub async fn snapshot(&self) -> V2SessionSnapshot {
-        let epoch = self.current_epoch();
-        let guard = self.slot.lock().await;
-        if let Some(binding) = guard.as_ref() {
+        let guard = self.inner.lock().await;
+        let epoch = guard.epoch;
+        if let Some(binding) = guard.binding.as_ref() {
             V2SessionSnapshot {
                 active: true,
                 session_epoch: epoch,
@@ -157,40 +198,84 @@ impl V2SessionManager {
         }
     }
 
-    pub async fn set_ws_handle(&self, handle: V2WsHandle) -> Result<(), String> {
-        let handle_epoch = handle.epoch;
-        if self.current_epoch() != handle_epoch {
-            handle.abort();
-            return Err(format!(
-                "SESSION_EPOCH_STALE: ws handle epoch={handle_epoch} superseded by {}",
-                self.current_epoch()
-            ));
-        }
-        let old = {
-            let mut guard = self.ws_handle.lock().await;
-            guard.replace(handle)
+    /// 在互斥临界区内严格重验 `inner.epoch == expected_epoch` 后绑定 WS 句柄；
+    /// 若已切号/登出，立即中止传入句柄并返回 `SESSION_EPOCH_STALE`，绝不覆盖新 epoch 绑定。
+    pub async fn bind_ws_for_epoch(
+        &self,
+        expected_epoch: u64,
+        handle: V2WsHandle,
+    ) -> Result<(), String> {
+        let result = {
+            let mut guard = self.inner.lock().await;
+            if guard.epoch != expected_epoch || handle.epoch != expected_epoch {
+                Err((guard.epoch, handle))
+            } else {
+                Ok(guard.ws_handle.replace(handle))
+            }
         };
-        if let Some(prev) = old {
-            prev.abort();
+        match result {
+            Ok(old_handle) => {
+                if let Some(prev) = old_handle {
+                    prev.abort();
+                }
+                Ok(())
+            }
+            Err((current, stale_handle)) => {
+                stale_handle.abort();
+                Err(format!(
+                    "SESSION_EPOCH_STALE: ws bind epoch={expected_epoch} superseded by {current}"
+                ))
+            }
+        }
+    }
+
+    /// 兼容调用方：按 handle.epoch 走临界区守卫绑定。
+    pub async fn set_ws_handle(&self, handle: V2WsHandle) -> Result<(), String> {
+        let epoch = handle.epoch;
+        self.bind_ws_for_epoch(epoch, handle).await
+    }
+
+    /// 仅当 `inner.epoch == expected_epoch` 时才断开当前 WS；
+    /// 迟到的旧 epoch 断开请求在临界区内直接被拒绝，绝不断开新 epoch 的活跃连接。
+    pub async fn disconnect_ws_for_epoch(&self, expected_epoch: u64) -> Result<(), String> {
+        let old = {
+            let mut guard = self.inner.lock().await;
+            if guard.epoch != expected_epoch {
+                return Err(format!(
+                    "SESSION_EPOCH_STALE: ws disconnect epoch={expected_epoch} != current={}",
+                    guard.epoch
+                ));
+            }
+            guard.ws_state = "DISCONNECTED".to_string();
+            guard.ws_handle.take()
+        };
+        if let Some(handle) = old {
+            handle.abort();
         }
         Ok(())
     }
 
     pub async fn abort_ws(&self) {
         let old = {
-            let mut guard = self.ws_handle.lock().await;
-            guard.take()
+            let mut guard = self.inner.lock().await;
+            guard.ws_state = "DISCONNECTED".to_string();
+            guard.ws_handle.take()
         };
         if let Some(handle) = old {
             handle.abort();
         }
-        *self.ws_state.lock().await = "DISCONNECTED".to_string();
     }
 
     pub async fn send_ws_text(&self, expected_epoch: u64, text: String) -> Result<(), String> {
-        self.require_epoch(expected_epoch)?;
-        let guard = self.ws_handle.lock().await;
+        let guard = self.inner.lock().await;
+        if guard.epoch != expected_epoch {
+            return Err(format!(
+                "SESSION_EPOCH_STALE: expected={expected_epoch}, current={}",
+                guard.epoch
+            ));
+        }
         let handle = guard
+            .ws_handle
             .as_ref()
             .ok_or_else(|| "WS_NOT_CONNECTED: 当前无活跃 WS 连接".to_string())?;
         if handle.epoch != expected_epoch {
@@ -205,17 +290,26 @@ impl V2SessionManager {
             .map_err(|_| "WS_SEND_FAILED: 发送通道已关闭".to_string())
     }
 
+    pub async fn set_ws_state_for_epoch(&self, expected_epoch: u64, state: &str) -> bool {
+        let mut guard = self.inner.lock().await;
+        if guard.epoch != expected_epoch {
+            return false;
+        }
+        guard.ws_state = state.to_string();
+        true
+    }
+
     pub async fn set_ws_state(&self, state: &str) {
-        *self.ws_state.lock().await = state.to_string();
+        self.inner.lock().await.ws_state = state.to_string();
     }
 
     pub async fn get_ws_state(&self) -> String {
-        self.ws_state.lock().await.clone()
+        self.inner.lock().await.ws_state.clone()
     }
 
     /// 激活指定部署+账号的隔离会话：
-    /// 1) 递增 sessionEpoch；2) 立即中止旧 WS 并显式关闭旧 SQLite；
-    /// 3) 打开/迁移新库并强校验 v2_scope_meta；4) 再次校验 epoch 后发布新绑定。
+    /// 1) 临界区内递增 sessionEpoch 并广播取消信号；2) 立即中止旧 WS 并显式关闭旧 SQLite；
+    /// 3) 打开/迁移新库并强校验 v2_scope_meta；4) 临界区内再次校验 epoch 后发布新绑定。
     pub async fn activate_with_root(
         &self,
         data_root: &Path,
@@ -232,15 +326,27 @@ impl V2SessionManager {
             _ => normalized_deployment.clone(),
         };
         let paths = AccountPaths::from_data_root(data_root, &normalized_deployment, account_id)?;
+        let scope_segment = paths
+            .root
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("unknown")
+            .to_string();
 
-        // 同步递增 epoch 并先将旧槽与旧 WS 移出短锁
-        let new_epoch = self.epoch.fetch_add(1, Ordering::SeqCst) + 1;
-        let old_binding = {
-            let mut guard = self.slot.lock().await;
-            guard.take()
+        // 临界区内原子递增 epoch、广播取消信号并移出旧绑定与旧 WS
+        let (new_epoch, old_binding, old_ws) = {
+            let mut guard = self.inner.lock().await;
+            guard.epoch += 1;
+            let next = guard.epoch;
+            self.epoch_atomic.store(next, Ordering::SeqCst);
+            self.epoch_tx.send_replace(next);
+            guard.ws_state = "DISCONNECTED".to_string();
+            (next, guard.binding.take(), guard.ws_handle.take())
         };
-        self.abort_ws().await;
 
+        if let Some(ws) = old_ws {
+            ws.abort();
+        }
         if let Some(prev) = old_binding {
             let _ = prev.db.close().await;
         }
@@ -265,15 +371,6 @@ impl V2SessionManager {
             .map_err(|e| format!("写入 v2 session_token 失败: {e}"))?;
         }
 
-        // 发布前二次核对 epoch，避免慢打开覆写更新的登录/登出
-        if self.current_epoch() != new_epoch {
-            let _ = db.close().await;
-            return Err(format!(
-                "SESSION_EPOCH_STALE: activate epoch={new_epoch} superseded by {}",
-                self.current_epoch()
-            ));
-        }
-
         let binding = V2SessionBinding {
             deployment_key: normalized_deployment.clone(),
             account_id: account_id.to_string(),
@@ -285,10 +382,28 @@ impl V2SessionManager {
             db,
         };
 
-        {
-            let mut guard = self.slot.lock().await;
-            *guard = Some(binding);
+        // 临界区内二次核对 epoch，避免慢打开覆写更新的登录/登出
+        let superseded = {
+            let mut guard = self.inner.lock().await;
+            if guard.epoch != new_epoch {
+                Some((guard.epoch, binding.db))
+            } else {
+                guard.binding = Some(binding);
+                None
+            }
+        };
+        if let Some((current, stale_db)) = superseded {
+            let _ = stale_db.close().await;
+            return Err(format!(
+                "SESSION_EPOCH_STALE: activate epoch={new_epoch} superseded by {current}"
+            ));
         }
+
+        tracing::info!(
+            epoch = new_epoch,
+            scope_segment = %scope_segment,
+            "[V2Session] activated isolated account scope"
+        );
 
         let snapshot = V2SessionSnapshot {
             active: true,
@@ -306,15 +421,21 @@ impl V2SessionManager {
         Ok(snapshot)
     }
 
-    /// 登出 / 401 / 被踢下线时原子失效会话：递增 epoch、停 WS、物理擦除 token 并显式 close SQLite。
+    /// 登出 / 401 / 被踢下线时原子失效会话：递增 epoch、广播取消信号、停 WS、物理擦除 token 并显式 close SQLite。
     pub async fn invalidate(&self, app_handle: Option<&AppHandle>) -> u64 {
-        let new_epoch = self.epoch.fetch_add(1, Ordering::SeqCst) + 1;
-        let old_binding = {
-            let mut guard = self.slot.lock().await;
-            guard.take()
+        let (new_epoch, old_binding, old_ws) = {
+            let mut guard = self.inner.lock().await;
+            guard.epoch += 1;
+            let next = guard.epoch;
+            self.epoch_atomic.store(next, Ordering::SeqCst);
+            self.epoch_tx.send_replace(next);
+            guard.ws_state = "DISCONNECTED".to_string();
+            (next, guard.binding.take(), guard.ws_handle.take())
         };
-        self.abort_ws().await;
 
+        if let Some(ws) = old_ws {
+            ws.abort();
+        }
         if let Some(prev) = old_binding {
             let _ = prev
                 .db
@@ -326,6 +447,8 @@ impl V2SessionManager {
                 .await;
             let _ = prev.db.close().await;
         }
+
+        tracing::info!(epoch = new_epoch, "[V2Session] invalidated session");
 
         let snapshot = V2SessionSnapshot {
             active: false,
@@ -679,6 +802,102 @@ mod tests {
             Some("keep-me")
         );
         db2.close().await.unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn late_ws_disconnect_and_bind_from_old_epoch_never_affect_new_epoch() {
+        let root = unique_temp_root("hula_v2_ws_epoch");
+        let mgr = V2SessionManager::new().unwrap();
+        let dep = "http://192.168.8.83:8088/api/v2";
+
+        // Epoch 1 激活并绑定 WS 1
+        let snap1 = mgr
+            .activate_with_root(&root, dep, "usr_ws_1", "sess_1", None, None, None)
+            .await
+            .unwrap();
+        assert_eq!(snap1.session_epoch, 1);
+        let (tx1, _rx1) = mpsc::unbounded_channel::<String>();
+        let task1 = tokio::spawn(async {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        });
+        mgr.bind_ws_for_epoch(
+            1,
+            V2WsHandle {
+                epoch: 1,
+                outbound_tx: tx1,
+                task: task1,
+            },
+        )
+        .await
+        .unwrap();
+
+        // 切到 Epoch 2 并绑定 WS 2
+        let snap2 = mgr
+            .activate_with_root(&root, dep, "usr_ws_2", "sess_2", None, None, None)
+            .await
+            .unwrap();
+        assert_eq!(snap2.session_epoch, 2);
+        let (tx2, mut rx2) = mpsc::unbounded_channel::<String>();
+        let task2 = tokio::spawn(async {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        });
+        mgr.bind_ws_for_epoch(
+            2,
+            V2WsHandle {
+                epoch: 2,
+                outbound_tx: tx2,
+                task: task2,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(mgr.set_ws_state_for_epoch(2, "READY").await);
+
+        // 1) 迟到的 disconnect(epoch=1) 必须被拒绝且 WS 2 依然存活可发送
+        let disc_err = mgr.disconnect_ws_for_epoch(1).await.unwrap_err();
+        assert!(disc_err.starts_with("SESSION_EPOCH_STALE"));
+        assert_eq!(mgr.get_ws_state().await, "READY");
+        mgr.send_ws_text(2, "hello-epoch-2".into()).await.unwrap();
+        assert_eq!(rx2.recv().await.as_deref(), Some("hello-epoch-2"));
+
+        // 2) 迟到的 bind_ws(epoch=1) 必须被拒绝、其任务立刻取消且 WS 2 完好无损
+        let (tx_late, _rx_late) = mpsc::unbounded_channel::<String>();
+        let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cancelled_flag = std::sync::Arc::clone(&cancelled);
+        struct DropFlag(std::sync::Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for DropFlag {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        let task_late = tokio::spawn(async move {
+            let _flag = DropFlag(cancelled_flag);
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        });
+        tokio::task::yield_now().await;
+        let bind_err = mgr
+            .bind_ws_for_epoch(
+                1,
+                V2WsHandle {
+                    epoch: 1,
+                    outbound_tx: tx_late,
+                    task: task_late,
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(bind_err.starts_with("SESSION_EPOCH_STALE"));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(cancelled.load(Ordering::SeqCst));
+
+        // WS 2 仍可正常发送，且 disconnect(epoch=2) 才能真正断开
+        mgr.send_ws_text(2, "still-alive".into()).await.unwrap();
+        assert_eq!(rx2.recv().await.as_deref(), Some("still-alive"));
+        mgr.disconnect_ws_for_epoch(2).await.unwrap();
+        assert_eq!(mgr.get_ws_state().await, "DISCONNECTED");
+
+        mgr.invalidate(None).await;
         let _ = std::fs::remove_dir_all(&root);
     }
 }

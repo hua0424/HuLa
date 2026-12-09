@@ -21,7 +21,7 @@ export interface CreateWebHttpPortOptions {
   apiBaseUrl?: string
   sessionEpoch: SessionEpochController
   getSessionSnapshot: () => CsrfSessionSnapshot | null
-  refreshCsrfSession: (capturedEpoch: number) => Promise<CsrfSessionSnapshot | null>
+  refreshCsrfSession: (capturedEpoch: number, signal?: AbortSignal) => Promise<CsrfSessionSnapshot | null>
   onCsrfRecoveryMismatch?: (reason: 'mismatch' | 'expired', epoch: number) => void | Promise<void>
   fetchImpl?: typeof fetch
 }
@@ -175,20 +175,39 @@ export function createWebHttpPort(options: CreateWebHttpPortOptions): HttpPort {
 
           // PR #549：仅 403 CSRF_INVALID 触发单次 GET /api/v2/auth/session 校准与条件重试
           if (isWrite && error.status === 403 && error.code === 'CSRF_INVALID') {
+            if (!options.sessionEpoch.isCurrent(capturedEpoch)) {
+              throw new SessionEpochStaleError(capturedEpoch, options.sessionEpoch.current, 'webHttp.csrfStaleBefore')
+            }
             if (!originalSnapshot) {
               await options.onCsrfRecoveryMismatch?.('expired', capturedEpoch)
               throw error
             }
 
+            const refreshSignal = options.sessionEpoch.createScopedSignal(capturedEpoch, reqOptions.signal)
             let refreshed: CsrfSessionSnapshot | null = null
             try {
-              refreshed = await options.refreshCsrfSession(capturedEpoch)
+              refreshed = await options.refreshCsrfSession(capturedEpoch, refreshSignal)
             } catch (refreshErr) {
+              // 首要守卫：校准在途期间已切号/登出，绝不改动新会话 csrfToken 或触发新会话失效
+              if (!options.sessionEpoch.isCurrent(capturedEpoch) || refreshErr instanceof SessionEpochStaleError) {
+                throw new SessionEpochStaleError(
+                  capturedEpoch,
+                  options.sessionEpoch.current,
+                  'webHttp.csrfRefreshStale'
+                )
+              }
+              // 仅 401 走会话失效；5xx / 网络断开 / 超时等瞬时错误绝不清空当前有效会话或误登出
               if (refreshErr instanceof V2HttpError && refreshErr.status === 401) {
                 notifyUnauthorizedOnce(refreshErr, capturedEpoch)
+                await options.onCsrfRecoveryMismatch?.('expired', capturedEpoch)
+                throw refreshErr
               }
-              await options.onCsrfRecoveryMismatch?.('expired', capturedEpoch)
-              throw error
+              throw refreshErr
+            }
+
+            // 校准返回后再次守卫 epoch：若已切号直接丢弃，绝不触发新会话失效或重放
+            if (!options.sessionEpoch.isCurrent(capturedEpoch)) {
+              throw new SessionEpochStaleError(capturedEpoch, options.sessionEpoch.current, 'webHttp.csrfAfterRefresh')
             }
 
             const allowed = canRetryAfterCsrfRefresh({
@@ -207,7 +226,18 @@ export function createWebHttpPort(options: CreateWebHttpPortOptions): HttpPort {
             }
 
             // 仅允许单次重试，不再递归套娃
-            return await executeFetch<T>(reqOptions, capturedEpoch, refreshed.csrfToken)
+            try {
+              return await executeFetch<T>(reqOptions, capturedEpoch, refreshed.csrfToken)
+            } catch (retryErr) {
+              if (
+                retryErr instanceof V2HttpError &&
+                retryErr.status === 401 &&
+                options.sessionEpoch.isCurrent(capturedEpoch)
+              ) {
+                notifyUnauthorizedOnce(retryErr, capturedEpoch)
+              }
+              throw retryErr
+            }
           }
         }
 

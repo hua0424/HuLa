@@ -1,3 +1,4 @@
+pub mod diagnostics;
 pub mod file;
 pub mod http;
 pub mod scope;

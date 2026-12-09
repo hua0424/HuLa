@@ -230,6 +230,17 @@
         </n-popover>
       </div>
     </div>
+
+    <div v-if="showV2DiagnosticsEntry" class="w-full text-center pb-6px">
+      <button
+        type="button"
+        data-testid="v2-diagnostics-entry"
+        aria-label="打开 V2 诊断页"
+        class="text-11px color-#64748b bg-transparent border-0 cursor-pointer underline"
+        @click="router.push('/v2/diagnostics')">
+        [V2 Debug 诊断]
+      </button>
+    </div>
   </n-config-provider>
 </template>
 <script setup lang="ts">
@@ -255,8 +266,10 @@ import { isCompatibility, isDesktop, isMac } from '@/utils/PlatformConstants'
 import { useLogin } from '@/hooks/useLogin'
 import { formatBottomText } from '@/utils/Formatting'
 import { ThemeEnum } from '@/enums'
+import { isV2DiagnosticsEnabled } from '@/v2/config/diagnostics'
 import ThirdPartyLogin, { type ThirdPartyLoginContext } from './ThirdPartyLogin.vue'
 
+const showV2DiagnosticsEntry = isV2DiagnosticsEnabled()
 const { t } = useI18n()
 
 const settingStore = useSettingStore()

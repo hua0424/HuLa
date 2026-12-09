@@ -107,64 +107,77 @@ export function createTauriWindowPort(
     }
   }
 
-  return {
-    async openHomeAndCloseLogin(): Promise<void> {
-      const existingHome = await adapter.getByLabel('home')
-      if (existingHome) {
-        await focusWindow(existingHome)
-      } else {
-        const home = await adapter.create('home', {
-          title: 'HuLa',
-          url: '/home',
-          width: 960,
-          height: 720,
-          minWidth: 330,
-          minHeight: 480,
-          resizable: true,
-          center: true,
-          decorations: false,
-          transparent: true,
-          visible: false
-        })
-        await focusWindow(home)
-      }
+  // 串行化窗口切换，防止并发登出/切窗导致 0 窗退出或残留旧 home 窗
+  let transitionChain: Promise<void> = Promise.resolve()
+  const runSerialized = (task: () => Promise<void>): Promise<void> => {
+    const next = transitionChain.then(task, task)
+    transitionChain = next.catch(() => {})
+    return next
+  }
 
-      const loginWindow = await adapter.getByLabel('login')
-      if (loginWindow) {
-        await loginWindow.close()
-      }
+  return {
+    openHomeAndCloseLogin(): Promise<void> {
+      return runSerialized(async () => {
+        const existingHome = await adapter.getByLabel('home')
+        if (existingHome) {
+          await focusWindow(existingHome)
+        } else {
+          const home = await adapter.create('home', {
+            title: 'HuLa',
+            url: '/home',
+            width: 960,
+            height: 720,
+            minWidth: 330,
+            minHeight: 480,
+            resizable: true,
+            center: true,
+            decorations: false,
+            transparent: true,
+            visible: false
+          })
+          await focusWindow(home)
+        }
+
+        const loginWindow = await adapter.getByLabel('login')
+        if (loginWindow) {
+          await loginWindow.close()
+        }
+      })
     },
 
-    async openLoginAndCloseHome(notice?: WindowNotice): Promise<void> {
-      const existingLogin = await adapter.getByLabel('login')
-      if (existingLogin) {
-        await focusWindow(existingLogin)
-      } else {
-        const login = await adapter.create('login', {
-          title: '登录',
-          url: buildLoginWindowUrl(notice),
-          width: 320,
-          height: 490,
-          minWidth: 320,
-          minHeight: 490,
-          resizable: false,
-          center: true,
-          decorations: false,
-          transparent: true,
-          visible: false
-        })
-        await focusWindow(login)
-      }
-
-      const homeWindow = await adapter.getByLabel('home')
-      if (homeWindow) {
-        if (homeWindow.destroy) {
-          await homeWindow.destroy()
+    openLoginAndCloseHome(notice?: WindowNotice): Promise<void> {
+      return runSerialized(async () => {
+        // 先确保 login 窗口已就绪可见，再销毁 home 窗口，杜绝 0 窗空窗期
+        let loginReady = await adapter.getByLabel('login')
+        if (loginReady) {
+          await focusWindow(loginReady)
         } else {
-          await homeWindow.close()
+          loginReady = await adapter.create('login', {
+            title: '登录',
+            url: buildLoginWindowUrl(notice),
+            width: 320,
+            height: 490,
+            minWidth: 320,
+            minHeight: 490,
+            resizable: false,
+            center: true,
+            decorations: false,
+            transparent: true,
+            visible: false
+          })
+          await focusWindow(loginReady)
         }
-      }
-      await adapter.emitLogout?.()
+
+        const homeWindow = await adapter.getByLabel('home')
+        if (homeWindow) {
+          if (homeWindow.destroy) {
+            await homeWindow.destroy()
+          } else {
+            await homeWindow.close()
+          }
+        }
+        await adapter.emitLogout?.()
+      })
     }
   }
 }

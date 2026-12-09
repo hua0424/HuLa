@@ -6,7 +6,7 @@ import type {
   V2Account,
   V2Session
 } from '@/v2/platform/contracts/auth'
-import { type HttpPort, V2HttpError } from '@/v2/platform/contracts/http'
+import { type HttpPort, SessionEpochStaleError, V2HttpError } from '@/v2/platform/contracts/http'
 import type { StoragePort } from '@/v2/platform/contracts/storage'
 import type { WsPort } from '@/v2/platform/contracts/ws'
 import type { SessionEpochController } from '@/v2/platform/sessionEpoch'
@@ -32,8 +32,8 @@ export interface CreateWebAuthPortOptions {
 export interface WebAuthPortHandle {
   auth: AuthPort
   getCsrfSessionSnapshot: () => CsrfSessionSnapshot | null
-  refreshCsrfSession: (capturedEpoch: number) => Promise<CsrfSessionSnapshot | null>
-  handleSessionInvalidated: (reason: LogoutReason) => Promise<void>
+  refreshCsrfSession: (capturedEpoch: number, signal?: AbortSignal) => Promise<CsrfSessionSnapshot | null>
+  handleSessionInvalidated: (reason: LogoutReason, expectedEpoch?: number) => Promise<void>
 }
 
 /**
@@ -53,7 +53,10 @@ export function createWebAuthPort(options: CreateWebAuthPortOptions): WebAuthPor
     }
   }
 
-  const clearLocalSessionState = async (reason: LogoutReason): Promise<void> => {
+  const clearLocalSessionState = async (reason: LogoutReason, expectedEpoch?: number): Promise<void> => {
+    if (expectedEpoch !== undefined && !options.sessionEpoch.isCurrent(expectedEpoch)) {
+      return
+    }
     const nextEpoch = options.sessionEpoch.bump(`web_logout:${reason}`)
     currentSession = null
     currentCsrfToken = null
@@ -80,7 +83,7 @@ export function createWebAuthPort(options: CreateWebAuthPortOptions): WebAuthPor
 
   options.http.onUnauthorized((_err, epoch) => {
     if (options.sessionEpoch.isCurrent(epoch) && currentSession) {
-      void clearLocalSessionState('expired')
+      void clearLocalSessionState('expired', epoch)
     }
   })
 
@@ -93,20 +96,44 @@ export function createWebAuthPort(options: CreateWebAuthPortOptions): WebAuthPor
     }
   }
 
-  const refreshCsrfSession = async (capturedEpoch: number): Promise<CsrfSessionSnapshot | null> => {
-    const resp = await options.http.request<WebSessionResponseBody>({
-      method: 'GET',
-      path: '/api/v2/auth/session',
-      sessionEpoch: capturedEpoch
-    })
+  const refreshCsrfSession = async (
+    capturedEpoch: number,
+    signal?: AbortSignal
+  ): Promise<CsrfSessionSnapshot | null> => {
+    options.sessionEpoch.assertCurrent(capturedEpoch, 'webAuth.refreshCsrf.before')
+    const expectedAccountId = currentSession?.account.id ?? null
+    const expectedSessionId = currentSession?.sessionId ?? null
+
+    let resp: { data: WebSessionResponseBody }
+    try {
+      // 由外层 webHttpPort / webFilePort 统一按 epoch 区分 401 与瞬时错误，避免内层提前触发 onUnauthorized 破坏 epoch 守卫
+      resp = await options.http.request<WebSessionResponseBody>({
+        method: 'GET',
+        path: '/api/v2/auth/session',
+        requireAuth: false,
+        signal
+      })
+    } catch (error) {
+      if (!options.sessionEpoch.isCurrent(capturedEpoch)) {
+        throw new SessionEpochStaleError(capturedEpoch, options.sessionEpoch.current, 'webAuth.refreshCsrf.aborted')
+      }
+      throw error
+    }
+
+    if (!options.sessionEpoch.isCurrent(capturedEpoch)) {
+      throw new SessionEpochStaleError(capturedEpoch, options.sessionEpoch.current, 'webAuth.refreshCsrf.after')
+    }
+
     const { account, sessionId, csrfToken } = resp.data
     if (!account?.id || !sessionId) {
       return null
     }
-    // 仅当未发生切号且为同一会话时更新内存 csrfToken
+    // 仅当未发生切号且 account.id + sessionId 与原会话完全一致时才更新内存 csrfToken
     if (
       options.sessionEpoch.isCurrent(capturedEpoch) &&
       currentSession &&
+      expectedAccountId === account.id &&
+      expectedSessionId === sessionId &&
       currentSession.account.id === account.id &&
       currentSession.sessionId === sessionId &&
       csrfToken

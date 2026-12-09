@@ -5,7 +5,7 @@ export const DEFAULT_V2_API_PATH = '/api/v2'
 export const DEFAULT_V2_WS_PATH = '/ws/chat'
 export const DEFAULT_NATIVE_V2_API_BASE_URL = 'http://localhost:8088/api/v2'
 
-const SAFE_ACCOUNT_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/
+const SAFE_ACCOUNT_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/
 const HASHED_SEGMENT_PREFIX = '_h_'
 
 export interface V2ResolvedEndpoints {
@@ -76,8 +76,9 @@ export function computeDeploymentHash(deploymentKey: string): string {
 }
 
 /**
- * 将任意非空 account.id 编码为文件系统与 IndexedDB 均安全的短分区段：
+ * 将任意非空 account.id 编码为文件系统与 IndexedDB 均安全的短分区段（与 Rust `encode_safe_account_key` 逐字节同源）：
  * - 不假设纯数字，支持字母、连字符、下划线、UUID、Unicode 等任意字符串
+ * - 统一附带大小写敏感的 SHA-256 哈希后缀，防止 Windows/macOS 大小写不敏感文件系统将 `Alice` 与 `alice` 撞到同一目录
  * - 拒绝空串与纯空白，防止路径穿越（.. / \ 等）与超长文件名截断冲突
  */
 export function encodeSafeAccountKey(accountId: string): string {
@@ -85,10 +86,11 @@ export function encodeSafeAccountKey(accountId: string): string {
   if (!raw) {
     throw new Error('accountId 不能为空')
   }
+  const digest = sha256Hex(accountId)
   if (raw === accountId && SAFE_ACCOUNT_SEGMENT_RE.test(raw) && !raw.startsWith(HASHED_SEGMENT_PREFIX)) {
-    return raw
+    return `${raw.toLowerCase()}_${digest.slice(0, 12)}`
   }
-  return `${HASHED_SEGMENT_PREFIX}${sha256Hex(accountId).slice(0, 24)}`
+  return `${HASHED_SEGMENT_PREFIX}${digest.slice(0, 24)}`
 }
 
 export function buildAccountScopeSegment(deploymentKey: string, accountId: string): string {

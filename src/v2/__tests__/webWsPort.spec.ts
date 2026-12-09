@@ -235,4 +235,75 @@ describe('v2/platform/web/webWsPort (PR #549)', () => {
       vi.useRealTimers()
     }
   })
+
+  it('ignores late events from superseded sockets and clears all timers on disconnect or epoch switch', async () => {
+    vi.useFakeTimers()
+    try {
+      const sessionEpoch = new SessionEpochController()
+      const epoch1 = sessionEpoch.bump('login_a')
+      const sockets: FakeWebSocket[] = []
+      let ticketCount = 0
+
+      const http = {
+        request: vi.fn(async () => {
+          ticketCount += 1
+          return {
+            data: { ticket: `t_${ticketCount}`, expiresAt: '2026-12-10T03:00:00.000Z' },
+            requestId: 'r',
+            status: 200
+          }
+        }),
+        onUnauthorized: vi.fn(() => () => {})
+      } as unknown as import('@/v2/platform/contracts/http').HttpPort
+
+      const receivedFrames: string[] = []
+      const ws = createWebWsPort({
+        http,
+        sessionEpoch,
+        resolveWsUrl: () => 'ws://127.0.0.1:8088/ws/chat',
+        wsFactory: (url) => {
+          const sock = new FakeWebSocket(url)
+          sockets.push(sock)
+          return sock
+        },
+        authTimeoutMs: 2_000
+      })
+      ws.onFrame((frame) => receivedFrames.push(frame.type))
+
+      // 1) 建立连接并开启心跳，随后 disconnect -> 清净 authTimer / heartbeatTimer，且旧 socket 迟到事件 100% 忽略
+      await ws.connect(epoch1)
+      const oldSock = sockets[0]
+      oldSock.triggerOpen()
+      oldSock.triggerMessage({ v: 2, type: 'ws.ready', payload: { heartbeatIntervalMs: 5_000 } })
+      expect(ws.getState()).toBe('READY')
+
+      await ws.disconnect('manual')
+      expect(ws.getState()).toBe('DISCONNECTED')
+      const sentBefore = oldSock.sent.length
+      oldSock.triggerMessage({ v: 2, type: 'chat.message', payload: { id: 'late' } })
+      oldSock.triggerClose(1008, 'late_close')
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(oldSock.sent.length).toBe(sentBefore)
+      expect(receivedFrames).toEqual(['ws.ready'])
+      expect(ticketCount).toBe(1)
+
+      // 2) 重连定时器挂起期间发生切号 -> 立即清空 reconnectTimer，不再拉取新票
+      await ws.connect(epoch1)
+      const drainingSock = sockets[1]
+      drainingSock.triggerOpen()
+      drainingSock.triggerMessage({
+        v: 2,
+        type: 'ws.reconnect',
+        payload: { reason: 'SERVER_DRAINING', retryAfterMs: 500 }
+      })
+      expect(ws.getState()).toBe('RECONNECTING')
+
+      sessionEpoch.bump('switch_b')
+      expect(ws.getState()).toBe('DISCONNECTED')
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(ticketCount).toBe(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

@@ -174,9 +174,11 @@ export function createWebWsPort(options: CreateWebWsPortOptions): WsPort {
       })
       ticket = resp.data.ticket
     } catch (error) {
+      clearTimers()
       if (error instanceof V2HttpError && error.status === 401) {
         stopReconnectForEpoch = true
-        clearTimers()
+      }
+      if (options.sessionEpoch.isCurrent(epoch)) {
         setState('DISCONNECTED', epoch)
       }
       throw error
@@ -227,6 +229,10 @@ export function createWebWsPort(options: CreateWebWsPortOptions): WsPort {
         setState('READY', epoch)
         const payload = (frame.payload ?? {}) as Partial<WsReadyPayload>
         const intervalMs = clampHeartbeatIntervalMs(payload.heartbeatIntervalMs)
+        if (heartbeatTimer !== null) {
+          clearInterval(heartbeatTimer)
+          heartbeatTimer = null
+        }
         if (intervalMs >= MIN_HEARTBEAT_INTERVAL_MS && intervalMs <= MAX_HEARTBEAT_INTERVAL_MS) {
           heartbeatTimer = setInterval(() => {
             if (!isSocketActive()) return

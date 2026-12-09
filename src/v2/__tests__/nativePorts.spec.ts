@@ -174,9 +174,102 @@ describe('v2/platform/native ports bridge', () => {
       expect(onSessionRevoked).toHaveBeenCalledWith('SESSION_REVOKED', epoch1)
       await vi.advanceTimersByTimeAsync(50)
       expect(ticketSeq).toBe(5)
+
+      // 显式 disconnect 与 epoch 切号均携带对应 sessionEpoch 参数传给 Rust v2_ws_disconnect
+      invoke.mockClear()
+      await ws.connect(epoch1)
+      await ws.disconnect()
+      expect(invoke).toHaveBeenCalledWith('v2_ws_disconnect', { sessionEpoch: epoch1 })
+
+      invoke.mockClear()
+      await ws.connect(epoch1)
+      sessionEpoch.bump('switch_account')
+      expect(invoke).toHaveBeenCalledWith('v2_ws_disconnect', { sessionEpoch: epoch1 })
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('tauriAuthPort syncs Rust authoritative epoch atomically and invalidates before switching Windows login', async () => {
+    const { bridge, invoke } = createFakeBridge()
+    const sessionEpoch = new SessionEpochController()
+    const runtime = createPlatformContext('tauri-windows')
+    const events: string[] = []
+    const epochChanges: number[] = []
+    sessionEpoch.onChange((epoch) => epochChanges.push(epoch))
+
+    invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'v2_http_request') {
+        return {
+          status: 200,
+          requestId: 'req-login',
+          bodyText: JSON.stringify({
+            account: { id: 'usr_win_1', username: 'winuser', displayName: 'Win', avatarUrl: null },
+            sessionId: 'sess_w1',
+            expiresAt: '2026-12-11T00:00:00.000Z',
+            accessToken: 'tok_win_1'
+          })
+        }
+      }
+      if (cmd === 'v2_session_activate') {
+        return {
+          active: true,
+          sessionEpoch: 5,
+          deploymentKey: 'http://192.168.8.83:8088/api/v2',
+          accountId: 'usr_win_1',
+          sessionId: 'sess_w1',
+          apiBaseUrl: 'http://192.168.8.83:8088/api/v2'
+        }
+      }
+      if (cmd === 'v2_session_invalidate') {
+        events.push('rust_invalidate')
+        return 6
+      }
+      return null
+    })
+
+    const http = createTauriHttpPort({
+      apiBaseUrl: 'http://192.168.8.83:8088/api/v2',
+      sessionEpoch,
+      bridge
+    })
+    const ws = {
+      getState: () => 'DISCONNECTED' as const,
+      connect: vi.fn(async () => {}),
+      disconnect: vi.fn(async () => {
+        events.push('ws_disconnect')
+      }),
+      send: vi.fn(async () => {}),
+      onFrame: vi.fn(() => () => {}),
+      onStateChange: vi.fn(() => () => {})
+    }
+    const windowPort = {
+      openHomeAndCloseLogin: vi.fn(async () => {}),
+      openLoginAndCloseHome: vi.fn(async () => {
+        events.push('window_open_login')
+      })
+    }
+
+    const auth = createTauriAuthPort({
+      deploymentKey: 'http://192.168.8.83:8088/api/v2',
+      apiBaseUrl: 'http://192.168.8.83:8088/api/v2',
+      runtime,
+      sessionEpoch,
+      http,
+      ws,
+      window: windowPort,
+      bridge
+    })
+
+    await auth.login({ username: 'winuser', password: 'secret' })
+    // Rust 权威返回 epoch=5 时一步原子同步，不产生 1,2,3,4 中间漂移事件
+    expect(sessionEpoch.current).toBe(5)
+    expect(epochChanges).toEqual([5])
+
+    events.length = 0
+    await auth.logout('kicked')
+    expect(sessionEpoch.current).toBe(6)
+    expect(events).toEqual(['ws_disconnect', 'rust_invalidate', 'window_open_login'])
   })
 
   it('tauriAuthPort sends uppercase WINDOWS/ANDROID clientType and activates/invalidates Rust V2SessionManager', async () => {

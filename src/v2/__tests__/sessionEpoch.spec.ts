@@ -58,4 +58,23 @@ describe('v2/platform/sessionEpoch', () => {
     expect(alreadyStale.aborted).toBe(true)
     expect(alreadyStale.reason).toBeInstanceOf(SessionEpochStaleError)
   })
+
+  it('syncAuthoritative jumps atomically without rolling back', () => {
+    const controller = new SessionEpochController()
+    const onChange = vi.fn()
+    controller.onChange(onChange)
+
+    const sig0 = controller.signal
+    expect(controller.syncAuthoritative(5, 'rust_activate')).toBe(5)
+    expect(controller.current).toBe(5)
+    expect(sig0.aborted).toBe(true)
+    expect(onChange).toHaveBeenCalledTimes(1)
+    expect(onChange).toHaveBeenCalledWith(5, 'rust_activate')
+
+    // 传入小于等于当前代次的值永不回退也不触发多余通知
+    expect(controller.syncAuthoritative(3, 'stale_sync')).toBe(5)
+    expect(controller.syncAuthoritative(5, 'same_sync')).toBe(5)
+    expect(controller.current).toBe(5)
+    expect(onChange).toHaveBeenCalledTimes(1)
+  })
 })

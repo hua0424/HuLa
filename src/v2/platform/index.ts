@@ -135,17 +135,18 @@ export function createPlatformContainer(options: CreatePlatformContainerOptions 
     apiBaseUrl: endpoints.apiBaseUrl,
     sessionEpoch,
     getSessionSnapshot: () => authHandle?.getCsrfSessionSnapshot() ?? null,
-    refreshCsrfSession: (capturedEpoch) => authHandle?.refreshCsrfSession(capturedEpoch) ?? Promise.resolve(null),
-    onCsrfRecoveryMismatch: (reason) => {
-      void authHandle?.handleSessionInvalidated(reason === 'mismatch' ? 'switch' : 'expired')
+    refreshCsrfSession: (capturedEpoch, signal) =>
+      authHandle?.refreshCsrfSession(capturedEpoch, signal) ?? Promise.resolve(null),
+    onCsrfRecoveryMismatch: (reason, epoch) => {
+      void authHandle?.handleSessionInvalidated(reason === 'mismatch' ? 'switch' : 'expired', epoch)
     }
   })
 
   const ws = createWebWsPort({
     http,
     sessionEpoch,
-    onSessionRevoked: () => {
-      void authHandle?.handleSessionInvalidated('kicked')
+    onSessionRevoked: (_reason, epoch) => {
+      void authHandle?.handleSessionInvalidated('kicked', epoch)
     }
   })
 
@@ -163,7 +164,16 @@ export function createPlatformContainer(options: CreatePlatformContainerOptions 
     sessionEpoch,
     storage,
     objectUrlRegistry,
-    getCsrfToken: () => authHandle?.auth.getCsrfToken() ?? null
+    getCsrfToken: () => authHandle?.auth.getCsrfToken() ?? null,
+    getSessionSnapshot: () => authHandle?.getCsrfSessionSnapshot() ?? null,
+    refreshCsrfSession: (capturedEpoch, signal) =>
+      authHandle?.refreshCsrfSession(capturedEpoch, signal) ?? Promise.resolve(null),
+    onCsrfRecoveryMismatch: (reason, epoch) => {
+      void authHandle?.handleSessionInvalidated(reason === 'mismatch' ? 'switch' : 'expired', epoch)
+    },
+    onUnauthorized: (_err, epoch) => {
+      void authHandle?.handleSessionInvalidated('expired', epoch)
+    }
   })
 
   return {

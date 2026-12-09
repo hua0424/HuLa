@@ -154,6 +154,7 @@ export function createTauriWsPort(options: CreateTauriWsPortOptions): WsPort {
           stopReconnectForEpoch = true
           clearTimer()
           updateState('DISCONNECTED', payload.epoch)
+          void bridge.invoke('v2_ws_disconnect', { sessionEpoch: payload.epoch }).catch(() => {})
           if (action === 'STOP_AND_CLEAR_SESSION') {
             void options.onSessionRevoked?.(reconnectPayload.reason, payload.epoch)
           }
@@ -180,14 +181,18 @@ export function createTauriWsPort(options: CreateTauriWsPortOptions): WsPort {
           scheduleReconnect(payload.epoch, backoffMs(consecutiveAuthFailures))
         } else {
           stopReconnectForEpoch = true
+          clearTimer()
           updateState('DISCONNECTED', payload.epoch)
         }
+      } else {
+        updateState('DISCONNECTED', payload.epoch)
       }
     })
   }
 
   const connectInternal = async (epoch: number): Promise<void> => {
     options.sessionEpoch.assertCurrent(epoch, 'tauriWs.connect')
+    clearTimer()
     await ensureEventListeners()
 
     activeEpoch = epoch
@@ -205,9 +210,11 @@ export function createTauriWsPort(options: CreateTauriWsPortOptions): WsPort {
       })
       ticket = resp.data.ticket
     } catch (error) {
+      clearTimer()
       if (error instanceof V2HttpError && error.status === 401) {
         stopReconnectForEpoch = true
-        clearTimer()
+      }
+      if (options.sessionEpoch.isCurrent(epoch)) {
         updateState('DISCONNECTED', epoch)
       }
       throw error
@@ -223,18 +230,24 @@ export function createTauriWsPort(options: CreateTauriWsPortOptions): WsPort {
         }
       })
     } catch (error) {
+      clearTimer()
       throw normalizeNativeError(error, epoch, options.sessionEpoch.current)
     }
   }
 
-  // 切号或登出时同步中止所有定时器与原生连接
+  // 切号或登出时同步中止所有定时器与原生连接（携带旧 epoch，避免误断新 epoch 连接）
   options.sessionEpoch.onChange((newEpoch) => {
+    const prevEpoch = activeEpoch
     clearTimer()
     stopReconnectForEpoch = true
     activeEpoch = null
     consecutiveAuthFailures = 0
+    authFailedOnCurrentConn = false
+    readyReceivedOnCurrentConn = false
     updateState('DISCONNECTED', newEpoch)
-    void bridge.invoke('v2_ws_disconnect').catch(() => {})
+    if (prevEpoch !== null) {
+      void bridge.invoke('v2_ws_disconnect', { sessionEpoch: prevEpoch }).catch(() => {})
+    }
   })
 
   return {
@@ -254,8 +267,11 @@ export function createTauriWsPort(options: CreateTauriWsPortOptions): WsPort {
       stopReconnectForEpoch = true
       const epoch = activeEpoch ?? options.sessionEpoch.current
       activeEpoch = null
+      consecutiveAuthFailures = 0
+      authFailedOnCurrentConn = false
+      readyReceivedOnCurrentConn = false
       updateState('DISCONNECTED', epoch)
-      await bridge.invoke('v2_ws_disconnect').catch(() => {})
+      await bridge.invoke('v2_ws_disconnect', { sessionEpoch: epoch }).catch(() => {})
     },
 
     async send(type: V2WsFrameType, payload: unknown, requestId?: string): Promise<void> {

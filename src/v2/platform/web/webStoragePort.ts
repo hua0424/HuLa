@@ -80,6 +80,32 @@ export function getWebDatabaseNames(
   }
 }
 
+function deleteSingleDatabase(idb: IDBFactory, name: string): Promise<void> {
+  return new Promise((resolve) => {
+    try {
+      const req = idb.deleteDatabase(name)
+      req.onsuccess = () => resolve()
+      req.onerror = () => resolve()
+      req.onblocked = () => resolve()
+    } catch {
+      resolve()
+    }
+  })
+}
+
+export async function deleteWebDatabasesForScope(
+  deploymentKey: string,
+  accountId: string,
+  idbFactory?: IDBFactory
+): Promise<void> {
+  const factory = idbFactory ?? (typeof indexedDB !== 'undefined' ? indexedDB : undefined)
+  if (!factory || typeof factory.deleteDatabase !== 'function') {
+    return
+  }
+  const { historyDbName, blobsDbName } = getWebDatabaseNames(deploymentKey, accountId)
+  await Promise.all([deleteSingleDatabase(factory, historyDbName), deleteSingleDatabase(factory, blobsDbName)])
+}
+
 function idbRequest<T>(req: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => {
     req.onsuccess = () => resolve(req.result)
@@ -214,6 +240,18 @@ export function createWebStoragePort(options: CreateWebStoragePortOptions): WebS
     }
     activeEpoch = null
     activeDbNames = null
+  }
+
+  // 切号/登出瞬间立即关闭旧账号的双库句柄，杜绝旧连接残留或跨号复用
+  options.sessionEpoch.onChange(() => {
+    closeCurrentDbs()
+  })
+
+  const assertStillCurrent = (epoch: number, context: string) => {
+    options.sessionEpoch.assertCurrent(epoch, context)
+    if (activeEpoch !== epoch) {
+      throw new SessionEpochStaleError(epoch, options.sessionEpoch.current, context)
+    }
   }
 
   const requireDbs = (epoch: number): { history: IDBDatabase; blobs: IDBDatabase } => {
@@ -358,12 +396,14 @@ export function createWebStoragePort(options: CreateWebStoragePortOptions): WebS
         store.put(row)
       }
       await txDone(tx)
+      assertStillCurrent(epoch, 'webStorage.upsertRooms.after')
     },
 
     async listRooms(epoch: number): Promise<LocalRoomRecord[]> {
       const { history } = requireDbs(epoch)
       const tx = history.transaction('rooms', 'readonly')
       const rows = (await idbRequest(tx.objectStore('rooms').getAll())) as StoredRoomRow[]
+      assertStillCurrent(epoch, 'webStorage.listRooms.after')
       return rows
         .map(({ pinnedNum: _unused, ...room }) => room)
         .sort((a, b) => {
@@ -378,6 +418,7 @@ export function createWebStoragePort(options: CreateWebStoragePortOptions): WebS
       const tx = history.transaction('rooms', 'readwrite')
       tx.objectStore('rooms').delete(roomId)
       await txDone(tx)
+      assertStillCurrent(epoch, 'webStorage.deleteRoom.after')
     },
 
     async upsertMessages(messages: LocalMessageRecord[], epoch: number): Promise<void> {
@@ -393,6 +434,7 @@ export function createWebStoragePort(options: CreateWebStoragePortOptions): WebS
         store.put(row)
       }
       await txDone(tx)
+      assertStillCurrent(epoch, 'webStorage.upsertMessages.after')
     },
 
     async listRoomMessages(params: ListRoomMessagesParams, epoch: number): Promise<LocalMessageRecord[]> {
@@ -400,6 +442,7 @@ export function createWebStoragePort(options: CreateWebStoragePortOptions): WebS
       if (params.limit <= 0) return []
       const tx = history.transaction('messages', 'readonly')
       const all = (await idbRequest(tx.objectStore('messages').getAll())) as StoredMessageRow[]
+      assertStillCurrent(epoch, 'webStorage.listRoomMessages.after')
       const beforePad = params.beforeSeq ? padSeqForIdb(params.beforeSeq) : null
       const filtered = all
         .filter((row) => row.roomId === params.roomId && (beforePad === null || row.seqPad < beforePad))
@@ -415,6 +458,7 @@ export function createWebStoragePort(options: CreateWebStoragePortOptions): WebS
       const tx = history.transaction('outbox', 'readwrite')
       tx.objectStore('outbox').put({ ...item })
       await txDone(tx)
+      assertStillCurrent(epoch, 'webStorage.putOutboxItem.after')
     },
 
     async removeOutboxItem(clientMessageId: string, epoch: number): Promise<void> {
@@ -422,12 +466,14 @@ export function createWebStoragePort(options: CreateWebStoragePortOptions): WebS
       const tx = history.transaction('outbox', 'readwrite')
       tx.objectStore('outbox').delete(clientMessageId)
       await txDone(tx)
+      assertStillCurrent(epoch, 'webStorage.removeOutboxItem.after')
     },
 
     async listOutboxItems(roomId: string | undefined, epoch: number): Promise<LocalOutboxRecord[]> {
       const { history } = requireDbs(epoch)
       const tx = history.transaction('outbox', 'readonly')
       const all = (await idbRequest(tx.objectStore('outbox').getAll())) as LocalOutboxRecord[]
+      assertStillCurrent(epoch, 'webStorage.listOutboxItems.after')
       return all.filter((item) => (roomId ? item.roomId === roomId : true)).sort((a, b) => a.createdAt - b.createdAt)
     },
 
@@ -440,12 +486,14 @@ export function createWebStoragePort(options: CreateWebStoragePortOptions): WebS
         store.put({ ...c })
       }
       await txDone(tx)
+      assertStillCurrent(epoch, 'webStorage.upsertContacts.after')
     },
 
     async listContacts(epoch: number): Promise<LocalContactRecord[]> {
       const { history } = requireDbs(epoch)
       const tx = history.transaction('contacts', 'readonly')
       const all = (await idbRequest(tx.objectStore('contacts').getAll())) as LocalContactRecord[]
+      assertStillCurrent(epoch, 'webStorage.listContacts.after')
       return all.sort((a, b) => a.username.localeCompare(b.username))
     },
 
@@ -454,12 +502,15 @@ export function createWebStoragePort(options: CreateWebStoragePortOptions): WebS
       const tx = history.transaction('read_positions', 'readwrite')
       const store = tx.objectStore('read_positions')
       const existing = (await idbRequest(store.get(roomId))) as LocalReadPositionRecord | undefined
+      assertStillCurrent(epoch, 'webStorage.upsertReadPosition.afterRead')
       if (existing && existing.memberEpoch === memberEpoch && BigInt(readSeq) <= BigInt(existing.readSeq)) {
         await txDone(tx)
+        assertStillCurrent(epoch, 'webStorage.upsertReadPosition.after')
         return
       }
       store.put({ roomId, readSeq, memberEpoch })
       await txDone(tx)
+      assertStillCurrent(epoch, 'webStorage.upsertReadPosition.after')
     },
 
     async getReadPosition(roomId: string, epoch: number): Promise<LocalReadPositionRecord | null> {
@@ -468,6 +519,7 @@ export function createWebStoragePort(options: CreateWebStoragePortOptions): WebS
       const row = (await idbRequest(tx.objectStore('read_positions').get(roomId))) as
         | LocalReadPositionRecord
         | undefined
+      assertStillCurrent(epoch, 'webStorage.getReadPosition.after')
       return row ?? null
     },
 
@@ -476,6 +528,7 @@ export function createWebStoragePort(options: CreateWebStoragePortOptions): WebS
       const tx = history.transaction('attachment_meta', 'readwrite')
       tx.objectStore('attachment_meta').put({ ...meta })
       await txDone(tx)
+      assertStillCurrent(epoch, 'webStorage.upsertAttachmentMeta.after')
     },
 
     async getAttachmentMeta(attachmentId: string, epoch: number): Promise<LocalAttachmentRecord | null> {
@@ -484,6 +537,7 @@ export function createWebStoragePort(options: CreateWebStoragePortOptions): WebS
       const row = (await idbRequest(tx.objectStore('attachment_meta').get(attachmentId))) as
         | LocalAttachmentRecord
         | undefined
+      assertStillCurrent(epoch, 'webStorage.getAttachmentMeta.after')
       return row ?? null
     },
 
@@ -491,6 +545,7 @@ export function createWebStoragePort(options: CreateWebStoragePortOptions): WebS
       const { history } = requireDbs(epoch)
       const tx = history.transaction('kv_meta', 'readonly')
       const row = (await idbRequest(tx.objectStore('kv_meta').get(key))) as { key: string; value: string } | undefined
+      assertStillCurrent(epoch, 'webStorage.getMeta.after')
       return row?.value ?? null
     },
 
@@ -499,6 +554,7 @@ export function createWebStoragePort(options: CreateWebStoragePortOptions): WebS
       const tx = history.transaction('kv_meta', 'readwrite')
       tx.objectStore('kv_meta').put({ key, value })
       await txDone(tx)
+      assertStillCurrent(epoch, 'webStorage.setMeta.after')
     },
 
     async deleteMeta(key: string, epoch: number): Promise<void> {
@@ -506,6 +562,7 @@ export function createWebStoragePort(options: CreateWebStoragePortOptions): WebS
       const tx = history.transaction('kv_meta', 'readwrite')
       tx.objectStore('kv_meta').delete(key)
       await txDone(tx)
+      assertStillCurrent(epoch, 'webStorage.deleteMeta.after')
     },
 
     // ---------- 双库分离：仅 blobs 库执行 LRU 与配额降级，绝不碰 history 库 ----------
@@ -515,36 +572,52 @@ export function createWebStoragePort(options: CreateWebStoragePortOptions): WebS
       const tx = blobs.transaction('blobs', 'readwrite')
       const store = tx.objectStore('blobs')
       const found = (await idbRequest(store.get(attachmentId))) as CachedBlobRecord | undefined
+      assertStillCurrent(epoch, 'webStorage.getBlob.afterRead')
       if (!found) {
         await txDone(tx)
+        assertStillCurrent(epoch, 'webStorage.getBlob.after')
         return null
       }
       found.lastAccessedAt = Date.now()
       store.put(found)
       await txDone(tx)
+      assertStillCurrent(epoch, 'webStorage.getBlob.after')
       return found
     },
 
     async putBlob(record, epoch): Promise<{ cached: boolean; evictedIds: string[] }> {
       const { history, blobs } = requireDbs(epoch)
       const budget = await computeBlobBudgetBytes()
+      assertStillCurrent(epoch, 'webStorage.putBlob.afterBudget')
       if (record.byteSize > Math.floor(budget * 0.5)) {
         return { cached: false, evictedIds: [] }
       }
 
+      // 覆盖写入同 attachmentId 时先扣减旧大小，避免误触发额外淘汰或统计漂移
+      const existingTx = blobs.transaction('blobs', 'readonly')
+      const existingBefore = (await idbRequest(existingTx.objectStore('blobs').get(record.attachmentId))) as
+        | CachedBlobRecord
+        | undefined
+      assertStillCurrent(epoch, 'webStorage.putBlob.afterExisting')
+      const deltaBytes = Math.max(0, record.byteSize - (existingBefore?.byteSize ?? 0))
+
       const currentStats = await readBlobStatsInternal(blobs)
+      assertStillCurrent(epoch, 'webStorage.putBlob.afterStats')
       const evictedIds: string[] = []
-      if (currentStats.totalBytes + record.byteSize > budget) {
-        const target = Math.max(0, budget - record.byteSize)
+      if (currentStats.totalBytes + deltaBytes > budget) {
+        const target = Math.max(0, budget - deltaBytes)
         const evicted = await evictOldestBlobs(history, blobs, target)
+        assertStillCurrent(epoch, 'webStorage.putBlob.afterEvict')
         evictedIds.push(...evicted.evictedIds)
       }
 
       const writeOnce = async () => {
+        assertStillCurrent(epoch, 'webStorage.putBlob.beforeWrite')
         const tx = blobs.transaction(['blobs', 'blob_stats'], 'readwrite')
         const blobStore = tx.objectStore('blobs')
         const statsStore = tx.objectStore('blob_stats')
         const existing = (await idbRequest(blobStore.get(record.attachmentId))) as CachedBlobRecord | undefined
+        assertStillCurrent(epoch, 'webStorage.putBlob.inWrite')
         const stats = ((await idbRequest(statsStore.get('stats'))) as BlobStatsRow | undefined) ?? {
           id: 'stats',
           totalBytes: 0,
@@ -561,23 +634,32 @@ export function createWebStoragePort(options: CreateWebStoragePortOptions): WebS
         const nextCount = stats.itemCount + (existing ? 0 : 1)
         statsStore.put({ id: 'stats', totalBytes: nextTotal, itemCount: nextCount })
         await txDone(tx)
+        assertStillCurrent(epoch, 'webStorage.putBlob.afterWrite')
       }
 
       try {
         await writeOnce()
         return { cached: true, evictedIds }
       } catch (error) {
+        if (error instanceof SessionEpochStaleError || !options.sessionEpoch.isCurrent(epoch)) {
+          throw new SessionEpochStaleError(epoch, options.sessionEpoch.current, 'webStorage.putBlob.stale')
+        }
         if (!isQuotaExceededError(error)) {
           throw error
         }
         // 配额满时激进淘汰 blobs 库 50% 旧条目后重试一次，绝不影响 history 文本库
         const latest = await readBlobStatsInternal(blobs)
+        assertStillCurrent(epoch, 'webStorage.putBlob.quotaAfterStats')
         const evicted = await evictOldestBlobs(history, blobs, Math.floor(latest.totalBytes * 0.5))
+        assertStillCurrent(epoch, 'webStorage.putBlob.quotaAfterEvict')
         evictedIds.push(...evicted.evictedIds)
         try {
           await writeOnce()
           return { cached: true, evictedIds }
         } catch (retryErr) {
+          if (retryErr instanceof SessionEpochStaleError || !options.sessionEpoch.isCurrent(epoch)) {
+            throw new SessionEpochStaleError(epoch, options.sessionEpoch.current, 'webStorage.putBlob.quotaStale')
+          }
           if (isQuotaExceededError(retryErr)) {
             emitQuotaWarning('浏览器存储空间不足，已暂停本地附件缓存，文字记录不受影响')
             return { cached: false, evictedIds }
@@ -590,6 +672,7 @@ export function createWebStoragePort(options: CreateWebStoragePortOptions): WebS
     async getBlobStats(epoch: number) {
       const { blobs } = requireDbs(epoch)
       const [stats, budgetBytes] = await Promise.all([readBlobStatsInternal(blobs), computeBlobBudgetBytes()])
+      assertStillCurrent(epoch, 'webStorage.getBlobStats.after')
       return {
         totalBytes: stats.totalBytes,
         itemCount: stats.itemCount,

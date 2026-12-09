@@ -11,6 +11,8 @@ import { createWebStoragePort, getWebDatabaseNames, padSeqForIdb } from '@/v2/pl
 function createInMemoryIndexedDB() {
   const databases = new Map<string, Map<string, { keyPath: string | string[]; rows: Map<string, any> }>>()
   let failNextBlobPutWithQuota = false
+  let closedDbNames: string[] = []
+  let requestDelayMs = 0
 
   const extractKey = (keyPath: string | string[], value: any): string => {
     if (Array.isArray(keyPath)) {
@@ -28,7 +30,7 @@ function createInMemoryIndexedDB() {
 
   const makeReq = <T>(executor: () => T): IDBRequest<T> => {
     const req: any = { result: undefined, error: null, onsuccess: null, onerror: null }
-    queueMicrotask(() => {
+    const run = () => {
       try {
         req.result = executor()
         req.onsuccess?.({ target: req })
@@ -36,11 +38,24 @@ function createInMemoryIndexedDB() {
         req.error = err
         req.onerror?.({ target: req })
       }
-    })
+    }
+    if (requestDelayMs > 0) {
+      setTimeout(run, requestDelayMs)
+    } else {
+      queueMicrotask(run)
+    }
     return req as IDBRequest<T>
   }
 
   const factory: IDBFactory = {
+    deleteDatabase(name: string) {
+      const req: any = { result: undefined, error: null, onsuccess: null, onerror: null, onblocked: null }
+      queueMicrotask(() => {
+        databases.delete(name)
+        req.onsuccess?.({ target: req })
+      })
+      return req as IDBOpenDBRequest
+    },
     open(name: string) {
       const req: any = { result: null, error: null, onupgradeneeded: null, onsuccess: null, onerror: null }
       queueMicrotask(() => {
@@ -61,7 +76,9 @@ function createInMemoryIndexedDB() {
             stores!.set(storeName, { keyPath: opts.keyPath, rows: new Map() })
             return { createIndex: () => {} }
           },
-          close: () => {},
+          close: () => {
+            closedDbNames.push(name)
+          },
           transaction: (_storeNames: string | string[]) => {
             let oncompleteHandler: ((ev: any) => void) | null = null
             let onerrorHandler: ((ev: any) => void) | null = null
@@ -165,6 +182,13 @@ function createInMemoryIndexedDB() {
   return {
     factory,
     databases,
+    getClosedDbNames: () => [...closedDbNames],
+    resetClosedDbNames: () => {
+      closedDbNames = []
+    },
+    setRequestDelayMs: (ms: number) => {
+      requestDelayMs = ms
+    },
     triggerNextBlobQuotaError: () => {
       failNextBlobPutWithQuota = true
     }
@@ -329,5 +353,68 @@ describe('v2/platform/web/webStoragePort & objectUrlRegistry', () => {
     // 旧 epoch 拒绝创建新 ObjectURL
     expect(() => registry.create(new Blob(['stale']), epoch1)).toThrow(SessionEpochStaleError)
     registry.dispose()
+  })
+
+  it('closes old IDBs immediately on epoch switch, re-checks epoch after async awaits, and updates overwrite blob_stats accurately', async () => {
+    const idb = createInMemoryIndexedDB()
+    const sessionEpoch = new SessionEpochController()
+    const storage = createWebStoragePort({
+      sessionEpoch,
+      indexedDB: idb.factory,
+      maxBlobCacheBytes: 1000
+    })
+
+    const dep = 'http://192.168.8.83:8088/api/v2'
+    const epochA = sessionEpoch.bump('login_a')
+    await storage.openScope({ deploymentKey: dep, accountId: 'usr_race_a', sessionEpoch: epochA })
+
+    // 1) 覆盖写入同一 attachmentId 时精确扣减旧字节数，不漂移、不误淘汰邻居
+    const blob400 = new Blob([new Uint8Array(400)])
+    const blob300 = new Blob([new Uint8Array(300)])
+    await storage.putBlob(
+      { attachmentId: 'att_same', roomId: 'r1', contentType: 'application/octet-stream', byteSize: 400, blob: blob400 },
+      epochA
+    )
+    await storage.putBlob(
+      {
+        attachmentId: 'att_neighbor',
+        roomId: 'r1',
+        contentType: 'application/octet-stream',
+        byteSize: 400,
+        blob: blob400
+      },
+      epochA
+    )
+    const overwriteRes = await storage.putBlob(
+      { attachmentId: 'att_same', roomId: 'r1', contentType: 'application/octet-stream', byteSize: 300, blob: blob300 },
+      epochA
+    )
+    expect(overwriteRes.evictedIds).toEqual([])
+    const stats = await storage.getBlobStats(epochA)
+    expect(stats.totalBytes).toBe(700)
+    expect(stats.itemCount).toBe(2)
+
+    // 2) 单调已读游标：同 memberEpoch 只取大，memberEpoch 变更重置
+    await storage.upsertReadPosition('r1', '20', '1', epochA)
+    await storage.upsertReadPosition('r1', '12', '1', epochA)
+    expect((await storage.getReadPosition('r1', epochA))?.readSeq).toBe('20')
+    await storage.upsertReadPosition('r1', '3', '2', epochA)
+    expect(await storage.getReadPosition('r1', epochA)).toEqual({ roomId: 'r1', readSeq: '3', memberEpoch: '2' })
+
+    // 3) 异步 IDB 读取/写入在途时发生切号 -> 立即关闭旧双库，且 await 返回后抛出 SessionEpochStaleError
+    await storage.setMeta('k1', 'secret_a', epochA)
+    idb.resetClosedDbNames()
+    idb.setRequestDelayMs(20)
+    const pendingRead = storage.getMeta('k1', epochA)
+    sessionEpoch.bump('switch_b')
+
+    const closed = idb.getClosedDbNames()
+    expect(closed).toHaveLength(2)
+    expect(closed.some((n) => n.endsWith('_history'))).toBe(true)
+    expect(closed.some((n) => n.endsWith('_blobs'))).toBe(true)
+    expect(storage.getActiveDbNames()).toBeNull()
+
+    await expect(pendingRead).rejects.toBeInstanceOf(SessionEpochStaleError)
+    idb.setRequestDelayMs(0)
   })
 })

@@ -48,13 +48,6 @@ interface NativeUploadProgressEvent {
   total: number
 }
 
-interface NativeAccountPaths {
-  root: string
-  dbPath: string
-  attachmentsDir: string
-  tmpDir: string
-}
-
 export interface CreateTauriFilePortOptions {
   apiBaseUrl: string | (() => string)
   runtime: PlatformContext
@@ -256,14 +249,16 @@ export function createTauriFilePort(options: CreateTauriFilePortOptions): FilePo
 
     async openOrSaveAttachment(attachmentId: string, sessionEpoch: number): Promise<void> {
       options.sessionEpoch.assertCurrent(sessionEpoch, 'tauriFile.openOrSaveAttachment')
-      const meta = await options.storage.getAttachmentMeta(attachmentId, sessionEpoch)
-      if (!meta?.localPathOrKey) {
-        throw new Error(`本地未找到附件缓存: ${attachmentId}`)
+      try {
+        const fullPath = await bridge.invoke<string>('v2_resolve_local_attachment_path', {
+          attachmentId,
+          sessionEpoch
+        })
+        options.sessionEpoch.assertCurrent(sessionEpoch, 'tauriFile.openOrSaveAttachment.afterResolve')
+        await openPath(fullPath)
+      } catch (error) {
+        throw normalizeNativeError(error, sessionEpoch, options.sessionEpoch.current)
       }
-      const paths = await bridge.invoke<NativeAccountPaths>('v2_get_account_paths', { sessionEpoch })
-      const sep = paths.root.includes('\\') ? '\\' : '/'
-      const fullPath = `${paths.root.replace(/[\\/]+$/, '')}${sep}${meta.localPathOrKey.replace(/[\\/]+/g, sep)}`
-      await openPath(fullPath)
     },
 
     revokeAllObjectUrls(): void {

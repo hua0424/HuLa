@@ -212,45 +212,73 @@ pub(crate) fn should_destroy_window_on_logout(label: &str) -> bool {
     label != "login"
 }
 
-/// 处理退出登录时的窗口管理逻辑（Windows 两窗模型：仅保留 login，销毁 home 及任何其他非 login 窗口）
+/// 并发登出保护：只有当 `login` 窗口已存在时才销毁非 `login` 窗口，避免出现 0 窗进程退出。
+#[cfg(desktop)]
+pub(crate) fn plan_logout_window_closures<'a, I>(all_labels: I) -> Vec<&'a str>
+where
+    I: IntoIterator<Item = &'a str>,
+{
+    let labels: Vec<&'a str> = all_labels.into_iter().collect();
+    if !labels.iter().any(|label| *label == "login") {
+        return Vec::new();
+    }
+    labels
+        .into_iter()
+        .filter(|label| should_destroy_window_on_logout(label))
+        .collect()
+}
+
+/// 处理退出登录时的窗口管理逻辑（Windows 两窗模型：先失效 V2 会话代次，确认 login 就绪可见后再销毁 home 及任何其他非 login 窗口）
 #[cfg(desktop)]
 pub async fn handle_logout_windows(app_handle: &tauri::AppHandle) {
     tracing::info!("[LOGOUT] Starting two-window logout cleanup");
 
+    if let Some(app_data) = app_handle.try_state::<AppData>() {
+        app_data.v2_session.invalidate(Some(app_handle)).await;
+    }
+
     let all_windows = app_handle.webview_windows();
     tracing::info!("[LOGOUT] Found {} windows", all_windows.len());
 
-    let mut windows_to_close = Vec::new();
+    let labels_to_close: Vec<String> =
+        plan_logout_window_closures(all_windows.keys().map(String::as_str))
+            .into_iter()
+            .map(String::from)
+            .collect();
 
-    for (label, window) in all_windows {
-        if should_destroy_window_on_logout(label.as_str()) {
-            tracing::info!("[LOGOUT] Marking window for closure: {}", label);
-            windows_to_close.push((label, window));
-        } else {
-            tracing::info!("[LOGOUT] Keeping login window: {}", label);
-        }
+    if let Some(login_window) = all_windows.get("login") {
+        let _ = login_window.unminimize();
+        let _ = login_window.show();
+        let _ = login_window.set_focus();
+    } else {
+        tracing::warn!(
+            "[LOGOUT] Login window is not ready yet; skipping destructive close to avoid 0-window exit"
+        );
+        return;
     }
 
-    for (label, window) in windows_to_close {
-        tracing::info!("[LOGOUT] Closing window: {}", label);
-        let _ = window.hide();
+    for label in labels_to_close {
+        if let Some(window) = all_windows.get(&label) {
+            tracing::info!("[LOGOUT] Closing window: {}", label);
+            let _ = window.hide();
 
-        match window.destroy() {
-            Ok(_) => {
-                tracing::info!("[LOGOUT] Successfully closed window: {}", label);
-            }
-            Err(error) => {
-                if app_handle.get_webview_window(&label).is_none() {
-                    tracing::info!(
-                        "[LOGOUT] Window {} no longer exists, skipping closure",
-                        label
-                    );
-                } else {
-                    tracing::warn!(
-                        "[LOGOUT] Warning when closing window {}: {} (this is usually normal)",
-                        label,
-                        error
-                    );
+            match window.destroy() {
+                Ok(_) => {
+                    tracing::info!("[LOGOUT] Successfully closed window: {}", label);
+                }
+                Err(error) => {
+                    if app_handle.get_webview_window(&label).is_none() {
+                        tracing::info!(
+                            "[LOGOUT] Window {} no longer exists, skipping closure",
+                            label
+                        );
+                    } else {
+                        tracing::warn!(
+                            "[LOGOUT] Warning when closing window {}: {} (this is usually normal)",
+                            label,
+                            error
+                        );
+                    }
                 }
             }
         }
@@ -261,7 +289,7 @@ pub async fn handle_logout_windows(app_handle: &tauri::AppHandle) {
 
 #[cfg(all(test, desktop))]
 mod logout_window_tests {
-    use super::should_destroy_window_on_logout;
+    use super::{plan_logout_window_closures, should_destroy_window_on_logout};
 
     #[test]
     fn logout_keeps_only_login_and_destroys_home_and_any_legacy_windows() {
@@ -270,6 +298,13 @@ mod logout_window_tests {
         assert!(should_destroy_window_on_logout("tray"));
         assert!(should_destroy_window_on_logout("capture"));
         assert!(should_destroy_window_on_logout("checkupdate"));
+    }
+
+    #[test]
+    fn logout_plan_requires_login_window_before_destroying_home() {
+        assert_eq!(plan_logout_window_closures(["login", "home"]), vec!["home"]);
+        assert!(plan_logout_window_closures(["home"]).is_empty());
+        assert!(plan_logout_window_closures(["login"]).is_empty());
     }
 }
 
@@ -527,6 +562,9 @@ fn get_invoke_handlers() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Se
         v2::file::v2_download_attachment,
         v2::file::v2_prepare_tmp_file_path,
         v2::file::v2_cleanup_tmp_file,
+        v2::file::v2_resolve_local_attachment_path,
         v2::file::v2_get_account_paths,
+        #[cfg(debug_assertions)]
+        v2::diagnostics::v2_diagnostics_run_isolation_smoke,
     ]
 }

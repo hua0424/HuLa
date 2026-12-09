@@ -58,39 +58,54 @@ export function createTauriAuthPort(options: CreateTauriAuthPortOptions): AuthPo
   }
 
   const alignLocalEpoch = (targetEpoch: number, reason: string) => {
-    while (options.sessionEpoch.current < targetEpoch) {
-      options.sessionEpoch.bump(reason)
-    }
+    options.sessionEpoch.syncAuthoritative(targetEpoch, reason)
   }
 
+  let logoutInFlight: Promise<void> | null = null
+
   const logout = async (reason: LogoutReason = 'user'): Promise<void> => {
-    const prevSession = currentSession
-    const prevEpoch = options.sessionEpoch.current
-
-    if (reason === 'user' && prevSession) {
-      await options.http
-        .request({
-          method: 'POST',
-          path: '/api/v2/auth/logout',
-          sessionEpoch: prevEpoch
-        })
-        .catch(() => {})
+    if (logoutInFlight) {
+      return await logoutInFlight
     }
+    const run = (async () => {
+      const prevSession = currentSession
+      const prevEpoch = options.sessionEpoch.current
 
-    await options.ws.disconnect(`logout:${reason}`).catch(() => {})
-    const rustEpoch = await bridge.invoke<number>('v2_session_invalidate')
-    alignLocalEpoch(Math.max(rustEpoch, options.sessionEpoch.current + 1), `logout:${reason}`)
-    currentSession = null
-    notify(null, options.sessionEpoch.current)
+      if (reason === 'user' && prevSession) {
+        await options.http
+          .request({
+            method: 'POST',
+            path: '/api/v2/auth/logout',
+            sessionEpoch: prevEpoch
+          })
+          .catch(() => {})
+      }
 
-    if (reason === 'expired' || reason === 'kicked') {
-      await options.window
-        .openLoginAndCloseHome({
-          code: reason === 'kicked' ? 'SESSION_REVOKED' : 'AUTH_EXPIRED',
-          message: reason === 'kicked' ? '会话已在其他设备注销或失效' : '登录状态已过期，请重新登录',
-          level: 'warning'
-        })
-        .catch(() => {})
+      // 先递增并失效会话代次（Rust 侧同步中止 WS、擦除 token、关闭旧 SQLite），再执行切窗，防止切窗瞬间旧回调串入
+      await options.ws.disconnect(`logout:${reason}`).catch(() => {})
+      const rustEpoch = await bridge.invoke<number>('v2_session_invalidate')
+      alignLocalEpoch(Math.max(rustEpoch, options.sessionEpoch.current + 1), `logout:${reason}`)
+      currentSession = null
+      notify(null, options.sessionEpoch.current)
+
+      if (reason === 'expired' || reason === 'kicked') {
+        await options.window
+          .openLoginAndCloseHome({
+            code: reason === 'kicked' ? 'SESSION_REVOKED' : 'AUTH_EXPIRED',
+            message: reason === 'kicked' ? '会话已在其他设备注销或失效' : '登录状态已过期，请重新登录',
+            level: 'warning'
+          })
+          .catch(() => {})
+      }
+    })()
+
+    logoutInFlight = run
+    try {
+      await run
+    } finally {
+      if (logoutInFlight === run) {
+        logoutInFlight = null
+      }
     }
   }
 

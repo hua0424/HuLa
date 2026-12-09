@@ -1,5 +1,6 @@
 import { invokeScoped as invoke } from '@/services/sessionBinding'
 import { isMobile as checkMobile, isWeb } from '@/utils/PlatformConstants'
+import { isV2DiagnosticsEnabled, isV2DiagnosticsRouteAllowed, V2_DIAGNOSTICS_ROUTE_PATH } from '@/v2/config/diagnostics'
 import {
   createRouter,
   createWebHashHistory,
@@ -610,11 +611,15 @@ const getCommonRoutes = (): Array<RouteRecordRaw> => [
     name: 'modal-remoteLogin',
     component: () => import('@/views/loginWindow/RemoteLoginModal.vue')
   },
-  {
-    path: '/v2/diagnostics',
-    name: 'v2Diagnostics',
-    component: () => import('@/v2/views/V2DiagnosticsView.vue')
-  }
+  ...(isV2DiagnosticsEnabled()
+    ? [
+        {
+          path: V2_DIAGNOSTICS_ROUTE_PATH,
+          name: 'v2Diagnostics',
+          component: () => import('@/v2/views/V2DiagnosticsView.vue')
+        }
+      ]
+    : [])
 ]
 
 // 创建所有路由（通用路由 + 平台特定路由）
@@ -647,9 +652,9 @@ router.beforeEach(async (to: RouteLocationNormalized, _from: RouteLocationNormal
     const isSplashPage = to.path === '/mobile/splashscreen'
     const isForgetPage = to.path === '/mobile/MobileForgetPassword'
     const isAgreementPage = to.path === '/mobile/serviceAgreement' || to.path === '/mobile/privacyAgreement'
-    const isV2DiagnosticsPage = to.path === '/v2/diagnostics'
+    const isV2DiagnosticsPage = isV2DiagnosticsRouteAllowed(to.path)
 
-    // 闪屏页与 V2 诊断页白名单：不论登录状态都允许进入
+    // 闪屏页及仅测试构建显式启用的 V2 诊断页白名单
     console.log('路由守卫to->', to.path)
     if (isSplashPage || isForgetPage || isAgreementPage || isV2DiagnosticsPage) {
       return next()

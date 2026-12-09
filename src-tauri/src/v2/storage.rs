@@ -407,24 +407,8 @@ pub async fn upsert_read_position_db(
     member_epoch: &str,
 ) -> Result<(), String> {
     let read_seq_num = parse_seq_num(read_seq)?;
-    let existing = db
-        .query_one(Statement::from_sql_and_values(
-            DbBackend::Sqlite,
-            "SELECT read_seq_num, member_epoch FROM v2_read_positions WHERE room_id = ?",
-            vec![Value::from(room_id.to_string())],
-        ))
-        .await
-        .map_err(|e| format!("查询 v2_read_positions 失败: {e}"))?;
-
-    if let Some(row) = existing {
-        let cur_num: i64 = row.try_get("", "read_seq_num").unwrap_or(0);
-        let cur_epoch: String = row.try_get("", "member_epoch").unwrap_or_default();
-        if cur_epoch == member_epoch && read_seq_num <= cur_num {
-            return Ok(());
-        }
-    }
-
     let now_ms = chrono::Utc::now().timestamp_millis();
+    // 单条原子 UPSERT：同 member_epoch 仅在 read_seq_num 严格更大时更新；member_epoch 变更时重置。
     db.execute(Statement::from_sql_and_values(
         DbBackend::Sqlite,
         "INSERT INTO v2_read_positions (room_id, read_seq, read_seq_num, member_epoch, synced_at)
@@ -433,7 +417,9 @@ pub async fn upsert_read_position_db(
             read_seq = excluded.read_seq,
             read_seq_num = excluded.read_seq_num,
             member_epoch = excluded.member_epoch,
-            synced_at = excluded.synced_at",
+            synced_at = excluded.synced_at
+         WHERE excluded.member_epoch != v2_read_positions.member_epoch
+            OR excluded.read_seq_num > v2_read_positions.read_seq_num",
         vec![
             Value::from(room_id.to_string()),
             Value::from(read_seq.to_string()),

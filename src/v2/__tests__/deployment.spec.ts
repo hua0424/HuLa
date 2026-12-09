@@ -34,9 +34,15 @@ describe('v2/config/deployment', () => {
   })
 
   describe('encodeSafeAccountKey', () => {
-    it('accepts non-numeric safe IDs directly and hashes special/traversal/overlong IDs safely', () => {
-      expect(encodeSafeAccountKey('usr_alice-01')).toBe('usr_alice-01')
-      expect(encodeSafeAccountKey('10001')).toBe('10001')
+    it('adds case-sensitive hash suffix to safe IDs and hashes special/traversal/overlong IDs safely', () => {
+      const aliceLower = encodeSafeAccountKey('alice')
+      const aliceUpper = encodeSafeAccountKey('Alice')
+      expect(aliceLower).not.toBe(aliceUpper)
+      expect(aliceLower).toMatch(/^alice_[0-9a-f]{12}$/)
+      expect(aliceUpper).toMatch(/^alice_[0-9a-f]{12}$/)
+
+      expect(encodeSafeAccountKey('usr_alice-01')).toMatch(/^usr_alice-01_[0-9a-f]{12}$/)
+      expect(encodeSafeAccountKey('10001')).toMatch(/^10001_[0-9a-f]{12}$/)
 
       const traversal = encodeSafeAccountKey('../../../etc/passwd')
       expect(traversal).toMatch(/^_h_[0-9a-f]{24}$/)

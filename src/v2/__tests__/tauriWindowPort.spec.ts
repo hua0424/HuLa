@@ -115,4 +115,58 @@ describe('v2/platform/native/tauriWindowPort', () => {
     expect(fake.handles.has('home')).toBe(true)
     expect(fake.handles.has('login')).toBe(false)
   })
+
+  it('serializes concurrent logouts so login is always created and focused before home is destroyed', async () => {
+    const order: string[] = []
+    const handles = new Map<string, ManagedWindowHandle>()
+    const homeHandle: ManagedWindowHandle = {
+      show: vi.fn(async () => {}),
+      unminimize: vi.fn(async () => {}),
+      setFocus: vi.fn(async () => {}),
+      close: vi.fn(async () => {}),
+      destroy: vi.fn(async () => {
+        order.push('destroy:home')
+        handles.delete('home')
+      })
+    }
+    handles.set('home', homeHandle)
+
+    let loginCreateCount = 0
+    const adapter: TauriWindowAdapter = {
+      getByLabel: vi.fn(async (label: string) => handles.get(label) ?? null),
+      create: vi.fn(async (label: string) => {
+        loginCreateCount += 1
+        await new Promise((r) => setTimeout(r, 10))
+        order.push(`create:${label}`)
+        const win: ManagedWindowHandle = {
+          show: vi.fn(async () => {
+            order.push(`show:${label}`)
+          }),
+          unminimize: vi.fn(async () => {}),
+          setFocus: vi.fn(async () => {
+            order.push(`focus:${label}`)
+          }),
+          close: vi.fn(async () => {
+            handles.delete(label)
+          })
+        }
+        handles.set(label, win)
+        return win
+      }),
+      emitLogout: vi.fn(async () => {
+        order.push('emit:logout')
+      })
+    }
+
+    const port = createTauriWindowPort(createPlatformContext('tauri-windows'), adapter)
+    await Promise.all([
+      port.openLoginAndCloseHome({ code: 'AUTH_EXPIRED', message: 'expired 1', level: 'warning' }),
+      port.openLoginAndCloseHome({ code: 'AUTH_EXPIRED', message: 'expired 2', level: 'warning' })
+    ])
+
+    expect(loginCreateCount).toBe(1)
+    expect(handles.has('login')).toBe(true)
+    expect(handles.has('home')).toBe(false)
+    expect(order.indexOf('focus:login')).toBeLessThan(order.indexOf('destroy:home'))
+  })
 })
