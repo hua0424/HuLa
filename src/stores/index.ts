@@ -1,18 +1,9 @@
 import { createPersistedState } from 'pinia-plugin-persistedstate'
-import { PiniaSharedState } from 'pinia-shared-state' // 标签页共享存储状态
-import { scopedSharedState, usesScopedSharing } from '@/stores/scopedSharedState'
-
-const legacySharing = PiniaSharedState({ enable: false, initialize: false, type: 'native' })
 
 export const pinia = createPinia()
-// 默认开启持久化存储
-pinia
-  .use(scopedSharedState)
-  .use(
-    createPersistedState({
-      auto: true
-    })
-  )
-  .use((context) => {
-    if (!usesScopedSharing(context.store.$id)) legacySharing(context)
+// 保留默认持久化仅供暂未退役的 v1 store 过渡；所有 src/v2/ store 必须通过 V2_STORE_OPTIONS 显式关闭 persist: false
+pinia.use(
+  createPersistedState({
+    auto: true
   })
+)

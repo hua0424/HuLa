@@ -1,0 +1,170 @@
+import { emit as tauriEmit } from '@tauri-apps/api/event'
+import { WebviewWindow } from '@tauri-apps/api/webviewWindow'
+import type { WindowNotice, WindowPort } from '@/v2/platform/contracts/window'
+import { getPlatformContext, type PlatformContext } from '@/v2/platform/runtime'
+
+export interface ManagedWindowHandle {
+  show(): Promise<void>
+  unminimize(): Promise<void>
+  setFocus(): Promise<void>
+  close(): Promise<void>
+  destroy?(): Promise<void>
+  once?(event: string, handler: () => void | Promise<void>): Promise<unknown>
+}
+
+export interface CreateWindowOptions {
+  title: string
+  url: string
+  width: number
+  height: number
+  minWidth?: number
+  minHeight?: number
+  resizable: boolean
+  center: boolean
+  decorations: boolean
+  transparent: boolean
+  visible: boolean
+}
+
+export interface TauriWindowAdapter {
+  getByLabel(label: string): Promise<ManagedWindowHandle | null>
+  create(label: string, options: CreateWindowOptions): Promise<ManagedWindowHandle>
+  emitLogout?: () => Promise<void>
+}
+
+function createDefaultTauriWindowAdapter(): TauriWindowAdapter {
+  return {
+    async getByLabel(label: string) {
+      return (await WebviewWindow.getByLabel(label)) as ManagedWindowHandle | null
+    },
+    async create(label: string, options: CreateWindowOptions) {
+      const win = new WebviewWindow(label, {
+        title: options.title,
+        url: options.url,
+        fullscreen: false,
+        resizable: options.resizable,
+        center: options.center,
+        width: options.width,
+        height: options.height,
+        minWidth: options.minWidth,
+        minHeight: options.minHeight,
+        skipTaskbar: false,
+        decorations: options.decorations,
+        transparent: options.transparent,
+        visible: options.visible,
+        dragDropEnabled: true
+      })
+
+      await new Promise<void>((resolve, reject) => {
+        void win.once('tauri://created', () => resolve())
+        void win.once('tauri://error', (event) =>
+          reject(new Error(`Failed to create window "${label}": ${String(event.payload ?? 'unknown error')}`))
+        )
+      })
+      return win as unknown as ManagedWindowHandle
+    },
+    async emitLogout() {
+      await tauriEmit('logout')
+    }
+  }
+}
+
+export function buildLoginWindowUrl(notice?: WindowNotice): string {
+  if (!notice) {
+    return '/login'
+  }
+  const params = new URLSearchParams()
+  params.set('noticeMessage', notice.message)
+  if (notice.code) {
+    params.set('noticeCode', notice.code)
+  }
+  if (notice.level) {
+    params.set('noticeLevel', notice.level)
+  }
+  return `/login?${params.toString()}`
+}
+
+async function focusWindow(win: ManagedWindowHandle): Promise<void> {
+  await win.show()
+  await win.unminimize()
+  await win.setFocus()
+}
+
+/**
+ * Windows 严格两窗互斥控制器（仅保留 `login` 与 `home`）：
+ * - 在 Android 与 H5 环境下为安全 no-op
+ * - openHomeAndCloseLogin(): 激活或创建 `home`，就绪后立即关闭 `login`
+ * - openLoginAndCloseHome(notice?): 激活或创建 `login`（可选携带退出提示 query），随后销毁 `home`
+ */
+export function createTauriWindowPort(
+  runtime: PlatformContext = getPlatformContext(),
+  adapter: TauriWindowAdapter = createDefaultTauriWindowAdapter()
+): WindowPort {
+  if (!runtime.isWindows) {
+    return {
+      async openHomeAndCloseLogin(): Promise<void> {},
+      async openLoginAndCloseHome(): Promise<void> {}
+    }
+  }
+
+  return {
+    async openHomeAndCloseLogin(): Promise<void> {
+      const existingHome = await adapter.getByLabel('home')
+      if (existingHome) {
+        await focusWindow(existingHome)
+      } else {
+        const home = await adapter.create('home', {
+          title: 'HuLa',
+          url: '/home',
+          width: 960,
+          height: 720,
+          minWidth: 330,
+          minHeight: 480,
+          resizable: true,
+          center: true,
+          decorations: false,
+          transparent: true,
+          visible: false
+        })
+        await focusWindow(home)
+      }
+
+      const loginWindow = await adapter.getByLabel('login')
+      if (loginWindow) {
+        await loginWindow.close()
+      }
+    },
+
+    async openLoginAndCloseHome(notice?: WindowNotice): Promise<void> {
+      const existingLogin = await adapter.getByLabel('login')
+      if (existingLogin) {
+        await focusWindow(existingLogin)
+      } else {
+        const login = await adapter.create('login', {
+          title: '登录',
+          url: buildLoginWindowUrl(notice),
+          width: 320,
+          height: 490,
+          minWidth: 320,
+          minHeight: 490,
+          resizable: false,
+          center: true,
+          decorations: false,
+          transparent: true,
+          visible: false
+        })
+        await focusWindow(login)
+      }
+
+      const homeWindow = await adapter.getByLabel('home')
+      if (homeWindow) {
+        if (homeWindow.destroy) {
+          await homeWindow.destroy()
+        } else {
+          await homeWindow.close()
+        }
+      }
+      await adapter.emitLogout?.()
+    }
+  }
+}

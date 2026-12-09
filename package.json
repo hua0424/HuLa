@@ -125,7 +125,6 @@
     "p-limit": "^7.2.0",
     "pinia": "^3.0.4",
     "pinia-plugin-persistedstate": "^4.7.1",
-    "pinia-shared-state": "^1.0.1",
     "seemly": "^0.3.10",
     "stream-markdown": "^0.0.13",
     "stream-monaco": "^0.0.15",

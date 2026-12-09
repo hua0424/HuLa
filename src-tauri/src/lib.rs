@@ -204,66 +204,39 @@ pub async fn build_request_client() -> Result<reqwest::Client, CommonError> {
     Ok(client)
 }
 
-/// 处理退出登录时的窗口管理逻辑
-///
-/// 该函数会：
-/// - 关闭除 login/tray 外的大部分窗口
-/// - 隐藏但保留 capture/checkupdate 窗口
-/// - 优雅地处理窗口关闭过程中的错误
+#[cfg(desktop)]
+pub(crate) fn should_destroy_window_on_logout(label: &str) -> bool {
+    label != "login"
+}
+
+/// 处理退出登录时的窗口管理逻辑（Windows 两窗模型：仅保留 login，销毁 home 及任何其他非 login 窗口）
 #[cfg(desktop)]
 pub async fn handle_logout_windows(app_handle: &tauri::AppHandle) {
-    tracing::info!("[LOGOUT] Starting to close windows and preserve capture/checkupdate windows");
+    tracing::info!("[LOGOUT] Starting two-window logout cleanup");
 
     let all_windows = app_handle.webview_windows();
     tracing::info!("[LOGOUT] Found {} windows", all_windows.len());
 
-    // 收集需要关闭的窗口和需要隐藏的窗口
     let mut windows_to_close = Vec::new();
-    let mut windows_to_hide = Vec::new();
 
     for (label, window) in all_windows {
-        match label.as_str() {
-            // 这些窗口完全不处理
-            "login" | "tray" => {
-                tracing::info!("[LOGOUT] Skipping window: {}", label);
-            }
-            // 这些窗口只隐藏，不销毁
-            "capture" | "checkupdate" => {
-                tracing::info!("[LOGOUT] Marking window for preservation: {}", label);
-                windows_to_hide.push((label, window));
-            }
-            // 其他窗口需要关闭
-            _ => {
-                tracing::info!("[LOGOUT] Marking window for closure: {}", label);
-                windows_to_close.push((label, window));
-            }
+        if should_destroy_window_on_logout(label.as_str()) {
+            tracing::info!("[LOGOUT] Marking window for closure: {}", label);
+            windows_to_close.push((label, window));
+        } else {
+            tracing::info!("[LOGOUT] Keeping login window: {}", label);
         }
     }
 
-    // 先隐藏需要保持的窗口
-    for (label, window) in windows_to_hide {
-        tracing::info!("[LOGOUT] Hiding window (preserving): {}", label);
-        if let Err(e) = window.hide() {
-            tracing::warn!("[LOGOUT] Failed to hide window {}: {}", label, e);
-        }
-    }
-
-    // 逐个关闭窗口，添加小延迟以避免并发关闭导致的错误
     for (label, window) in windows_to_close {
         tracing::info!("[LOGOUT] Closing window: {}", label);
-
-        // 先隐藏窗口，减少用户感知的延迟
         let _ = window.hide();
-
-        // 添加小延迟，让窗口有时间处理正在进行的操作
-        // tokio::time::sleep(tokio::time::Duration::from_millis(200)).await;
 
         match window.destroy() {
             Ok(_) => {
                 tracing::info!("[LOGOUT] Successfully closed window: {}", label);
             }
             Err(error) => {
-                // 检查窗口是否还存在
                 if app_handle.get_webview_window(&label).is_none() {
                     tracing::info!(
                         "[LOGOUT] Window {} no longer exists, skipping closure",
@@ -280,9 +253,21 @@ pub async fn handle_logout_windows(app_handle: &tauri::AppHandle) {
         }
     }
 
-    tracing::info!(
-        "[LOGOUT] Logout completed - windows closed and capture/checkupdate windows preserved"
-    );
+    tracing::info!("[LOGOUT] Logout completed - only login window remains");
+}
+
+#[cfg(all(test, desktop))]
+mod logout_window_tests {
+    use super::should_destroy_window_on_logout;
+
+    #[test]
+    fn logout_keeps_only_login_and_destroys_home_and_any_legacy_windows() {
+        assert!(!should_destroy_window_on_logout("login"));
+        assert!(should_destroy_window_on_logout("home"));
+        assert!(should_destroy_window_on_logout("tray"));
+        assert!(should_destroy_window_on_logout("capture"));
+        assert!(should_destroy_window_on_logout("checkupdate"));
+    }
 }
 
 // 设置登出事件监听器

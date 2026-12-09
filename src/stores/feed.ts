@@ -496,12 +496,6 @@ export const useFeedStore = defineStore(
     }
   },
   {
-    // 启用状态共享
-    share: {
-      enable: true,
-      initialize: true
-    },
-    // #239：只主窗持久化，辅窗 noop——防多窗 last-writer-wins 快照倒退（#237 终裁第 4 条）
     persist: { storage: scopedChatStorage() }
   }
 )

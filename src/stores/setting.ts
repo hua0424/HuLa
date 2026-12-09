@@ -208,9 +208,5 @@ export const useSettingStore = defineStore(StoresEnum.SETTING, {
       const normalized = Math.min(100, Math.max(0, Math.round(volume)))
       this.notification.volume = normalized
     }
-  },
-  share: {
-    enable: true,
-    initialize: true
   }
 })

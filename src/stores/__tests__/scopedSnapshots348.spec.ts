@@ -1,5 +1,5 @@
 import { createPinia, defineStore } from 'pinia'
-import { createApp, reactive, ref } from 'vue'
+import { createApp, ref } from 'vue'
 import { createPersistedState } from 'pinia-plugin-persistedstate'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { StoresEnum } from '@/enums'
@@ -26,31 +26,18 @@ vi.mock('@tauri-apps/api/event', () => ({
   }
 }))
 import { scopedChatStorage } from '@/stores/persistHomeWindowOnly'
-import { initializeSessionBinding, sessionBinding } from '@/services/sessionBinding'
-import { scopedSharedState } from '@/stores/scopedSharedState'
+import { initializeSessionBinding } from '@/services/sessionBinding'
 
-class TestChannel {
-  static instances: TestChannel[] = []
-  onmessage?: (event: any) => void
-  postMessage = vi.fn()
-  close = vi.fn()
-  constructor(readonly name: string) {
-    TestChannel.instances.push(this)
-  }
-}
 const makeStore = () => {
-  const pinia = createPinia().use(scopedSharedState).use(createPersistedState())
+  const pinia = createPinia().use(createPersistedState())
   createApp({ render: () => null }).use(pinia)
   const useStore = defineStore(
     StoresEnum.CHAT,
     () => {
       const sessionList = ref<string[]>([])
-      const thinkingStreams = reactive(new Map<string, string>())
-      const optional = ref<string>()
-      return { sessionList, thinkingStreams, optional }
+      return { sessionList }
     },
     {
-      share: { enable: true, initialize: true, omit: ['thinkingStreams'] },
       persist: { storage: scopedChatStorage(), pick: ['sessionList'] }
     }
   )
@@ -64,9 +51,7 @@ const open = () => {
   return store
 }
 beforeEach(async () => {
-  vi.stubGlobal('BroadcastChannel', TestChannel)
   Object.assign(window, { __TAURI_INTERNALS__: {} })
-  TestChannel.instances = []
   localStorage.clear()
   runtime.label = 'home'
   runtime.backend = 'http://a/api'
@@ -79,7 +64,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-describe('#348 three-tier scoped snapshots', () => {
+describe('#348 scoped snapshots (single-window persistence)', () => {
   it('preserves unknown raw snapshots, uses cold scope, and permits only main-window writes', () => {
     localStorage.setItem(StoresEnum.CHAT, JSON.stringify({ sessionList: ['unknown-backend'] }))
     const home = open()
@@ -88,51 +73,12 @@ describe('#348 three-tier scoped snapshots', () => {
     home.$persist()
     expect(localStorage.getItem(StoresEnum.CHAT)).toContain('unknown-backend')
     expect(localStorage.getItem(key())).toContain('scope-a')
-    runtime.label = 'modal-invite'
-    const aux = open()
-    expect(aux.sessionList).toEqual(['scope-a'])
-    aux.sessionList.push('aux-poison')
-    aux.$persist()
-    expect(localStorage.getItem(key())).not.toContain('aux-poison')
-  })
 
-  it('auxiliary Tier1 accepts same binding only; Map/Set stays Tier2 and old queued frames cannot cross relogin/backend', async () => {
-    runtime.label = 'modal-invite'
-    const aux = open()
-    aux.thinkingStreams.set('native', 'tier2')
-    const channel = TestChannel.instances[0]
-    const origin = { ...sessionBinding.value! }
-    channel.onmessage!({
-      data: { binding: origin, state: { sessionList: ['live'], thinkingStreams: {}, optional: 'active' } }
-    })
-    expect(aux.sessionList).toEqual(['live'])
-    expect(aux.thinkingStreams.get('native')).toBe('tier2')
-    runtime.epoch++
-    await initializeSessionBinding()
-    expect(aux.sessionList).toEqual([])
-    expect(aux.optional).toBeUndefined()
-    channel.onmessage!({ data: { binding: origin, state: { sessionList: ['old-epoch'] } } })
-    expect(aux.sessionList).toEqual([])
-    runtime.backend = 'http://b/api'
-    runtime.epoch++
-    await initializeSessionBinding()
-    channel.onmessage!({ data: { binding: origin, state: { sessionList: ['old-backend'] } } })
-    expect(aux.sessionList).toEqual([])
-    expect(channel.postMessage).toHaveBeenCalledWith({ binding: sessionBinding.value })
-  })
-
-  it('main ignores auxiliary writes and provides current snapshot on a bound request', () => {
-    const home = open()
-    home.sessionList.push('authoritative')
-    const channel = TestChannel.instances[0]
-    channel.onmessage!({ data: { binding: sessionBinding.value, state: { sessionList: ['poison'] } } })
-    expect(home.sessionList).toEqual(['authoritative'])
-    channel.onmessage!({ data: { binding: sessionBinding.value } })
-    expect(channel.postMessage).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        binding: sessionBinding.value,
-        state: expect.objectContaining({ sessionList: ['authoritative'] })
-      })
-    )
+    runtime.label = 'login'
+    const nonHome = open()
+    expect(nonHome.sessionList).toEqual(['scope-a'])
+    nonHome.sessionList.push('non-home-poison')
+    nonHome.$persist()
+    expect(localStorage.getItem(key())).not.toContain('non-home-poison')
   })
 })

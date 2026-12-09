@@ -4,6 +4,7 @@ import {
   type MockPlatformControls,
   type MockPlatformOptions
 } from '@/v2/platform/mock/mockPlatform'
+import { createTauriWindowPort } from '@/v2/platform/native/tauriWindowPort'
 import {
   createPlatformContext,
   getPlatformContext,
@@ -50,13 +51,6 @@ function createUnimplementedPort<T extends object>(portName: string, runtimePlat
   })
 }
 
-function createNoopWindowPort(): WindowPort {
-  return {
-    async openHomeAndCloseLogin(): Promise<void> {},
-    async openLoginAndCloseHome(): Promise<void> {}
-  }
-}
-
 export function resolvePlatformMode(explicitMode?: PlatformMode): PlatformMode {
   if (explicitMode === 'mock' || explicitMode === 'real') {
     return explicitMode
@@ -98,7 +92,7 @@ export function createPlatformContainer(options: CreatePlatformContainerOptions 
     ws: createUnimplementedPort<WsPort>('WsPort', runtime.runtimePlatform),
     storage: createUnimplementedPort<StoragePort>('StoragePort', runtime.runtimePlatform),
     file: createUnimplementedPort<FilePort>('FilePort', runtime.runtimePlatform),
-    window: options.windowPort ?? createNoopWindowPort()
+    window: options.windowPort ?? createTauriWindowPort(runtime)
   }
 }
 
