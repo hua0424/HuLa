@@ -180,4 +180,59 @@ describe('v2/platform/web/webWsPort (PR #549)', () => {
       vi.useRealTimers()
     }
   })
+
+  it('clamps untrusted reconnect delay and heartbeat interval from server frames', async () => {
+    vi.useFakeTimers()
+    try {
+      const sessionEpoch = new SessionEpochController()
+      const epoch1 = sessionEpoch.bump('login')
+      const sockets: FakeWebSocket[] = []
+      let ticketCount = 0
+
+      const http = {
+        request: vi.fn(async () => {
+          ticketCount += 1
+          return {
+            data: { ticket: `t_${ticketCount}`, expiresAt: '2026-12-10T03:00:00.000Z' },
+            requestId: 'r',
+            status: 200
+          }
+        }),
+        onUnauthorized: vi.fn(() => () => {})
+      } as unknown as import('@/v2/platform/contracts/http').HttpPort
+
+      const ws = createWebWsPort({
+        http,
+        sessionEpoch,
+        resolveWsUrl: () => 'ws://127.0.0.1:8088/ws/chat',
+        wsFactory: (url) => {
+          const sock = new FakeWebSocket(url)
+          sockets.push(sock)
+          return sock
+        }
+      })
+
+      await ws.connect(epoch1)
+      sockets[0].triggerOpen()
+      sockets[0].triggerMessage({
+        v: 2,
+        type: 'ws.ready',
+        payload: { heartbeatIntervalMs: 999_999_999 }
+      })
+      // 超上限心跳应回退默认 25_000ms
+      await vi.advanceTimersByTimeAsync(25_100)
+      expect(sockets[0].sent.some((raw) => JSON.parse(raw).type === 'ws.ping')).toBe(true)
+
+      // 超上限 retryAfterMs 应钳位至 60_000ms
+      sockets[0].triggerMessage({
+        v: 2,
+        type: 'ws.reconnect',
+        payload: { reason: 'SERVER_DRAINING', retryAfterMs: 999_999_999 }
+      })
+      await vi.advanceTimersByTimeAsync(60_100)
+      expect(ticketCount).toBe(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

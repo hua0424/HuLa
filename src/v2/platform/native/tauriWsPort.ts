@@ -40,6 +40,17 @@ interface NativeClosedEvent {
 }
 
 const DEFAULT_AUTH_BACKOFF = (attempt: number) => Math.min(1_000 * attempt, 3_000)
+const MAX_RECONNECT_DELAY_MS = 60_000
+
+function clampReconnectDelayMs(raw: unknown): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+    return 1_000
+  }
+  const intMs = Math.trunc(raw)
+  if (intMs < 0) return 0
+  if (intMs > MAX_RECONNECT_DELAY_MS) return MAX_RECONNECT_DELAY_MS
+  return intMs
+}
 
 /**
  * 原生端（Windows / Android）WsPort：
@@ -87,19 +98,20 @@ export function createTauriWsPort(options: CreateTauriWsPortOptions): WsPort {
     if (!options.sessionEpoch.isCurrent(epoch) || stopReconnectForEpoch) {
       return
     }
+    const safeDelayMs = clampReconnectDelayMs(delayMs)
+    if (safeDelayMs < 0 || safeDelayMs > MAX_RECONNECT_DELAY_MS) {
+      return
+    }
     updateState('RECONNECTING', epoch)
-    reconnectTimer = setTimeout(
-      () => {
-        reconnectTimer = null
-        if (!options.sessionEpoch.isCurrent(epoch) || stopReconnectForEpoch) {
-          return
-        }
-        void connectInternal(epoch).catch(() => {
-          // 401 已由 HttpPort.onUnauthorized 处理；其他网络错误交由下次显式重连
-        })
-      },
-      Math.max(0, delayMs)
-    )
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null
+      if (!options.sessionEpoch.isCurrent(epoch) || stopReconnectForEpoch) {
+        return
+      }
+      void connectInternal(epoch).catch(() => {
+        // 401 已由 HttpPort.onUnauthorized 处理；其他网络错误交由下次显式重连
+      })
+    }, safeDelayMs)
   }
 
   const ensureEventListeners = async () => {

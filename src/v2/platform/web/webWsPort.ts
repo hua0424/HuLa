@@ -40,6 +40,31 @@ export interface CreateWebWsPortOptions {
 }
 
 const DEFAULT_AUTH_BACKOFF = (attempt: number) => Math.min(1_000 * attempt, 3_000)
+const DEFAULT_RECONNECT_DELAY_MS = 1_000
+const MAX_RECONNECT_DELAY_MS = 60_000
+const MIN_HEARTBEAT_INTERVAL_MS = 5_000
+const MAX_HEARTBEAT_INTERVAL_MS = 120_000
+
+function clampReconnectDelayMs(raw: unknown): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+    return DEFAULT_RECONNECT_DELAY_MS
+  }
+  const intMs = Math.trunc(raw)
+  if (intMs < 0) return 0
+  if (intMs > MAX_RECONNECT_DELAY_MS) return MAX_RECONNECT_DELAY_MS
+  return intMs
+}
+
+function clampHeartbeatIntervalMs(raw: unknown): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+    return WS_DEFAULT_HEARTBEAT_INTERVAL_MS
+  }
+  const intMs = Math.trunc(raw)
+  if (intMs < MIN_HEARTBEAT_INTERVAL_MS || intMs > MAX_HEARTBEAT_INTERVAL_MS) {
+    return WS_DEFAULT_HEARTBEAT_INTERVAL_MS
+  }
+  return intMs
+}
 
 /**
  * 运行时根相对 WS 地址：受页面子路径（如 /demo/h5/）和 hash 影响为零。
@@ -115,19 +140,20 @@ export function createWebWsPort(options: CreateWebWsPortOptions): WsPort {
     if (!options.sessionEpoch.isCurrent(epoch) || stopReconnectForEpoch) {
       return
     }
+    const safeDelayMs = clampReconnectDelayMs(delayMs)
+    if (safeDelayMs < 0 || safeDelayMs > MAX_RECONNECT_DELAY_MS) {
+      return
+    }
     setState('RECONNECTING', epoch)
-    reconnectTimer = setTimeout(
-      () => {
-        reconnectTimer = null
-        if (!options.sessionEpoch.isCurrent(epoch) || stopReconnectForEpoch) {
-          return
-        }
-        void connectInternal(epoch).catch(() => {
-          // HTTP 401 已在 connectInternal 中停止重连并交由 HttpPort.onUnauthorized 处理
-        })
-      },
-      Math.max(0, delayMs)
-    )
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null
+      if (!options.sessionEpoch.isCurrent(epoch) || stopReconnectForEpoch) {
+        return
+      }
+      void connectInternal(epoch).catch(() => {
+        // HTTP 401 已在 connectInternal 中停止重连并交由 HttpPort.onUnauthorized 处理
+      })
+    }, safeDelayMs)
   }
 
   const connectInternal = async (epoch: number): Promise<void> => {
@@ -200,14 +226,13 @@ export function createWebWsPort(options: CreateWebWsPortOptions): WsPort {
         }
         setState('READY', epoch)
         const payload = (frame.payload ?? {}) as Partial<WsReadyPayload>
-        const intervalMs =
-          typeof payload.heartbeatIntervalMs === 'number' && payload.heartbeatIntervalMs >= 1_000
-            ? payload.heartbeatIntervalMs
-            : WS_DEFAULT_HEARTBEAT_INTERVAL_MS
-        heartbeatTimer = setInterval(() => {
-          if (!isSocketActive()) return
-          ws.send(JSON.stringify({ v: 2, type: 'ws.ping', payload: { ts: Date.now() } }))
-        }, intervalMs)
+        const intervalMs = clampHeartbeatIntervalMs(payload.heartbeatIntervalMs)
+        if (intervalMs >= MIN_HEARTBEAT_INTERVAL_MS && intervalMs <= MAX_HEARTBEAT_INTERVAL_MS) {
+          heartbeatTimer = setInterval(() => {
+            if (!isSocketActive()) return
+            ws.send(JSON.stringify({ v: 2, type: 'ws.ping', payload: { ts: Date.now() } }))
+          }, intervalMs)
+        }
       } else if (frame.type === 'ws.error') {
         const errPayload = frame.payload as WsErrorPayload
         if (errPayload?.code === 'WS_AUTH_FAILED') {
