@@ -326,9 +326,8 @@ import { useSettingStore } from '../stores/setting'
 import { useLogin } from '../hooks/useLogin'
 import { useI18n } from 'vue-i18n'
 import { useI18nGlobal } from '@/services/i18n'
-import { isV2DiagnosticsEnabled } from '@/v2/config/diagnostics'
 
-const showV2DiagnosticsEntry = isV2DiagnosticsEnabled()
+const showV2DiagnosticsEntry = import.meta.env.VITE_ENABLE_V2_DIAGNOSTICS === 'true'
 
 // 本地注册信息类型，扩展API类型以包含确认密码
 interface LocalRegisterInfo extends RegisterUserReq {}

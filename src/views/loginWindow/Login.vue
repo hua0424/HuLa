@@ -266,10 +266,9 @@ import { isCompatibility, isDesktop, isMac } from '@/utils/PlatformConstants'
 import { useLogin } from '@/hooks/useLogin'
 import { formatBottomText } from '@/utils/Formatting'
 import { ThemeEnum } from '@/enums'
-import { isV2DiagnosticsEnabled } from '@/v2/config/diagnostics'
 import ThirdPartyLogin, { type ThirdPartyLoginContext } from './ThirdPartyLogin.vue'
 
-const showV2DiagnosticsEntry = isV2DiagnosticsEnabled()
+const showV2DiagnosticsEntry = import.meta.env.VITE_ENABLE_V2_DIAGNOSTICS === 'true'
 const { t } = useI18n()
 
 const settingStore = useSettingStore()

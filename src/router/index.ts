@@ -1,6 +1,6 @@
 import { invokeScoped as invoke } from '@/services/sessionBinding'
 import { isMobile as checkMobile, isWeb } from '@/utils/PlatformConstants'
-import { isV2DiagnosticsEnabled, isV2DiagnosticsRouteAllowed, V2_DIAGNOSTICS_ROUTE_PATH } from '@/v2/config/diagnostics'
+import { isV2DiagnosticsRouteAllowed, V2_DIAGNOSTICS_ROUTE_PATH } from '@/v2/config/diagnostics'
 import {
   createRouter,
   createWebHashHistory,
@@ -611,7 +611,7 @@ const getCommonRoutes = (): Array<RouteRecordRaw> => [
     name: 'modal-remoteLogin',
     component: () => import('@/views/loginWindow/RemoteLoginModal.vue')
   },
-  ...(isV2DiagnosticsEnabled()
+  ...(import.meta.env.VITE_ENABLE_V2_DIAGNOSTICS === 'true'
     ? [
         {
           path: V2_DIAGNOSTICS_ROUTE_PATH,
@@ -652,7 +652,8 @@ router.beforeEach(async (to: RouteLocationNormalized, _from: RouteLocationNormal
     const isSplashPage = to.path === '/mobile/splashscreen'
     const isForgetPage = to.path === '/mobile/MobileForgetPassword'
     const isAgreementPage = to.path === '/mobile/serviceAgreement' || to.path === '/mobile/privacyAgreement'
-    const isV2DiagnosticsPage = isV2DiagnosticsRouteAllowed(to.path)
+    const isV2DiagnosticsPage =
+      import.meta.env.VITE_ENABLE_V2_DIAGNOSTICS === 'true' && isV2DiagnosticsRouteAllowed(to.path)
 
     // 闪屏页及仅测试构建显式启用的 V2 诊断页白名单
     console.log('路由守卫to->', to.path)
