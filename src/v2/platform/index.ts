@@ -18,6 +18,12 @@ import {
   type RuntimePlatform
 } from '@/v2/platform/runtime'
 import { SessionEpochController } from '@/v2/platform/sessionEpoch'
+import { createObjectUrlRegistry } from '@/v2/platform/web/objectUrlRegistry'
+import { createWebAuthPort, type WebAuthPortHandle } from '@/v2/platform/web/webAuthPort'
+import { createWebFilePort } from '@/v2/platform/web/webFilePort'
+import { createWebHttpPort } from '@/v2/platform/web/webHttpPort'
+import { createWebStoragePort } from '@/v2/platform/web/webStoragePort'
+import { createWebWsPort } from '@/v2/platform/web/webWsPort'
 
 export type PlatformMode = 'real' | 'mock'
 
@@ -39,22 +45,6 @@ export interface CreatePlatformContainerOptions {
   runtimePlatform?: RuntimePlatform
   mockOptions?: MockPlatformOptions
   windowPort?: WindowPort
-}
-
-function createUnimplementedPort<T extends object>(portName: string, runtimePlatform: RuntimePlatform): T {
-  const stepHint = runtimePlatform === 'web' ? 'Step D (H5 Web ports)' : 'Step C (Tauri native ports)'
-  return new Proxy({} as T, {
-    get(_target, prop) {
-      if (typeof prop === 'symbol' || prop === 'then') {
-        return undefined
-      }
-      return () => {
-        throw new Error(
-          `[v2/platform] ${portName}.${String(prop)} is not wired yet for ${runtimePlatform}; pending ${stepHint}. Set VITE_V2_PLATFORM_MODE=mock to use in-memory ports.`
-        )
-      }
-    }
-  })
 }
 
 export function resolvePlatformMode(explicitMode?: PlatformMode): PlatformMode {
@@ -90,9 +80,9 @@ export function createPlatformContainer(options: CreatePlatformContainerOptions 
 
   const sessionEpoch = new SessionEpochController()
   const windowPort = options.windowPort ?? createTauriWindowPort(runtime)
+  const endpoints = resolveV2Endpoints({ runtimePlatform: runtime.runtimePlatform })
 
   if (runtime.isNative) {
-    const endpoints = resolveV2Endpoints({ runtimePlatform: runtime.runtimePlatform })
     const http = createTauriHttpPort({
       apiBaseUrl: endpoints.apiBaseUrl,
       sessionEpoch
@@ -136,15 +126,55 @@ export function createPlatformContainer(options: CreatePlatformContainerOptions 
     }
   }
 
+  // H5 真实五端口装配
+  const objectUrlRegistry = createObjectUrlRegistry({ sessionEpoch })
+  const storage = createWebStoragePort({ sessionEpoch })
+  let authHandle: WebAuthPortHandle | null = null
+
+  const http = createWebHttpPort({
+    apiBaseUrl: endpoints.apiBaseUrl,
+    sessionEpoch,
+    getSessionSnapshot: () => authHandle?.getCsrfSessionSnapshot() ?? null,
+    refreshCsrfSession: (capturedEpoch) => authHandle?.refreshCsrfSession(capturedEpoch) ?? Promise.resolve(null),
+    onCsrfRecoveryMismatch: (reason) => {
+      void authHandle?.handleSessionInvalidated(reason === 'mismatch' ? 'switch' : 'expired')
+    }
+  })
+
+  const ws = createWebWsPort({
+    http,
+    sessionEpoch,
+    onSessionRevoked: () => {
+      void authHandle?.handleSessionInvalidated('kicked')
+    }
+  })
+
+  authHandle = createWebAuthPort({
+    deploymentKey: endpoints.deploymentKey,
+    sessionEpoch,
+    http,
+    ws,
+    storage,
+    objectUrlRegistry
+  })
+
+  const file = createWebFilePort({
+    apiBaseUrl: endpoints.apiBaseUrl,
+    sessionEpoch,
+    storage,
+    objectUrlRegistry,
+    getCsrfToken: () => authHandle?.auth.getCsrfToken() ?? null
+  })
+
   return {
     mode: 'real',
     runtime,
     sessionEpoch,
-    auth: createUnimplementedPort<AuthPort>('AuthPort', runtime.runtimePlatform),
-    http: createUnimplementedPort<HttpPort>('HttpPort', runtime.runtimePlatform),
-    ws: createUnimplementedPort<WsPort>('WsPort', runtime.runtimePlatform),
-    storage: createUnimplementedPort<StoragePort>('StoragePort', runtime.runtimePlatform),
-    file: createUnimplementedPort<FilePort>('FilePort', runtime.runtimePlatform),
+    auth: authHandle.auth,
+    http,
+    ws,
+    storage,
+    file,
     window: windowPort
   }
 }

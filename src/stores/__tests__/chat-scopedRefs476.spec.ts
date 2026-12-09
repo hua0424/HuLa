@@ -153,7 +153,7 @@ describe('#476 chat store single-window persistence and pagination', () => {
     for (const key of ['messageMap', 'recalledMessages', 'newMsgCount'])
       expect.soft(isRef(toRaw(chat.$state)[key as keyof typeof chat.$state]), `${key} raw binding`).toBe(true)
     for (const key of ['messageOptions', 'replyMapping']) expect(Object.hasOwn(chat.$state, key)).toBe(false)
-    expect((options as Record<string, unknown>).share).toBeUndefined()
+    expect((options as unknown as Record<string, unknown>).share).toBeUndefined()
     expect((options.persist as { pick: string[] }).pick).toEqual([
       'sessionList',
       'sessionMap',

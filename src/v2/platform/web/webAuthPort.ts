@@ -1,0 +1,254 @@
+import type {
+  AuthPort,
+  LoginInput,
+  LogoutReason,
+  RegisterInput,
+  V2Account,
+  V2Session
+} from '@/v2/platform/contracts/auth'
+import { type HttpPort, V2HttpError } from '@/v2/platform/contracts/http'
+import type { StoragePort } from '@/v2/platform/contracts/storage'
+import type { WsPort } from '@/v2/platform/contracts/ws'
+import type { SessionEpochController } from '@/v2/platform/sessionEpoch'
+import type { ManagedObjectUrlRegistry } from '@/v2/platform/web/objectUrlRegistry'
+import type { CsrfSessionSnapshot } from '@/v2/platform/web/webHttpPort'
+
+interface WebSessionResponseBody {
+  account: V2Account
+  sessionId: string
+  expiresAt: string
+  csrfToken?: string
+}
+
+export interface CreateWebAuthPortOptions {
+  deploymentKey: string
+  sessionEpoch: SessionEpochController
+  http: HttpPort
+  ws: WsPort
+  storage: StoragePort
+  objectUrlRegistry: ManagedObjectUrlRegistry
+}
+
+export interface WebAuthPortHandle {
+  auth: AuthPort
+  getCsrfSessionSnapshot: () => CsrfSessionSnapshot | null
+  refreshCsrfSession: (capturedEpoch: number) => Promise<CsrfSessionSnapshot | null>
+  handleSessionInvalidated: (reason: LogoutReason) => Promise<void>
+}
+
+/**
+ * H5 AuthPort：
+ * - 严禁向 localStorage / sessionStorage / IndexedDB 写入任何 accessToken
+ * - 固定上报 `clientType: 'H5'`，依赖 HttpOnly Cookie (`Path=/api/v2; SameSite=Lax`)
+ * - 内存保存同会话稳定的 `csrfToken`，切号/登出/失效立即清空
+ */
+export function createWebAuthPort(options: CreateWebAuthPortOptions): WebAuthPortHandle {
+  let currentSession: V2Session | null = null
+  let currentCsrfToken: string | null = null
+  const listeners = new Set<(session: V2Session | null, epoch: number) => void>()
+
+  const notify = (session: V2Session | null, epoch: number) => {
+    for (const listener of listeners) {
+      listener(session, epoch)
+    }
+  }
+
+  const clearLocalSessionState = async (reason: LogoutReason): Promise<void> => {
+    const nextEpoch = options.sessionEpoch.bump(`web_logout:${reason}`)
+    currentSession = null
+    currentCsrfToken = null
+    options.objectUrlRegistry.revokeAll()
+    await options.ws.disconnect(`logout:${reason}`).catch(() => {})
+    await options.storage.closeScope(nextEpoch).catch(() => {})
+    notify(null, nextEpoch)
+  }
+
+  const logout = async (reason: LogoutReason = 'user'): Promise<void> => {
+    const prevSession = currentSession
+    const prevEpoch = options.sessionEpoch.current
+    if (reason === 'user' && prevSession) {
+      await options.http
+        .request({
+          method: 'POST',
+          path: '/api/v2/auth/logout',
+          sessionEpoch: prevEpoch
+        })
+        .catch(() => {})
+    }
+    await clearLocalSessionState(reason)
+  }
+
+  options.http.onUnauthorized((_err, epoch) => {
+    if (options.sessionEpoch.isCurrent(epoch) && currentSession) {
+      void clearLocalSessionState('expired')
+    }
+  })
+
+  const getCsrfSessionSnapshot = (): CsrfSessionSnapshot | null => {
+    if (!currentSession) return null
+    return {
+      accountId: currentSession.account.id,
+      sessionId: currentSession.sessionId,
+      csrfToken: currentCsrfToken
+    }
+  }
+
+  const refreshCsrfSession = async (capturedEpoch: number): Promise<CsrfSessionSnapshot | null> => {
+    const resp = await options.http.request<WebSessionResponseBody>({
+      method: 'GET',
+      path: '/api/v2/auth/session',
+      sessionEpoch: capturedEpoch
+    })
+    const { account, sessionId, csrfToken } = resp.data
+    if (!account?.id || !sessionId) {
+      return null
+    }
+    // 仅当未发生切号且为同一会话时更新内存 csrfToken
+    if (
+      options.sessionEpoch.isCurrent(capturedEpoch) &&
+      currentSession &&
+      currentSession.account.id === account.id &&
+      currentSession.sessionId === sessionId &&
+      csrfToken
+    ) {
+      currentCsrfToken = csrfToken
+      currentSession = { ...currentSession, csrfToken }
+    }
+    return {
+      accountId: account.id,
+      sessionId,
+      csrfToken: csrfToken ?? null
+    }
+  }
+
+  const auth: AuthPort = {
+    getSession(): V2Session | null {
+      return currentSession ? { ...currentSession, account: { ...currentSession.account } } : null
+    },
+
+    getSessionEpoch(): number {
+      return options.sessionEpoch.current
+    },
+
+    async restoreSession(): Promise<V2Session | null> {
+      const epochBefore = options.sessionEpoch.current
+      try {
+        const resp = await options.http.request<WebSessionResponseBody>({
+          method: 'GET',
+          path: '/api/v2/auth/session',
+          requireAuth: false
+        })
+        if (!options.sessionEpoch.isCurrent(epochBefore)) {
+          return null
+        }
+        const { account, sessionId, expiresAt, csrfToken } = resp.data
+        const nextEpoch = options.sessionEpoch.bump('web_restore')
+        options.objectUrlRegistry.revokeAll()
+        await options.storage.closeScope(nextEpoch - 1).catch(() => {})
+
+        currentCsrfToken = csrfToken ?? null
+        currentSession = {
+          deploymentKey: options.deploymentKey,
+          account,
+          sessionId,
+          expiresAt,
+          sessionEpoch: nextEpoch,
+          clientType: 'H5',
+          csrfToken: currentCsrfToken
+        }
+
+        await options.storage.openScope({
+          deploymentKey: options.deploymentKey,
+          accountId: account.id,
+          sessionEpoch: nextEpoch
+        })
+        notify(auth.getSession(), nextEpoch)
+        return auth.getSession()
+      } catch (error) {
+        if (error instanceof V2HttpError && error.status === 401) {
+          currentSession = null
+          currentCsrfToken = null
+          return null
+        }
+        throw error
+      }
+    },
+
+    async login(input: LoginInput): Promise<V2Session> {
+      const resp = await options.http.request<WebSessionResponseBody>({
+        method: 'POST',
+        path: '/api/v2/auth/login',
+        requireAuth: false,
+        body: {
+          username: input.username,
+          password: input.password,
+          clientType: 'H5',
+          ...(input.deviceLabel ? { deviceLabel: input.deviceLabel } : {})
+        }
+      })
+
+      const { account, sessionId, expiresAt, csrfToken } = resp.data
+      if (!account?.id || !sessionId) {
+        throw new Error('H5 登录响应缺少 account.id 或 sessionId')
+      }
+
+      const nextEpoch = options.sessionEpoch.bump(currentSession ? 'switch' : 'login')
+      options.objectUrlRegistry.revokeAll()
+      await options.ws.disconnect('login_switch').catch(() => {})
+      await options.storage.closeScope(nextEpoch - 1).catch(() => {})
+
+      currentCsrfToken = csrfToken ?? null
+      currentSession = {
+        deploymentKey: options.deploymentKey,
+        account,
+        sessionId,
+        expiresAt,
+        sessionEpoch: nextEpoch,
+        clientType: 'H5',
+        csrfToken: currentCsrfToken
+      }
+
+      await options.storage.openScope({
+        deploymentKey: options.deploymentKey,
+        accountId: account.id,
+        sessionEpoch: nextEpoch
+      })
+      notify(auth.getSession(), nextEpoch)
+      return auth.getSession()!
+    },
+
+    async register(input: RegisterInput): Promise<V2Account> {
+      const resp = await options.http.request<{ account: V2Account }>({
+        method: 'POST',
+        path: '/api/v2/auth/register',
+        requireAuth: false,
+        body: input
+      })
+      return resp.data.account
+    },
+
+    logout,
+
+    onSessionChanged(listener): () => void {
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
+    },
+
+    async getAccessToken(): Promise<string | null> {
+      return null
+    },
+
+    getCsrfToken(): string | null {
+      return currentCsrfToken
+    }
+  }
+
+  return {
+    auth,
+    getCsrfSessionSnapshot,
+    refreshCsrfSession,
+    handleSessionInvalidated: clearLocalSessionState
+  }
+}

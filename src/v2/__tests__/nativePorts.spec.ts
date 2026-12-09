@@ -108,7 +108,7 @@ describe('v2/platform/native ports bridge', () => {
           }
         }),
         onUnauthorized: vi.fn(() => () => {})
-      }
+      } as unknown as import('@/v2/platform/contracts/http').HttpPort
       invoke.mockResolvedValue(undefined)
       const onSessionRevoked = vi.fn()
 

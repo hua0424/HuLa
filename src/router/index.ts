@@ -609,6 +609,11 @@ const getCommonRoutes = (): Array<RouteRecordRaw> => [
     path: '/modal-remoteLogin',
     name: 'modal-remoteLogin',
     component: () => import('@/views/loginWindow/RemoteLoginModal.vue')
+  },
+  {
+    path: '/v2/diagnostics',
+    name: 'v2Diagnostics',
+    component: () => import('@/v2/views/V2DiagnosticsView.vue')
   }
 ]
 
@@ -642,10 +647,11 @@ router.beforeEach(async (to: RouteLocationNormalized, _from: RouteLocationNormal
     const isSplashPage = to.path === '/mobile/splashscreen'
     const isForgetPage = to.path === '/mobile/MobileForgetPassword'
     const isAgreementPage = to.path === '/mobile/serviceAgreement' || to.path === '/mobile/privacyAgreement'
+    const isV2DiagnosticsPage = to.path === '/v2/diagnostics'
 
-    // 闪屏页白名单：不论登录状态都允许进入
+    // 闪屏页与 V2 诊断页白名单：不论登录状态都允许进入
     console.log('路由守卫to->', to.path)
-    if (isSplashPage || isForgetPage || isAgreementPage) {
+    if (isSplashPage || isForgetPage || isAgreementPage || isV2DiagnosticsPage) {
       return next()
     }
 

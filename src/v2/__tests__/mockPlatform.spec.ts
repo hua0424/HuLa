@@ -303,6 +303,8 @@ describe('v2/platform/mockPlatform & container', () => {
 
     const realContainer = createPlatformContainer({ mode: 'real', runtimePlatform: 'web' })
     expect(realContainer.mode).toBe('real')
-    expect(() => realContainer.auth.getSession()).toThrow(/Step D/)
+    expect(realContainer.runtime.clientType).toBe('H5')
+    expect(realContainer.auth.getSession()).toBeNull()
+    expect(realContainer.auth.getCsrfToken()).toBeNull()
   })
 })
