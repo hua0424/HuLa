@@ -35,6 +35,7 @@ pub mod repository;
 pub mod session;
 pub mod timeout_config;
 pub mod utils;
+pub mod v2;
 mod vo;
 pub mod websocket;
 #[cfg(target_os = "ios")]
@@ -68,6 +69,8 @@ pub struct AppData {
     backend_task: Mutex<bool>,
     /// 限制对 SQLite 的写入并发，避免 database is locked
     pub session: Arc<session::SessionStore>,
+    /// V2 独立会话与隔离 SQLite/WS 管理器（与旧 SessionStore 隔离）
+    pub v2_session: Arc<v2::session::V2SessionManager>,
 }
 
 pub(crate) static APP_STATE_READY: AtomicBool = AtomicBool::new(false);
@@ -340,6 +343,10 @@ fn common_setup(app_handle: AppHandle) -> Result<(), Box<dyn std::error::Error>>
                     let _ = event_handle.emit("session-binding-changed", identity);
                 }
             });
+            let v2_session = Arc::new(
+                v2::session::V2SessionManager::new()
+                    .map_err(|e| format!("Failed to initialize V2SessionManager: {e}"))?,
+            );
             // 使用 manage 方法在运行时添加状态
             app_handle.manage(AppData {
                 user_info: user_info.clone(),
@@ -349,6 +356,7 @@ fn common_setup(app_handle: AppHandle) -> Result<(), Box<dyn std::error::Error>>
                 // 后端任务默认完成
                 backend_task: Mutex::new(true),
                 session,
+                v2_session,
             });
             app_handle.manage(OauthServerState::default());
             APP_STATE_READY.store(true, Ordering::SeqCst);
@@ -488,5 +496,37 @@ fn get_invoke_handlers() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Se
         command::local_cache_command::cache_thinking_body,
         command::local_cache_command::read_local_snapshot,
         command::local_cache_command::cache_local_snapshot,
+        // aichat V2 原生五端口与隔离存储命令
+        v2::session::v2_session_activate,
+        v2::session::v2_session_invalidate,
+        v2::session::v2_session_get_state,
+        v2::session::v2_session_get_access_token,
+        v2::http::v2_http_request,
+        v2::ws::v2_ws_connect,
+        v2::ws::v2_ws_disconnect,
+        v2::ws::v2_ws_send,
+        v2::ws::v2_ws_get_state,
+        v2::storage::v2_storage_upsert_rooms,
+        v2::storage::v2_storage_list_rooms,
+        v2::storage::v2_storage_delete_room,
+        v2::storage::v2_storage_upsert_messages,
+        v2::storage::v2_storage_list_room_messages,
+        v2::storage::v2_storage_put_outbox_item,
+        v2::storage::v2_storage_remove_outbox_item,
+        v2::storage::v2_storage_list_outbox_items,
+        v2::storage::v2_storage_upsert_contacts,
+        v2::storage::v2_storage_list_contacts,
+        v2::storage::v2_storage_upsert_read_position,
+        v2::storage::v2_storage_get_read_position,
+        v2::storage::v2_storage_upsert_attachment_meta,
+        v2::storage::v2_storage_get_attachment_meta,
+        v2::storage::v2_storage_get_meta,
+        v2::storage::v2_storage_set_meta,
+        v2::storage::v2_storage_delete_meta,
+        v2::file::v2_upload_multipart,
+        v2::file::v2_download_attachment,
+        v2::file::v2_prepare_tmp_file_path,
+        v2::file::v2_cleanup_tmp_file,
+        v2::file::v2_get_account_paths,
     ]
 }

@@ -1,10 +1,16 @@
+import { resolveV2Endpoints } from '@/v2/config/deployment'
 import type { AuthPort, FilePort, HttpPort, StoragePort, WindowPort, WsPort } from '@/v2/platform/contracts'
 import {
   createMockPlatform,
   type MockPlatformControls,
   type MockPlatformOptions
 } from '@/v2/platform/mock/mockPlatform'
+import { createTauriAuthPort } from '@/v2/platform/native/tauriAuthPort'
+import { createTauriFilePort } from '@/v2/platform/native/tauriFilePort'
+import { createTauriHttpPort } from '@/v2/platform/native/tauriHttpPort'
+import { createTauriStoragePort } from '@/v2/platform/native/tauriStoragePort'
 import { createTauriWindowPort } from '@/v2/platform/native/tauriWindowPort'
+import { createTauriWsPort } from '@/v2/platform/native/tauriWsPort'
 import {
   createPlatformContext,
   getPlatformContext,
@@ -83,6 +89,53 @@ export function createPlatformContainer(options: CreatePlatformContainerOptions 
   }
 
   const sessionEpoch = new SessionEpochController()
+  const windowPort = options.windowPort ?? createTauriWindowPort(runtime)
+
+  if (runtime.isNative) {
+    const endpoints = resolveV2Endpoints({ runtimePlatform: runtime.runtimePlatform })
+    const http = createTauriHttpPort({
+      apiBaseUrl: endpoints.apiBaseUrl,
+      sessionEpoch
+    })
+    const storage = createTauriStoragePort({ sessionEpoch })
+    let authRef: AuthPort | null = null
+    const ws = createTauriWsPort({
+      wsUrl: endpoints.wsUrl,
+      http,
+      sessionEpoch,
+      onSessionRevoked: () => {
+        void authRef?.logout('kicked')
+      }
+    })
+    const auth = createTauriAuthPort({
+      deploymentKey: endpoints.deploymentKey,
+      apiBaseUrl: endpoints.apiBaseUrl,
+      runtime,
+      sessionEpoch,
+      http,
+      ws,
+      window: windowPort
+    })
+    authRef = auth
+    const file = createTauriFilePort({
+      apiBaseUrl: endpoints.apiBaseUrl,
+      runtime,
+      sessionEpoch,
+      storage
+    })
+    return {
+      mode: 'real',
+      runtime,
+      sessionEpoch,
+      auth,
+      http,
+      ws,
+      storage,
+      file,
+      window: windowPort
+    }
+  }
+
   return {
     mode: 'real',
     runtime,
@@ -92,7 +145,7 @@ export function createPlatformContainer(options: CreatePlatformContainerOptions 
     ws: createUnimplementedPort<WsPort>('WsPort', runtime.runtimePlatform),
     storage: createUnimplementedPort<StoragePort>('StoragePort', runtime.runtimePlatform),
     file: createUnimplementedPort<FilePort>('FilePort', runtime.runtimePlatform),
-    window: options.windowPort ?? createTauriWindowPort(runtime)
+    window: windowPort
   }
 }
 
