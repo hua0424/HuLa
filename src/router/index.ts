@@ -2,6 +2,7 @@ import { invokeScoped as invoke } from '@/services/sessionBinding'
 import { isMobile as checkMobile, isWeb } from '@/utils/PlatformConstants'
 import {
   createRouter,
+  createWebHashHistory,
   createWebHistory,
   type NavigationGuardNext,
   type RouteLocationNormalized,
@@ -621,9 +622,9 @@ const getAllRoutes = (): Array<RouteRecordRaw> => {
   }
 }
 
-// 创建路由
+// 创建路由（H5 统一使用 Hash 路由，配合 base: './' 支持子路径直达与刷新）
 const router: any = createRouter({
-  history: createWebHistory(BASE_URL),
+  history: isWeb() ? createWebHashHistory() : createWebHistory(BASE_URL),
   routes: getAllRoutes()
 })
 
