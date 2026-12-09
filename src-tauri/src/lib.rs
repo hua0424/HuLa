@@ -406,7 +406,9 @@ fn common_setup(app_handle: AppHandle) -> Result<(), Box<dyn std::error::Error>>
     }
 
     #[cfg(desktop)]
-    tray::create_tray(&app_handle)?;
+    if let Err(e) = tray::create_tray(&app_handle) {
+        tracing::warn!("Failed to create tray icon, continuing without system tray: {e}");
+    }
     Ok(())
 }
 
