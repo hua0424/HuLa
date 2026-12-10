@@ -168,6 +168,7 @@ export function createTauriWindowPort(
           await focusWindow(loginReady)
         }
 
+        await adapter.emitLogout?.()
         const homeWindow = await adapter.getByLabel('home')
         if (homeWindow) {
           if (homeWindow.destroy) {
@@ -176,7 +177,6 @@ export function createTauriWindowPort(
             await homeWindow.close()
           }
         }
-        await adapter.emitLogout?.()
       })
     }
   }

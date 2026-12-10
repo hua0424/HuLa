@@ -68,16 +68,6 @@
           </button>
 
           <button
-            v-if="!platform.runtime.isNative && pendingFixtureCleanup"
-            type="button"
-            class="px-14px py-8px rounded-8px bg-#475569 text-#ffffff border-0 cursor-pointer text-13px"
-            data-testid="v2-cleanup-fixture"
-            aria-label="清理本次夹具库"
-            @click="cleanupH5Fixture">
-            清理本次夹具库
-          </button>
-
-          <button
             v-if="diagnosticsEnabled && platform.runtime.isWindows"
             type="button"
             class="px-14px py-8px rounded-8px bg-#0f766e text-#ffffff border-0 cursor-pointer text-13px"
@@ -147,7 +137,6 @@ const currentEpoch = ref(platform.sessionEpoch.current)
 const running = ref(false)
 const smokeStatus = ref<'PASS' | 'FAIL' | ''>('')
 const logs = ref<string[]>([])
-const pendingFixtureCleanup = ref<(() => Promise<void>) | null>(null)
 
 const unsubEpoch = platform.sessionEpoch.onChange((epoch) => {
   currentEpoch.value = epoch
@@ -155,23 +144,10 @@ const unsubEpoch = platform.sessionEpoch.onChange((epoch) => {
 
 onUnmounted(() => {
   unsubEpoch()
-  const cleanup = pendingFixtureCleanup.value
-  pendingFixtureCleanup.value = null
-  if (cleanup) {
-    void cleanup()
-  }
 })
 
 const pushLog = (message: string) => {
   logs.value.push(`[${new Date().toISOString().slice(11, 19)}] ${message}`)
-}
-
-const cleanupH5Fixture = async () => {
-  const cleanup = pendingFixtureCleanup.value
-  pendingFixtureCleanup.value = null
-  if (!cleanup) return
-  await cleanup()
-  pushLog('H5 fixture databases and ObjectURLs cleaned')
 }
 
 const runNativeIsolationCheck = async () => {
@@ -198,13 +174,9 @@ const runNativeIsolationCheck = async () => {
 }
 
 const runWebIsolationCheck = async () => {
-  if (pendingFixtureCleanup.value) {
-    await cleanupH5Fixture()
-  }
-  const result = await runH5DiagnosticsFixtureSmoke({
+  await runH5DiagnosticsFixtureSmoke({
     onLog: (msg) => pushLog(msg)
   })
-  pendingFixtureCleanup.value = result.cleanup
 }
 
 const runIsolationSelfCheck = async () => {

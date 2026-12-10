@@ -27,6 +27,9 @@ function createTrackingIndexedDB() {
   }
 
   const factory: IDBFactory = {
+    async databases() {
+      return Array.from(databases.keys()).map((name) => ({ name, version: 1 }))
+    },
     deleteDatabase(name: string) {
       const req: any = { result: undefined, error: null, onsuccess: null, onerror: null, onblocked: null }
       queueMicrotask(() => {
@@ -131,11 +134,21 @@ describe('v2/config/diagnostics (P0-6 gate, isolation & sanitized logs)', () => 
     expect(isV2DiagnosticsRouteAllowed('/home', { VITE_ENABLE_V2_DIAGNOSTICS: 'true' })).toBe(false)
   })
 
-  it('runs H5 fixture smoke with sanitized ObjectURL/stale/LRU assertions without touching global sessionEpoch', async () => {
+  it('auto-cleans all 4 fixture IDBs on PASS while preserving pre-existing real account IDBs and exact DB count', async () => {
     const globalEpoch = new SessionEpochController()
     const initialGlobalEpoch = globalEpoch.bump('real_user_session')
 
     const idb = createTrackingIndexedDB()
+    // 预置既有真实账号双库，验证自检完成后真实库 100% 完好且总数恢复原值
+    const realHistoryStore = new Map<string, { keyPath: string | string[]; rows: Map<string, any> }>()
+    realHistoryStore.set('kv_meta', {
+      keyPath: 'key',
+      rows: new Map([['sentinel', { key: 'sentinel', value: 'real-user-data' }]])
+    })
+    const realBlobsStore = new Map<string, { keyPath: string | string[]; rows: Map<string, any> }>()
+    idb.databases.set('aichat_v2_realdep_usr_real_1_history', realHistoryStore)
+    idb.databases.set('aichat_v2_realdep_usr_real_1_blobs', realBlobsStore)
+
     const activeBlobUrls = new Set<string>()
     let seq = 0
     const urlApi = {
@@ -170,23 +183,35 @@ describe('v2/config/diagnostics (P0-6 gate, isolation & sanitized logs)', () => 
     expect(result.lruEvictedCount).toBeGreaterThanOrEqual(1)
     expect(result.historyMessageCount).toBe(1)
     expect(result.isolationVerified).toBe(true)
+    expect(result.idbCountBefore).toBe(2)
+    expect(result.idbCountDuring).toBe(6)
+    expect(result.idbCountAfter).toBe(2)
+    expect(result.fixtureCleaned).toBe(true)
 
-    // 脱敏断言：日志包含计数/布尔断言，绝不泄漏原始 blob: URL
+    // 无需手动调用 cleanup：PASS 后 4 个本次专用夹具库已自动删除，事前存在的真实账号库 100% 完好
+    expect(idb.deletedDbs.length).toBe(4)
+    expect(idb.databases.size).toBe(2)
+    expect(idb.databases.has('aichat_v2_realdep_usr_real_1_history')).toBe(true)
+    expect(idb.databases.has('aichat_v2_realdep_usr_real_1_blobs')).toBe(true)
+    expect(idb.databases.get('aichat_v2_realdep_usr_real_1_history')?.get('kv_meta')?.rows.get('sentinel')?.value).toBe(
+      'real-user-data'
+    )
+
+    // 脱敏断言：日志包含计数/布尔断言，绝不泄漏真实库名或原始 blob: URL
     const joined = result.logs.join('\n')
     expect(joined).toContain('ObjectURL count 1 -> 0, postRevokeFetchRejected=true')
     expect(joined).toContain('H5 stale epoch write rejected (code=SESSION_EPOCH_STALE)')
     expect(joined).toContain('H5 LRU evictedCount=1, historyMessageCount=1 (intact)')
+    expect(joined).toContain('H5 fixture cleanup: idbCount 2 -> 6 -> 2, fixtureCleaned=true')
     expect(joined).not.toContain('blob:')
     expect(joined).not.toContain('secret-guid')
-
-    // 显式清理后夹具 IDB 全部删除
-    await result.cleanup()
-    expect(idb.databases.size).toBe(0)
-    expect(idb.deletedDbs.length).toBe(4)
+    expect(joined).not.toContain('usr_real_1')
+    expect(joined).not.toContain('realdep')
   })
 
-  it('cleans up all fixture IDBs and ObjectURLs automatically on failure path', async () => {
+  it('cleans up all fixture IDBs and ObjectURLs automatically on failure path without touching real IDBs', async () => {
     const idb = createTrackingIndexedDB()
+    idb.databases.set('aichat_v2_realdep_keep_history', new Map())
     const revoked: string[] = []
     const urlApi = {
       createObjectURL: () => 'blob:https://example.invalid/fail-url',
@@ -204,7 +229,8 @@ describe('v2/config/diagnostics (P0-6 gate, isolation & sanitized logs)', () => 
     ).rejects.toThrow('FORCED_H5_DIAG_ERROR')
 
     expect(revoked).toEqual(['blob:https://example.invalid/fail-url'])
-    expect(idb.databases.size).toBe(0)
+    expect(idb.databases.size).toBe(1)
+    expect(idb.databases.has('aichat_v2_realdep_keep_history')).toBe(true)
     expect(idb.deletedDbs.length).toBe(4)
   })
 })

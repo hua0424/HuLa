@@ -174,6 +174,25 @@ impl V2SessionManager {
         Ok(binding.clone())
     }
 
+    /// 只读校验当前活跃会话是否与请求的 (deployment_key, account_id, expected_epoch) 完全一致；
+    /// 绝不隐式重激活、修改 token 或递增 epoch。
+    pub async fn verify_scope(
+        &self,
+        deployment_key: &str,
+        account_id: &str,
+        expected_epoch: u64,
+    ) -> Result<(), String> {
+        let normalized_deployment = normalize_deployment_key(deployment_key)?;
+        let binding = self.get_binding_for_epoch(expected_epoch).await?;
+        if binding.deployment_key != normalized_deployment || binding.account_id != account_id {
+            return Err(format!(
+                "STORAGE_SCOPE_MISMATCH: active=({}, {}), requested=({}, {})",
+                binding.deployment_key, binding.account_id, normalized_deployment, account_id
+            ));
+        }
+        Ok(())
+    }
+
     pub async fn snapshot(&self) -> V2SessionSnapshot {
         let guard = self.inner.lock().await;
         let epoch = guard.epoch;
@@ -421,10 +440,21 @@ impl V2SessionManager {
         Ok(snapshot)
     }
 
-    /// 登出 / 401 / 被踢下线时原子失效会话：递增 epoch、广播取消信号、停 WS、物理擦除 token 并显式 close SQLite。
-    pub async fn invalidate(&self, app_handle: Option<&AppHandle>) -> u64 {
+    /// 登出 / 401 / 被踢下线时原子失效会话：
+    /// - 仅当存在活跃绑定/WS 且（若传入 `expected_epoch`）等于当前 epoch 时才递增 1 次 epoch、广播取消信号、停 WS、擦除 token 并关闭 SQLite；
+    /// - 若当前已无有效会话或 `expected_epoch` 已过期，则幂等返回当前权威 epoch，严禁重复递增。
+    pub async fn invalidate_for_epoch(
+        &self,
+        expected_epoch: Option<u64>,
+        app_handle: Option<&AppHandle>,
+    ) -> u64 {
         let (new_epoch, old_binding, old_ws) = {
             let mut guard = self.inner.lock().await;
+            let has_active = guard.binding.is_some() || guard.ws_handle.is_some();
+            let epoch_matches = expected_epoch.is_none_or(|exp| guard.epoch == exp);
+            if !has_active || !epoch_matches {
+                return guard.epoch;
+            }
             guard.epoch += 1;
             let next = guard.epoch;
             self.epoch_atomic.store(next, Ordering::SeqCst);
@@ -462,6 +492,10 @@ impl V2SessionManager {
             let _ = app.emit(V2_SESSION_CHANGED_EVENT, &snapshot);
         }
         new_epoch
+    }
+
+    pub async fn invalidate(&self, app_handle: Option<&AppHandle>) -> u64 {
+        self.invalidate_for_epoch(None, app_handle).await
     }
 }
 
@@ -582,8 +616,12 @@ pub async fn v2_session_activate(
 pub async fn v2_session_invalidate(
     app_handle: AppHandle,
     state: State<'_, crate::AppData>,
+    expected_epoch: Option<u64>,
 ) -> Result<u64, String> {
-    Ok(state.v2_session.invalidate(Some(&app_handle)).await)
+    Ok(state
+        .v2_session
+        .invalidate_for_epoch(expected_epoch, Some(&app_handle))
+        .await)
 }
 
 #[tauri::command]
@@ -898,6 +936,77 @@ mod tests {
         assert_eq!(mgr.get_ws_state().await, "DISCONNECTED");
 
         mgr.invalidate(None).await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn verify_scope_rejects_mismatches_without_mutating_token_and_invalidate_is_idempotent() {
+        let root = unique_temp_root("hula_v2_r2_b1_b2");
+        let mgr = V2SessionManager::new().unwrap();
+        let dep = "http://192.168.8.83:8088/api/v2";
+
+        // 1) 未激活状态下 verify_scope 拒绝，且空会话 invalidate 不递增 epoch
+        assert!(
+            mgr.verify_scope(dep, "usr_a", 0)
+                .await
+                .unwrap_err()
+                .starts_with("SESSION_EPOCH_STALE")
+        );
+        assert_eq!(mgr.invalidate(None).await, 0);
+        assert_eq!(mgr.current_epoch(), 0);
+
+        // 2) 激活会话 epoch=1 后，账号/部署/epoch 失配均被 verify_scope 直接拒绝且 token 完好
+        let snap = mgr
+            .activate_with_root(
+                &root,
+                dep,
+                "usr_a",
+                "sess_1",
+                Some("tok_keep_intact".into()),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(snap.session_epoch, 1);
+
+        assert!(mgr.verify_scope(dep, "usr_a", 1).await.is_ok());
+        assert!(
+            mgr.verify_scope(dep, "usr_other", 1)
+                .await
+                .unwrap_err()
+                .starts_with("STORAGE_SCOPE_MISMATCH")
+        );
+        assert!(
+            mgr.verify_scope("http://other.example.com/api/v2", "usr_a", 1)
+                .await
+                .unwrap_err()
+                .starts_with("STORAGE_SCOPE_MISMATCH")
+        );
+        assert!(
+            mgr.verify_scope(dep, "usr_a", 99)
+                .await
+                .unwrap_err()
+                .starts_with("SESSION_EPOCH_STALE")
+        );
+        // 失配校验后活跃会话与 access_token 100% 完好
+        let binding_after = mgr.get_binding_for_epoch(1).await.unwrap();
+        assert_eq!(
+            binding_after.access_token.as_deref(),
+            Some("tok_keep_intact")
+        );
+        assert_eq!(mgr.current_epoch(), 1);
+
+        // 3) 传入过期 expected_epoch 的 invalidate 不生效、不递增
+        assert_eq!(mgr.invalidate_for_epoch(Some(99), None).await, 1);
+        assert!(mgr.get_binding_for_epoch(1).await.is_ok());
+
+        // 4) 正确 expected_epoch 的 invalidate 精确递增 1 次（1 -> 2），重复调用幂等不再递增
+        assert_eq!(mgr.invalidate_for_epoch(Some(1), None).await, 2);
+        assert_eq!(mgr.invalidate_for_epoch(Some(1), None).await, 2);
+        assert_eq!(mgr.invalidate(None).await, 2);
+        assert_eq!(mgr.current_epoch(), 2);
+
         let _ = std::fs::remove_dir_all(&root);
     }
 }

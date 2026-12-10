@@ -94,11 +94,64 @@ use tauri::Listener;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::Mutex;
 
+pub(crate) fn ensure_startup_dirs(dirs: &[std::path::PathBuf]) -> Result<(), String> {
+    for dir in dirs {
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("failed to create startup directory: {e}"))?;
+    }
+    Ok(())
+}
+
+fn ensure_env_startup_dirs() {
+    let mut dirs = Vec::new();
+    for key in [
+        "HULA_V2_DATA_DIR",
+        "WEBVIEW2_USER_DATA_FOLDER",
+        "APPDATA",
+        "LOCALAPPDATA",
+    ] {
+        if let Ok(val) = std::env::var(key) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                dirs.push(std::path::PathBuf::from(trimmed));
+            }
+        }
+    }
+    if let Err(err) = ensure_startup_dirs(&dirs) {
+        eprintln!("[HuLa][STARTUP_WARN] {err}");
+    }
+}
+
+fn report_startup_error(stage: &str, err: &str, fallback_dir: Option<&std::path::Path>) {
+    let line = format!("[HuLa][STARTUP_ERROR] stage={stage} err={err}");
+    eprintln!("{line}");
+    tracing::error!(stage = stage, error = %err, "[HuLa][STARTUP_ERROR]");
+    if let Some(dir) = fallback_dir {
+        let _ = std::fs::create_dir_all(dir);
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join("startup-error.log"))
+        {
+            use std::io::Write;
+            let _ = writeln!(file, "{} {line}", chrono::Utc::now().to_rfc3339());
+        }
+    }
+}
+
 pub fn run() {
+    ensure_env_startup_dirs();
     #[cfg(desktop)]
     {
         if let Err(e) = setup_desktop() {
-            tracing::error!("Failed to setup desktop application: {}", e);
+            let fallback = std::env::var("HULA_V2_DATA_DIR")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .map(std::path::PathBuf::from);
+            report_startup_error("setup_desktop", &e.to_string(), fallback.as_deref());
             std::process::exit(1);
         }
     }
@@ -234,6 +287,7 @@ pub async fn handle_logout_windows(app_handle: &tauri::AppHandle) {
     tracing::info!("[LOGOUT] Starting two-window logout cleanup");
 
     if let Some(app_data) = app_handle.try_state::<AppData>() {
+        // 幂等兜底：仅当仍有未释放的活跃 V2 会话时才失效，绝不对已失效会话重复递增 epoch
         app_data.v2_session.invalidate(Some(app_handle)).await;
     }
 
@@ -306,6 +360,24 @@ mod logout_window_tests {
         assert!(plan_logout_window_closures(["home"]).is_empty());
         assert!(plan_logout_window_closures(["login"]).is_empty());
     }
+
+    #[test]
+    fn ensure_startup_dirs_creates_nested_uncreated_isolated_directories() {
+        let root = std::env::temp_dir().join(format!("hula_startup_dirs_{}", uuid::Uuid::new_v4()));
+        let v2_dir = root.join("nested_a").join("v2_data");
+        let log_dir = root.join("nested_b").join("logs");
+        let wv2_dir = root.join("nested_c").join("webview2");
+        assert!(!v2_dir.exists());
+        assert!(!log_dir.exists());
+        assert!(!wv2_dir.exists());
+
+        super::ensure_startup_dirs(&[v2_dir.clone(), log_dir.clone(), wv2_dir.clone()]).unwrap();
+        assert!(v2_dir.is_dir());
+        assert!(log_dir.is_dir());
+        assert!(wv2_dir.is_dir());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
 
 // 设置登出事件监听器
@@ -357,6 +429,26 @@ fn setup_mobile() {
 
 // 公共的 setup 函数
 fn common_setup(app_handle: AppHandle) -> Result<(), Box<dyn std::error::Error>> {
+    // 启动初始化最前段自动创建 app_data_dir / app_log_dir / HULA_V2_DATA_DIR，避免未预建隔离目录导致首启退出
+    let mut startup_dirs = Vec::new();
+    let mut fallback_log_dir: Option<std::path::PathBuf> = None;
+    if let Ok(app_data_dir) = app_handle.path().app_data_dir() {
+        startup_dirs.push(app_data_dir);
+    }
+    if let Ok(app_log_dir) = app_handle.path().app_log_dir() {
+        fallback_log_dir = Some(app_log_dir.clone());
+        startup_dirs.push(app_log_dir);
+    }
+    if let Ok(v2_root) = v2::scope::resolve_v2_data_root(&app_handle) {
+        if fallback_log_dir.is_none() {
+            fallback_log_dir = Some(v2_root.clone());
+        }
+        startup_dirs.push(v2_root);
+    }
+    if let Err(err) = ensure_startup_dirs(&startup_dirs) {
+        report_startup_error("ensure_startup_dirs", &err, fallback_log_dir.as_deref());
+    }
+
     let scope = app_handle.fs_scope();
     if let Err(e) = scope.allow_directory("configuration", false) {
         tracing::warn!("Failed to allow configuration directory: {}", e);
@@ -400,8 +492,9 @@ fn common_setup(app_handle: AppHandle) -> Result<(), Box<dyn std::error::Error>>
             }
         }
         Err(e) => {
-            tracing::error!("Failed to initialize application data: {}", e);
-            return Err(format!("Failed to initialize app data: {}", e).into());
+            let msg = format!("Failed to initialize app data: {e}");
+            report_startup_error("initialize_app_data", &msg, fallback_log_dir.as_deref());
+            return Err(msg.into());
         }
     }
 

@@ -90,6 +90,73 @@ describe('v2/platform/native ports bridge', () => {
     await expect(storage.setMeta('cursor', 'v2', epoch1)).rejects.toBeInstanceOf(SessionEpochStaleError)
   })
 
+  it('tauriStoragePort.openScope validates read-only against Rust session and never implicitly re-activates or clears tokens (R2-B1)', async () => {
+    const { bridge, invoke } = createFakeBridge()
+    const sessionEpoch = new SessionEpochController()
+    const epoch1 = sessionEpoch.syncAuthoritative(1, 'rust_activate')
+    const storage = createTauriStoragePort({ sessionEpoch, bridge })
+    const dep = 'http://192.168.8.83:8088/api/v2'
+
+    // 1) 未登录/未激活 -> 拒绝 SessionEpochStaleError，严禁隐式调 v2_session_activate
+    invoke.mockResolvedValueOnce({
+      active: false,
+      sessionEpoch: 1,
+      deploymentKey: null,
+      accountId: null
+    })
+    await expect(
+      storage.openScope({ deploymentKey: dep, accountId: 'usr_a', sessionEpoch: epoch1 })
+    ).rejects.toBeInstanceOf(SessionEpochStaleError)
+
+    // 2) Rust epoch 失配 -> 拒绝 SessionEpochStaleError
+    invoke.mockResolvedValueOnce({
+      active: true,
+      sessionEpoch: 2,
+      deploymentKey: dep,
+      accountId: 'usr_a'
+    })
+    await expect(
+      storage.openScope({ deploymentKey: dep, accountId: 'usr_a', sessionEpoch: epoch1 })
+    ).rejects.toBeInstanceOf(SessionEpochStaleError)
+
+    // 3) 账号不匹配 -> 拒绝 STORAGE_SCOPE_MISMATCH
+    invoke.mockResolvedValueOnce({
+      active: true,
+      sessionEpoch: 1,
+      deploymentKey: dep,
+      accountId: 'usr_real_active'
+    })
+    await expect(
+      storage.openScope({ deploymentKey: dep, accountId: 'usr_other', sessionEpoch: epoch1 })
+    ).rejects.toThrow('STORAGE_SCOPE_MISMATCH')
+
+    // 4) 部署不匹配 -> 拒绝 STORAGE_SCOPE_MISMATCH
+    invoke.mockResolvedValueOnce({
+      active: true,
+      sessionEpoch: 1,
+      deploymentKey: 'http://other.example.com/api/v2',
+      accountId: 'usr_a'
+    })
+    await expect(storage.openScope({ deploymentKey: dep, accountId: 'usr_a', sessionEpoch: epoch1 })).rejects.toThrow(
+      'STORAGE_SCOPE_MISMATCH'
+    )
+
+    // 5) 完全匹配 -> 成功返回，全程零调用 v2_session_activate
+    invoke.mockResolvedValueOnce({
+      active: true,
+      sessionEpoch: 1,
+      deploymentKey: 'HTTP://192.168.8.83:8088/api/v2/',
+      accountId: 'usr_a'
+    })
+    await expect(
+      storage.openScope({ deploymentKey: dep, accountId: 'usr_a', sessionEpoch: epoch1 })
+    ).resolves.toBeUndefined()
+
+    const calledCommands = invoke.mock.calls.map(([cmd]) => cmd)
+    expect(calledCommands).not.toContain('v2_session_activate')
+    expect(calledCommands.every((cmd) => cmd === 'v2_session_get_state')).toBe(true)
+  })
+
   it('tauriWsPort enforces PR #549 SERVER_DRAINING, CONNECTION_REPLACED, SESSION_REVOKED and 2-retry WS_AUTH_FAILED', async () => {
     vi.useFakeTimers()
     try {
@@ -198,7 +265,9 @@ describe('v2/platform/native ports bridge', () => {
     const epochChanges: number[] = []
     sessionEpoch.onChange((epoch) => epochChanges.push(epoch))
 
-    invoke.mockImplementation(async (cmd: string) => {
+    let rustActive = false
+    let rustEpoch = 0
+    invoke.mockImplementation(async (cmd: string, args?: any) => {
       if (cmd === 'v2_http_request') {
         return {
           status: 200,
@@ -212,9 +281,11 @@ describe('v2/platform/native ports bridge', () => {
         }
       }
       if (cmd === 'v2_session_activate') {
+        rustActive = true
+        rustEpoch = 5
         return {
           active: true,
-          sessionEpoch: 5,
+          sessionEpoch: rustEpoch,
           deploymentKey: 'http://192.168.8.83:8088/api/v2',
           accountId: 'usr_win_1',
           sessionId: 'sess_w1',
@@ -222,8 +293,12 @@ describe('v2/platform/native ports bridge', () => {
         }
       }
       if (cmd === 'v2_session_invalidate') {
-        events.push('rust_invalidate')
-        return 6
+        events.push(`rust_invalidate:${String(args?.expectedEpoch)}`)
+        if (rustActive && (args?.expectedEpoch === undefined || args?.expectedEpoch === rustEpoch)) {
+          rustActive = false
+          rustEpoch += 1
+        }
+        return rustEpoch
       }
       return null
     })
@@ -269,7 +344,12 @@ describe('v2/platform/native ports bridge', () => {
     events.length = 0
     await auth.logout('kicked')
     expect(sessionEpoch.current).toBe(6)
-    expect(events).toEqual(['ws_disconnect', 'rust_invalidate', 'window_open_login'])
+    expect(events).toEqual(['ws_disconnect', 'rust_invalidate:5', 'window_open_login'])
+
+    // 重复登出幂等：Rust 返回相同权威 epoch=6，TS 绝不虚构递增为 7
+    await auth.logout('expired')
+    expect(sessionEpoch.current).toBe(6)
+    expect(epochChanges).toEqual([5, 6])
   })
 
   it('tauriAuthPort sends uppercase WINDOWS/ANDROID clientType and activates/invalidates Rust V2SessionManager', async () => {

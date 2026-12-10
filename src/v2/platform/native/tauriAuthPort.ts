@@ -81,10 +81,12 @@ export function createTauriAuthPort(options: CreateTauriAuthPortOptions): AuthPo
           .catch(() => {})
       }
 
-      // 先递增并失效会话代次（Rust 侧同步中止 WS、擦除 token、关闭旧 SQLite），再执行切窗，防止切窗瞬间旧回调串入
+      // 收敛为单次顺序登出流：① 停 WS（带原 epoch）→ ② 仅失效当前有效会话并同步 Rust 唯一权威 epoch → ③ Windows 切回 login 并销毁 home
       await options.ws.disconnect(`logout:${reason}`).catch(() => {})
-      const rustEpoch = await bridge.invoke<number>('v2_session_invalidate')
-      alignLocalEpoch(Math.max(rustEpoch, options.sessionEpoch.current + 1), `logout:${reason}`)
+      const rustEpoch = await bridge.invoke<number>('v2_session_invalidate', {
+        expectedEpoch: prevEpoch
+      })
+      alignLocalEpoch(rustEpoch, `logout:${reason}`)
       currentSession = null
       notify(null, options.sessionEpoch.current)
 
@@ -96,6 +98,8 @@ export function createTauriAuthPort(options: CreateTauriAuthPortOptions): AuthPo
             level: 'warning'
           })
           .catch(() => {})
+      } else if (reason === 'user') {
+        await options.window.openLoginAndCloseHome().catch(() => {})
       }
     })()
 
@@ -188,7 +192,8 @@ export function createTauriAuthPort(options: CreateTauriAuthPortOptions): AuthPo
         }
       })
 
-      alignLocalEpoch(Math.max(snapshot.sessionEpoch, options.sessionEpoch.current + 1), 'login')
+      // 严格同步 Rust 返回的唯一权威 sessionEpoch，不在 TS 侧自行虚构递增
+      alignLocalEpoch(snapshot.sessionEpoch, 'login')
 
       currentSession = {
         deploymentKey: snapshot.deploymentKey ?? options.deploymentKey,

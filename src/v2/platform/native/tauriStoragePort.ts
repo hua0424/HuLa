@@ -1,3 +1,5 @@
+import { normalizeDeploymentKey } from '@/v2/config/deployment'
+import { SessionEpochStaleError } from '@/v2/platform/contracts/http'
 import type {
   ListRoomMessagesParams,
   LocalAttachmentRecord,
@@ -11,6 +13,13 @@ import type {
 } from '@/v2/platform/contracts/storage'
 import { defaultNativeBridge, type NativeBridge, normalizeNativeError } from '@/v2/platform/native/tauriInvoke'
 import type { SessionEpochController } from '@/v2/platform/sessionEpoch'
+
+interface NativeSessionScopeState {
+  active: boolean
+  sessionEpoch: number
+  deploymentKey: string | null
+  accountId: string | null
+}
 
 export interface CreateTauriStoragePortOptions {
   sessionEpoch: SessionEpochController
@@ -34,18 +43,26 @@ export function createTauriStoragePort(options: CreateTauriStoragePortOptions): 
   return {
     async openScope(scope: StorageScope): Promise<void> {
       options.sessionEpoch.assertCurrent(scope.sessionEpoch, 'v2_storage.openScope')
-      // 原生 SQLite 的打开与迁移已由 Rust `v2_session_activate` 原子完成；
-      // 此处校验当前 Rust 槽位代次一致即可。
-      const state = await bridge.invoke<{ active: boolean; sessionEpoch: number }>('v2_session_get_state')
+      // 原生 SQLite 的打开与迁移只能由 AuthPort 经 Rust `v2_session_activate` 原子完成；
+      // 此处仅做只读强校验，遇未激活、epoch 失配或部署/账号不一致直接拒绝，绝不隐式重激活或清空 token。
+      let state: NativeSessionScopeState
+      try {
+        state = await bridge.invoke<NativeSessionScopeState>('v2_session_get_state')
+      } catch (error) {
+        throw normalizeNativeError(error, scope.sessionEpoch, options.sessionEpoch.current)
+      }
+      options.sessionEpoch.assertCurrent(scope.sessionEpoch, 'v2_storage.openScope.after')
+
       if (!state.active || state.sessionEpoch !== scope.sessionEpoch) {
-        await bridge.invoke('v2_session_activate', {
-          input: {
-            deploymentKey: scope.deploymentKey,
-            accountId: scope.accountId,
-            sessionId: `scope_${scope.sessionEpoch}`,
-            accessToken: null
-          }
-        })
+        throw new SessionEpochStaleError(scope.sessionEpoch, state.sessionEpoch, 'v2_storage.openScope')
+      }
+
+      const expectedDeployment = normalizeDeploymentKey(scope.deploymentKey)
+      const activeDeployment = state.deploymentKey ? normalizeDeploymentKey(state.deploymentKey) : null
+      if (activeDeployment !== expectedDeployment || state.accountId !== scope.accountId) {
+        throw new Error(
+          `STORAGE_SCOPE_MISMATCH: active session (${activeDeployment ?? 'none'}, ${state.accountId ?? 'none'}) != requested (${expectedDeployment}, ${scope.accountId})`
+        )
       }
     },
 

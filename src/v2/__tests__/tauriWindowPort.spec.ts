@@ -167,6 +167,7 @@ describe('v2/platform/native/tauriWindowPort', () => {
     expect(loginCreateCount).toBe(1)
     expect(handles.has('login')).toBe(true)
     expect(handles.has('home')).toBe(false)
-    expect(order.indexOf('focus:login')).toBeLessThan(order.indexOf('destroy:home'))
+    expect(order.indexOf('focus:login')).toBeLessThan(order.indexOf('emit:logout'))
+    expect(order.indexOf('emit:logout')).toBeLessThan(order.indexOf('destroy:home'))
   })
 })
