@@ -293,6 +293,17 @@
           <span>{{ t('login.mobile.register.btn.register') }}</span>
         </n-button>
       </n-flex>
+
+      <div v-if="showV2DiagnosticsEntry" class="w-full text-center pb-12px">
+        <button
+          type="button"
+          data-testid="v2-diagnostics-entry"
+          aria-label="打开 V2 诊断页"
+          class="text-12px color-#64748b bg-transparent border-0 cursor-pointer underline"
+          @click="router.push('/v2/diagnostics')">
+          [V2 Debug 诊断]
+        </button>
+      </div>
     </div>
   </MobileLayout>
 </template>
@@ -315,6 +326,8 @@ import { useSettingStore } from '../stores/setting'
 import { useLogin } from '../hooks/useLogin'
 import { useI18n } from 'vue-i18n'
 import { useI18nGlobal } from '@/services/i18n'
+
+const showV2DiagnosticsEntry = import.meta.env.VITE_ENABLE_V2_DIAGNOSTICS === 'true'
 
 // 本地注册信息类型，扩展API类型以包含确认密码
 interface LocalRegisterInfo extends RegisterUserReq {}

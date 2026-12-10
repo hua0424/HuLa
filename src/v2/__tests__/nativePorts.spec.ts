@@ -1,0 +1,432 @@
+import { describe, expect, it, vi } from 'vitest'
+import { SessionEpochStaleError, V2HttpError } from '@/v2/platform/contracts/http'
+import { createTauriAuthPort } from '@/v2/platform/native/tauriAuthPort'
+import { createTauriHttpPort } from '@/v2/platform/native/tauriHttpPort'
+import type { NativeBridge } from '@/v2/platform/native/tauriInvoke'
+import { createTauriStoragePort } from '@/v2/platform/native/tauriStoragePort'
+import { createTauriWsPort } from '@/v2/platform/native/tauriWsPort'
+import { createPlatformContext } from '@/v2/platform/runtime'
+import { SessionEpochController } from '@/v2/platform/sessionEpoch'
+
+function createFakeBridge() {
+  const listeners = new Map<string, Array<(event: { payload: any }) => void>>()
+  const invoke = vi.fn()
+  const bridge: NativeBridge = {
+    invoke: invoke as NativeBridge['invoke'],
+    listen: vi.fn(async (event: string, handler: (event: { payload: any }) => void) => {
+      const list = listeners.get(event) ?? []
+      list.push(handler)
+      listeners.set(event, list)
+      return () => {
+        const cur = listeners.get(event)
+        if (!cur) return
+        const idx = cur.indexOf(handler)
+        if (idx >= 0) cur.splice(idx, 1)
+      }
+    })
+  }
+  const emit = (event: string, payload: unknown) => {
+    for (const fn of listeners.get(event) ?? []) {
+      fn({ payload })
+    }
+  }
+  return { bridge, invoke, emit }
+}
+
+describe('v2/platform/native ports bridge', () => {
+  it('tauriHttpPort injects X-Request-Id, dedupes 401 per epoch, and rejects stale epochs', async () => {
+    const { bridge, invoke } = createFakeBridge()
+    const sessionEpoch = new SessionEpochController()
+    const epoch1 = sessionEpoch.bump('login')
+
+    const http = createTauriHttpPort({
+      apiBaseUrl: 'http://192.168.8.83:8088/api/v2',
+      sessionEpoch,
+      bridge
+    })
+
+    const onUnauthorized = vi.fn()
+    http.onUnauthorized(onUnauthorized)
+
+    invoke.mockResolvedValueOnce({
+      status: 200,
+      requestId: 'req-srv-1',
+      bodyText: JSON.stringify({ items: ['r1'] })
+    })
+    const ok = await http.request<{ items: string[] }>({
+      method: 'GET',
+      path: '/api/v2/rooms'
+    })
+    expect(ok.data.items).toEqual(['r1'])
+    expect(ok.requestId).toBe('req-srv-1')
+
+    // 同一 epoch 连续两次 401 仅单飞通知一次
+    invoke.mockResolvedValue({
+      status: 401,
+      requestId: 'req-401',
+      bodyText: JSON.stringify({ requestId: 'req-401', error: { code: 'AUTH_EXPIRED', message: 'expired' } })
+    })
+    await expect(http.request({ method: 'GET', path: '/api/v2/rooms' })).rejects.toBeInstanceOf(V2HttpError)
+    await expect(http.request({ method: 'GET', path: '/api/v2/contacts' })).rejects.toBeInstanceOf(V2HttpError)
+    expect(onUnauthorized).toHaveBeenCalledTimes(1)
+
+    // 过期 epoch 请求直接抛出 SessionEpochStaleError
+    sessionEpoch.bump('switch')
+    await expect(http.request({ method: 'GET', path: '/api/v2/rooms', sessionEpoch: epoch1 })).rejects.toBeInstanceOf(
+      SessionEpochStaleError
+    )
+  })
+
+  it('tauriStoragePort translates Rust SESSION_EPOCH_STALE into SessionEpochStaleError', async () => {
+    const { bridge, invoke } = createFakeBridge()
+    const sessionEpoch = new SessionEpochController()
+    const epoch1 = sessionEpoch.bump('login')
+    const storage = createTauriStoragePort({ sessionEpoch, bridge })
+
+    invoke.mockResolvedValueOnce('v1')
+    expect(await storage.getMeta('cursor', epoch1)).toBe('v1')
+
+    invoke.mockRejectedValueOnce(new Error('SESSION_EPOCH_STALE: expected=1, current=2'))
+    await expect(storage.setMeta('cursor', 'v2', epoch1)).rejects.toBeInstanceOf(SessionEpochStaleError)
+  })
+
+  it('tauriStoragePort.openScope validates read-only against Rust session and never implicitly re-activates or clears tokens (R2-B1)', async () => {
+    const { bridge, invoke } = createFakeBridge()
+    const sessionEpoch = new SessionEpochController()
+    const epoch1 = sessionEpoch.syncAuthoritative(1, 'rust_activate')
+    const storage = createTauriStoragePort({ sessionEpoch, bridge })
+    const dep = 'http://192.168.8.83:8088/api/v2'
+
+    // 1) 未登录/未激活 -> 拒绝 SessionEpochStaleError，严禁隐式调 v2_session_activate
+    invoke.mockResolvedValueOnce({
+      active: false,
+      sessionEpoch: 1,
+      deploymentKey: null,
+      accountId: null
+    })
+    await expect(
+      storage.openScope({ deploymentKey: dep, accountId: 'usr_a', sessionEpoch: epoch1 })
+    ).rejects.toBeInstanceOf(SessionEpochStaleError)
+
+    // 2) Rust epoch 失配 -> 拒绝 SessionEpochStaleError
+    invoke.mockResolvedValueOnce({
+      active: true,
+      sessionEpoch: 2,
+      deploymentKey: dep,
+      accountId: 'usr_a'
+    })
+    await expect(
+      storage.openScope({ deploymentKey: dep, accountId: 'usr_a', sessionEpoch: epoch1 })
+    ).rejects.toBeInstanceOf(SessionEpochStaleError)
+
+    // 3) 账号不匹配 -> 拒绝 STORAGE_SCOPE_MISMATCH
+    invoke.mockResolvedValueOnce({
+      active: true,
+      sessionEpoch: 1,
+      deploymentKey: dep,
+      accountId: 'usr_real_active'
+    })
+    await expect(
+      storage.openScope({ deploymentKey: dep, accountId: 'usr_other', sessionEpoch: epoch1 })
+    ).rejects.toThrow('STORAGE_SCOPE_MISMATCH')
+
+    // 4) 部署不匹配 -> 拒绝 STORAGE_SCOPE_MISMATCH
+    invoke.mockResolvedValueOnce({
+      active: true,
+      sessionEpoch: 1,
+      deploymentKey: 'http://other.example.com/api/v2',
+      accountId: 'usr_a'
+    })
+    await expect(storage.openScope({ deploymentKey: dep, accountId: 'usr_a', sessionEpoch: epoch1 })).rejects.toThrow(
+      'STORAGE_SCOPE_MISMATCH'
+    )
+
+    // 5) 完全匹配 -> 成功返回，全程零调用 v2_session_activate
+    invoke.mockResolvedValueOnce({
+      active: true,
+      sessionEpoch: 1,
+      deploymentKey: 'HTTP://192.168.8.83:8088/api/v2/',
+      accountId: 'usr_a'
+    })
+    await expect(
+      storage.openScope({ deploymentKey: dep, accountId: 'usr_a', sessionEpoch: epoch1 })
+    ).resolves.toBeUndefined()
+
+    const calledCommands = invoke.mock.calls.map(([cmd]) => cmd)
+    expect(calledCommands).not.toContain('v2_session_activate')
+    expect(calledCommands.every((cmd) => cmd === 'v2_session_get_state')).toBe(true)
+  })
+
+  it('tauriWsPort enforces PR #549 SERVER_DRAINING, CONNECTION_REPLACED, SESSION_REVOKED and 2-retry WS_AUTH_FAILED', async () => {
+    vi.useFakeTimers()
+    try {
+      const { bridge, invoke, emit } = createFakeBridge()
+      const sessionEpoch = new SessionEpochController()
+      const epoch1 = sessionEpoch.bump('login')
+      let ticketSeq = 0
+
+      const http = {
+        request: vi.fn(async () => {
+          ticketSeq += 1
+          return {
+            data: { ticket: `t_${ticketSeq}`, expiresAt: '2026-12-10T02:00:00.000Z' },
+            requestId: 'r',
+            status: 200
+          }
+        }),
+        onUnauthorized: vi.fn(() => () => {})
+      } as unknown as import('@/v2/platform/contracts/http').HttpPort
+      invoke.mockResolvedValue(undefined)
+      const onSessionRevoked = vi.fn()
+
+      const ws = createTauriWsPort({
+        wsUrl: 'ws://192.168.8.83:8088/ws/chat',
+        http,
+        sessionEpoch,
+        bridge,
+        onSessionRevoked,
+        authRetryBackoffMs: () => 10
+      })
+
+      await ws.connect(epoch1)
+      expect(ticketSeq).toBe(1)
+
+      // 连续 2 次 WS_AUTH_FAILED 重取票；第 3 次耗尽停止自动尝试
+      emit('v2-ws-frame', {
+        epoch: epoch1,
+        frame: { v: 2, type: 'ws.error', payload: { code: 'WS_AUTH_FAILED', message: 'bad', fatal: true } }
+      })
+      emit('v2-ws-closed', { epoch: epoch1, code: 1008, reason: 'auth failed' })
+      await vi.advanceTimersByTimeAsync(15)
+      expect(ticketSeq).toBe(2)
+
+      emit('v2-ws-frame', {
+        epoch: epoch1,
+        frame: { v: 2, type: 'ws.error', payload: { code: 'WS_AUTH_FAILED', message: 'bad', fatal: true } }
+      })
+      emit('v2-ws-closed', { epoch: epoch1, code: 1008, reason: 'auth failed' })
+      await vi.advanceTimersByTimeAsync(15)
+      expect(ticketSeq).toBe(3)
+
+      // 2 次重试已耗尽，再次失败不再重取票
+      emit('v2-ws-frame', {
+        epoch: epoch1,
+        frame: { v: 2, type: 'ws.error', payload: { code: 'WS_AUTH_FAILED', message: 'bad', fatal: true } }
+      })
+      emit('v2-ws-closed', { epoch: epoch1, code: 1008, reason: 'auth failed' })
+      await vi.advanceTimersByTimeAsync(50)
+      expect(ticketSeq).toBe(3)
+      expect(ws.getState()).toBe('DISCONNECTED')
+
+      // 重新连接并收到 ws.ready 后清零计数，再测 SERVER_DRAINING 与 SESSION_REVOKED
+      await ws.connect(epoch1)
+      expect(ticketSeq).toBe(4)
+      emit('v2-ws-frame', { epoch: epoch1, frame: { v: 2, type: 'ws.ready', payload: { heartbeatIntervalMs: 25000 } } })
+      emit('v2-ws-state', { epoch: epoch1, state: 'READY' })
+      expect(ws.getState()).toBe('READY')
+
+      emit('v2-ws-frame', {
+        epoch: epoch1,
+        frame: { v: 2, type: 'ws.reconnect', payload: { reason: 'SERVER_DRAINING', retryAfterMs: 20 } }
+      })
+      expect(ws.getState()).toBe('RECONNECTING')
+      await vi.advanceTimersByTimeAsync(25)
+      expect(ticketSeq).toBe(5)
+
+      emit('v2-ws-frame', {
+        epoch: epoch1,
+        frame: { v: 2, type: 'ws.reconnect', payload: { reason: 'SESSION_REVOKED' } }
+      })
+      expect(ws.getState()).toBe('DISCONNECTED')
+      expect(onSessionRevoked).toHaveBeenCalledWith('SESSION_REVOKED', epoch1)
+      await vi.advanceTimersByTimeAsync(50)
+      expect(ticketSeq).toBe(5)
+
+      // 显式 disconnect 与 epoch 切号均携带对应 sessionEpoch 参数传给 Rust v2_ws_disconnect
+      invoke.mockClear()
+      await ws.connect(epoch1)
+      await ws.disconnect()
+      expect(invoke).toHaveBeenCalledWith('v2_ws_disconnect', { sessionEpoch: epoch1 })
+
+      invoke.mockClear()
+      await ws.connect(epoch1)
+      sessionEpoch.bump('switch_account')
+      expect(invoke).toHaveBeenCalledWith('v2_ws_disconnect', { sessionEpoch: epoch1 })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('tauriAuthPort syncs Rust authoritative epoch atomically and invalidates before switching Windows login', async () => {
+    const { bridge, invoke } = createFakeBridge()
+    const sessionEpoch = new SessionEpochController()
+    const runtime = createPlatformContext('tauri-windows')
+    const events: string[] = []
+    const epochChanges: number[] = []
+    sessionEpoch.onChange((epoch) => epochChanges.push(epoch))
+
+    let rustActive = false
+    let rustEpoch = 0
+    invoke.mockImplementation(async (cmd: string, args?: any) => {
+      if (cmd === 'v2_http_request') {
+        return {
+          status: 200,
+          requestId: 'req-login',
+          bodyText: JSON.stringify({
+            account: { id: 'usr_win_1', username: 'winuser', displayName: 'Win', avatarUrl: null },
+            sessionId: 'sess_w1',
+            expiresAt: '2026-12-11T00:00:00.000Z',
+            accessToken: 'tok_win_1'
+          })
+        }
+      }
+      if (cmd === 'v2_session_activate') {
+        rustActive = true
+        rustEpoch = 5
+        return {
+          active: true,
+          sessionEpoch: rustEpoch,
+          deploymentKey: 'http://192.168.8.83:8088/api/v2',
+          accountId: 'usr_win_1',
+          sessionId: 'sess_w1',
+          apiBaseUrl: 'http://192.168.8.83:8088/api/v2'
+        }
+      }
+      if (cmd === 'v2_session_invalidate') {
+        events.push(`rust_invalidate:${String(args?.expectedEpoch)}`)
+        if (rustActive && (args?.expectedEpoch === undefined || args?.expectedEpoch === rustEpoch)) {
+          rustActive = false
+          rustEpoch += 1
+        }
+        return rustEpoch
+      }
+      return null
+    })
+
+    const http = createTauriHttpPort({
+      apiBaseUrl: 'http://192.168.8.83:8088/api/v2',
+      sessionEpoch,
+      bridge
+    })
+    const ws = {
+      getState: () => 'DISCONNECTED' as const,
+      connect: vi.fn(async () => {}),
+      disconnect: vi.fn(async () => {
+        events.push('ws_disconnect')
+      }),
+      send: vi.fn(async () => {}),
+      onFrame: vi.fn(() => () => {}),
+      onStateChange: vi.fn(() => () => {})
+    }
+    const windowPort = {
+      openHomeAndCloseLogin: vi.fn(async () => {}),
+      openLoginAndCloseHome: vi.fn(async () => {
+        events.push('window_open_login')
+      })
+    }
+
+    const auth = createTauriAuthPort({
+      deploymentKey: 'http://192.168.8.83:8088/api/v2',
+      apiBaseUrl: 'http://192.168.8.83:8088/api/v2',
+      runtime,
+      sessionEpoch,
+      http,
+      ws,
+      window: windowPort,
+      bridge
+    })
+
+    await auth.login({ username: 'winuser', password: 'secret' })
+    // Rust 权威返回 epoch=5 时一步原子同步，不产生 1,2,3,4 中间漂移事件
+    expect(sessionEpoch.current).toBe(5)
+    expect(epochChanges).toEqual([5])
+
+    events.length = 0
+    await auth.logout('kicked')
+    expect(sessionEpoch.current).toBe(6)
+    expect(events).toEqual(['ws_disconnect', 'rust_invalidate:5', 'window_open_login'])
+
+    // 重复登出幂等：Rust 返回相同权威 epoch=6，TS 绝不虚构递增为 7
+    await auth.logout('expired')
+    expect(sessionEpoch.current).toBe(6)
+    expect(epochChanges).toEqual([5, 6])
+  })
+
+  it('tauriAuthPort sends uppercase WINDOWS/ANDROID clientType and activates/invalidates Rust V2SessionManager', async () => {
+    const { bridge, invoke } = createFakeBridge()
+    const sessionEpoch = new SessionEpochController()
+    const runtime = createPlatformContext('tauri-android')
+
+    invoke.mockImplementation(async (cmd: string, args: any) => {
+      if (cmd === 'v2_http_request') {
+        expect(args.input.body.clientType).toBe('ANDROID')
+        return {
+          status: 200,
+          requestId: 'req-login',
+          bodyText: JSON.stringify({
+            account: { id: 'usr_non_num_9', username: 'alice', displayName: 'Alice', avatarUrl: null },
+            sessionId: 'sess_9',
+            expiresAt: '2026-12-11T00:00:00.000Z',
+            accessToken: 'tok_android_9'
+          })
+        }
+      }
+      if (cmd === 'v2_session_activate') {
+        return {
+          active: true,
+          sessionEpoch: 1,
+          deploymentKey: 'http://192.168.8.83:8088/api/v2',
+          accountId: 'usr_non_num_9',
+          sessionId: 'sess_9',
+          apiBaseUrl: 'http://192.168.8.83:8088/api/v2'
+        }
+      }
+      if (cmd === 'v2_session_get_access_token') {
+        return 'tok_android_9'
+      }
+      if (cmd === 'v2_session_invalidate') {
+        return 2
+      }
+      return null
+    })
+
+    const http = createTauriHttpPort({
+      apiBaseUrl: 'http://192.168.8.83:8088/api/v2',
+      sessionEpoch,
+      bridge
+    })
+    const ws = {
+      getState: () => 'DISCONNECTED' as const,
+      connect: vi.fn(async () => {}),
+      disconnect: vi.fn(async () => {}),
+      send: vi.fn(async () => {}),
+      onFrame: vi.fn(() => () => {}),
+      onStateChange: vi.fn(() => () => {})
+    }
+    const windowPort = {
+      openHomeAndCloseLogin: vi.fn(async () => {}),
+      openLoginAndCloseHome: vi.fn(async () => {})
+    }
+
+    const auth = createTauriAuthPort({
+      deploymentKey: 'http://192.168.8.83:8088/api/v2',
+      apiBaseUrl: 'http://192.168.8.83:8088/api/v2',
+      runtime,
+      sessionEpoch,
+      http,
+      ws,
+      window: windowPort,
+      bridge
+    })
+
+    const session = await auth.login({ username: 'alice', password: 'secret' })
+    expect(session.account.id).toBe('usr_non_num_9')
+    expect(session.clientType).toBe('ANDROID')
+    expect(await auth.getAccessToken()).toBe('tok_android_9')
+    expect(auth.getCsrfToken()).toBeNull()
+
+    await auth.logout('user')
+    expect(auth.getSession()).toBeNull()
+    expect(sessionEpoch.current).toBe(2)
+  })
+})

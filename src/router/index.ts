@@ -1,7 +1,9 @@
 import { invokeScoped as invoke } from '@/services/sessionBinding'
 import { isMobile as checkMobile, isWeb } from '@/utils/PlatformConstants'
+import { isV2DiagnosticsRouteAllowed, V2_DIAGNOSTICS_ROUTE_PATH } from '@/v2/config/diagnostics'
 import {
   createRouter,
+  createWebHashHistory,
   createWebHistory,
   type NavigationGuardNext,
   type RouteLocationNormalized,
@@ -608,7 +610,16 @@ const getCommonRoutes = (): Array<RouteRecordRaw> => [
     path: '/modal-remoteLogin',
     name: 'modal-remoteLogin',
     component: () => import('@/views/loginWindow/RemoteLoginModal.vue')
-  }
+  },
+  ...(import.meta.env.VITE_ENABLE_V2_DIAGNOSTICS === 'true'
+    ? [
+        {
+          path: V2_DIAGNOSTICS_ROUTE_PATH,
+          name: 'v2Diagnostics',
+          component: () => import('@/v2/views/V2DiagnosticsView.vue')
+        }
+      ]
+    : [])
 ]
 
 // 创建所有路由（通用路由 + 平台特定路由）
@@ -621,9 +632,9 @@ const getAllRoutes = (): Array<RouteRecordRaw> => {
   }
 }
 
-// 创建路由
+// 创建路由（H5 统一使用 Hash 路由，配合 base: './' 支持子路径直达与刷新）
 const router: any = createRouter({
-  history: createWebHistory(BASE_URL),
+  history: isWeb() ? createWebHashHistory() : createWebHistory(BASE_URL),
   routes: getAllRoutes()
 })
 
@@ -641,10 +652,12 @@ router.beforeEach(async (to: RouteLocationNormalized, _from: RouteLocationNormal
     const isSplashPage = to.path === '/mobile/splashscreen'
     const isForgetPage = to.path === '/mobile/MobileForgetPassword'
     const isAgreementPage = to.path === '/mobile/serviceAgreement' || to.path === '/mobile/privacyAgreement'
+    const isV2DiagnosticsPage =
+      import.meta.env.VITE_ENABLE_V2_DIAGNOSTICS === 'true' && isV2DiagnosticsRouteAllowed(to.path)
 
-    // 闪屏页白名单：不论登录状态都允许进入
+    // 闪屏页及仅测试构建显式启用的 V2 诊断页白名单
     console.log('路由守卫to->', to.path)
-    if (isSplashPage || isForgetPage || isAgreementPage) {
+    if (isSplashPage || isForgetPage || isAgreementPage || isV2DiagnosticsPage) {
       return next()
     }
 

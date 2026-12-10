@@ -49,7 +49,7 @@ export default defineConfig(({ mode }: ConfigEnv) => {
 
   // 根据平台决定host地址（Web 平台不写死，支持局域网访问）
   const host = (() => {
-    if (isPC || isWebPlatform) {
+    if (isPC) {
       return '127.0.0.1'
     }
     if (isWebPlatform) {
@@ -72,7 +72,23 @@ export default defineConfig(({ mode }: ConfigEnv) => {
   // 是否开启启动时打印信息
   atStartup(config, mode, host)()
 
+  const v2ProxyTarget = config.VITE_V2_PROXY_TARGET || 'http://localhost:8088'
+  const preserveBrowserOrigin = (proxy: any) => {
+    // 透传浏览器真实 Origin，避免 http-proxy 在 changeOrigin/ws 场景下伪造或丢失 Origin
+    proxy.on('proxyReq', (proxyReq: any, req: any) => {
+      if (req.headers?.origin) {
+        proxyReq.setHeader('origin', req.headers.origin)
+      }
+    })
+    proxy.on('proxyReqWs', (proxyReq: any, req: any) => {
+      if (req.headers?.origin) {
+        proxyReq.setHeader('origin', req.headers.origin)
+      }
+    })
+  }
+
   return {
+    base: isWebPlatform ? './' : '/',
     resolve: {
       alias: {
         // 配置主路径别名@
@@ -172,10 +188,21 @@ export default defineConfig(({ mode }: ConfigEnv) => {
         // 3. tell vite to ignore watching `src-tauri`
         ignored: ['**/src-tauri/**']
       },
-      // Web 模式下代理 /api 到后端，配合 .env 中 VITE_WEB_API_URL=/api 使用
+      // Web 模式下代理 V2 (/api/v2, /ws/chat) 与 legacy (/api) 到后端
       ...(isWebPlatform
         ? {
             proxy: {
+              '/api/v2': {
+                target: v2ProxyTarget,
+                changeOrigin: true,
+                configure: preserveBrowserOrigin
+              },
+              '/ws/chat': {
+                target: v2ProxyTarget,
+                changeOrigin: true,
+                ws: true,
+                configure: preserveBrowserOrigin
+              },
               '/api': {
                 target: 'http://localhost:18080',
                 changeOrigin: true,

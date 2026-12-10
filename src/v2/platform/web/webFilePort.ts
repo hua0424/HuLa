@@ -1,0 +1,433 @@
+import { DEFAULT_V2_API_PATH, resolveV2ApiUrl } from '@/v2/config/deployment'
+import {
+  type AttachmentPreviewResult,
+  type FilePort,
+  MAX_ATTACHMENT_BYTES,
+  MAX_AVATAR_BYTES,
+  type PickedFile,
+  type UploadedAttachment
+} from '@/v2/platform/contracts/file'
+import { canRetryAfterCsrfRefresh, SessionEpochStaleError, V2HttpError } from '@/v2/platform/contracts/http'
+import { generateRequestId, parseV2ErrorBody } from '@/v2/platform/native/tauriInvoke'
+import type { SessionEpochController } from '@/v2/platform/sessionEpoch'
+import type { ManagedObjectUrlRegistry } from '@/v2/platform/web/objectUrlRegistry'
+import type { CsrfSessionSnapshot } from '@/v2/platform/web/webHttpPort'
+import type { WebStoragePort } from '@/v2/platform/web/webStoragePort'
+
+export const DEFAULT_WEB_UPLOAD_TIMEOUT_MS = 10 * 60 * 1000
+
+export interface CreateWebFilePortOptions {
+  apiBaseUrl?: string
+  sessionEpoch: SessionEpochController
+  storage: WebStoragePort
+  objectUrlRegistry: ManagedObjectUrlRegistry
+  getCsrfToken: () => string | null
+  getSessionSnapshot?: () => CsrfSessionSnapshot | null
+  refreshCsrfSession?: (capturedEpoch: number, signal?: AbortSignal) => Promise<CsrfSessionSnapshot | null>
+  onCsrfRecoveryMismatch?: (reason: 'mismatch' | 'expired', epoch: number) => void | Promise<void>
+  onUnauthorized?: (err: V2HttpError, epoch: number) => void
+  uploadTimeoutMs?: number
+  fetchImpl?: typeof fetch
+  createXhr?: () => XMLHttpRequest
+}
+
+export function createWebFilePort(options: CreateWebFilePortOptions): FilePort {
+  const apiBaseUrl = options.apiBaseUrl ?? DEFAULT_V2_API_PATH
+  const fetchFn: typeof fetch = options.fetchImpl ?? ((...args) => globalThis.fetch(...args))
+  const createXhr = options.createXhr ?? (() => new XMLHttpRequest())
+  const uploadTimeoutMs = options.uploadTimeoutMs ?? DEFAULT_WEB_UPLOAD_TIMEOUT_MS
+
+  const sendXhrOnce = <T>(params: {
+    url: string
+    file: PickedFile
+    sessionEpoch: number
+    csrfTokenOverride?: string | null
+    onProgress?: (loaded: number, total: number) => void
+  }): Promise<T> => {
+    const webFile = params.file.webFile
+    if (!webFile) {
+      return Promise.reject(new Error('H5 上传缺少浏览器 File 对象'))
+    }
+    if (!options.sessionEpoch.isCurrent(params.sessionEpoch)) {
+      return Promise.reject(
+        new SessionEpochStaleError(params.sessionEpoch, options.sessionEpoch.current, 'webFile.beforeUpload')
+      )
+    }
+
+    const requestId = generateRequestId()
+
+    return new Promise<T>((resolve, reject) => {
+      const xhr = createXhr()
+      const formData = new FormData()
+      formData.append('file', webFile, params.file.name)
+      const signal = options.sessionEpoch.createScopedSignal(params.sessionEpoch)
+      let settled = false
+
+      const finish = (fn: () => void) => {
+        if (settled) return
+        settled = true
+        cleanup()
+        fn()
+      }
+
+      const abortForStaleEpoch = () => {
+        try {
+          xhr.abort()
+        } catch {
+          // ignore
+        }
+        finish(() => {
+          reject(new SessionEpochStaleError(params.sessionEpoch, options.sessionEpoch.current, 'webFile.uploadAborted'))
+        })
+      }
+
+      const onEpochChange = () => {
+        if (!options.sessionEpoch.isCurrent(params.sessionEpoch)) {
+          abortForStaleEpoch()
+        }
+      }
+      const unsub = options.sessionEpoch.onChange(onEpochChange)
+      signal.addEventListener('abort', abortForStaleEpoch, { once: true })
+
+      const cleanup = () => {
+        unsub()
+        signal.removeEventListener('abort', abortForStaleEpoch)
+      }
+
+      if (signal.aborted) {
+        abortForStaleEpoch()
+        return
+      }
+
+      xhr.open('POST', params.url, true)
+      xhr.withCredentials = true
+      try {
+        xhr.timeout = uploadTimeoutMs
+      } catch {
+        // 部分测试桩 XHR 可能不支持设置 timeout
+      }
+      xhr.setRequestHeader('X-Request-Id', requestId)
+      const csrf =
+        params.csrfTokenOverride !== undefined
+          ? params.csrfTokenOverride
+          : (options.getSessionSnapshot?.()?.csrfToken ?? options.getCsrfToken())
+      if (csrf) {
+        xhr.setRequestHeader('X-CSRF-Token', csrf)
+      }
+
+      if (xhr.upload && params.onProgress) {
+        xhr.upload.onprogress = (evt) => {
+          if (!options.sessionEpoch.isCurrent(params.sessionEpoch)) {
+            abortForStaleEpoch()
+            return
+          }
+          if (evt.lengthComputable) {
+            params.onProgress?.(evt.loaded, evt.total)
+          }
+        }
+      }
+
+      xhr.onload = () => {
+        finish(() => {
+          if (!options.sessionEpoch.isCurrent(params.sessionEpoch)) {
+            reject(new SessionEpochStaleError(params.sessionEpoch, options.sessionEpoch.current, 'webFile.afterUpload'))
+            return
+          }
+          const respRequestId = xhr.getResponseHeader?.('x-request-id') || requestId
+          if (xhr.status >= 400) {
+            reject(parseV2ErrorBody(xhr.status, xhr.responseText || '', respRequestId))
+            return
+          }
+          try {
+            resolve(JSON.parse(xhr.responseText || '{}') as T)
+          } catch {
+            reject(new Error('上传响应 JSON 解析失败'))
+          }
+        })
+      }
+
+      xhr.ontimeout = () => {
+        finish(() => {
+          if (!options.sessionEpoch.isCurrent(params.sessionEpoch)) {
+            reject(new SessionEpochStaleError(params.sessionEpoch, options.sessionEpoch.current, 'webFile.timeout'))
+          } else {
+            reject(new Error('上传超时'))
+          }
+        })
+      }
+
+      xhr.onerror = () => {
+        finish(() => {
+          if (!options.sessionEpoch.isCurrent(params.sessionEpoch)) {
+            reject(new SessionEpochStaleError(params.sessionEpoch, options.sessionEpoch.current, 'webFile.error'))
+          } else {
+            reject(new Error('网络错误导致上传失败'))
+          }
+        })
+      }
+
+      xhr.onabort = () => {
+        finish(() => {
+          if (!options.sessionEpoch.isCurrent(params.sessionEpoch)) {
+            reject(new SessionEpochStaleError(params.sessionEpoch, options.sessionEpoch.current, 'webFile.aborted'))
+          } else {
+            reject(new Error('上传已取消'))
+          }
+        })
+      }
+
+      xhr.send(formData)
+    })
+  }
+
+  const uploadViaXhr = async <T>(params: {
+    url: string
+    file: PickedFile
+    sessionEpoch: number
+    onProgress?: (loaded: number, total: number) => void
+  }): Promise<T> => {
+    const capturedEpoch = params.sessionEpoch
+    const originalSnapshot = options.getSessionSnapshot?.() ?? null
+
+    try {
+      return await sendXhrOnce<T>(params)
+    } catch (error) {
+      if (error instanceof SessionEpochStaleError) {
+        throw error
+      }
+      if (!options.sessionEpoch.isCurrent(capturedEpoch)) {
+        throw new SessionEpochStaleError(capturedEpoch, options.sessionEpoch.current, 'webFile.errorDiscarded')
+      }
+
+      if (error instanceof V2HttpError) {
+        if (error.status === 401) {
+          options.onUnauthorized?.(error, capturedEpoch)
+          throw error
+        }
+
+        // PR #549：与 webHttpPort 同源的 403 CSRF_INVALID 单次校准重试守卫
+        if (error.status === 403 && error.code === 'CSRF_INVALID' && options.refreshCsrfSession) {
+          if (!originalSnapshot) {
+            await options.onCsrfRecoveryMismatch?.('expired', capturedEpoch)
+            throw error
+          }
+          const refreshSignal = options.sessionEpoch.createScopedSignal(capturedEpoch)
+          let refreshed: CsrfSessionSnapshot | null = null
+          try {
+            refreshed = await options.refreshCsrfSession(capturedEpoch, refreshSignal)
+          } catch (refreshErr) {
+            if (!options.sessionEpoch.isCurrent(capturedEpoch) || refreshErr instanceof SessionEpochStaleError) {
+              throw new SessionEpochStaleError(capturedEpoch, options.sessionEpoch.current, 'webFile.csrfRefreshStale')
+            }
+            if (refreshErr instanceof V2HttpError && refreshErr.status === 401) {
+              options.onUnauthorized?.(refreshErr, capturedEpoch)
+              await options.onCsrfRecoveryMismatch?.('expired', capturedEpoch)
+              throw refreshErr
+            }
+            throw refreshErr
+          }
+
+          if (!options.sessionEpoch.isCurrent(capturedEpoch)) {
+            throw new SessionEpochStaleError(capturedEpoch, options.sessionEpoch.current, 'webFile.csrfAfterRefresh')
+          }
+
+          const allowed = canRetryAfterCsrfRefresh({
+            originalAccountId: originalSnapshot.accountId,
+            originalSessionId: originalSnapshot.sessionId,
+            capturedEpoch,
+            currentEpoch: options.sessionEpoch.current,
+            refreshedAccountId: refreshed?.accountId,
+            refreshedSessionId: refreshed?.sessionId,
+            refreshedCsrfToken: refreshed?.csrfToken
+          })
+
+          if (!allowed || !refreshed?.csrfToken) {
+            await options.onCsrfRecoveryMismatch?.(refreshed ? 'mismatch' : 'expired', capturedEpoch)
+            throw error
+          }
+
+          return await sendXhrOnce<T>({
+            ...params,
+            csrfTokenOverride: refreshed.csrfToken
+          })
+        }
+      }
+
+      throw error
+    }
+  }
+
+  return {
+    async pickFiles(pickOptions): Promise<PickedFile[]> {
+      if (typeof document === 'undefined') {
+        return []
+      }
+      return await new Promise<PickedFile[]>((resolve, reject) => {
+        const input = document.createElement('input')
+        input.type = 'file'
+        input.multiple = Boolean(pickOptions.multiple)
+        if (pickOptions.accept === 'image') {
+          input.accept = 'image/*'
+        }
+        input.onchange = () => {
+          const files = Array.from(input.files ?? [])
+          const picked: PickedFile[] = []
+          for (const f of files) {
+            if (f.size > pickOptions.maxBytes) {
+              reject(
+                new V2HttpError(
+                  400,
+                  'INVALID_ARGUMENT',
+                  `文件大小超出限制 (${f.size} > ${pickOptions.maxBytes})`,
+                  generateRequestId()
+                )
+              )
+              return
+            }
+            picked.push({
+              id: generateRequestId(),
+              name: f.name,
+              mimeType: f.type || 'application/octet-stream',
+              byteSize: f.size,
+              webFile: f
+            })
+          }
+          resolve(picked)
+        }
+        input.click()
+      })
+    },
+
+    async uploadRoomAttachment(params): Promise<UploadedAttachment> {
+      options.sessionEpoch.assertCurrent(params.sessionEpoch, 'webFile.uploadRoomAttachment')
+      if (params.file.byteSize > MAX_ATTACHMENT_BYTES) {
+        throw new V2HttpError(400, 'INVALID_ARGUMENT', '单附件超过 50 MiB 上限', generateRequestId())
+      }
+      return await uploadViaXhr<UploadedAttachment>({
+        url: resolveV2ApiUrl(apiBaseUrl, `/api/v2/rooms/${encodeURIComponent(params.roomId)}/attachments`),
+        file: params.file,
+        sessionEpoch: params.sessionEpoch,
+        onProgress: params.onProgress
+      })
+    },
+
+    async uploadAvatar(params): Promise<{ avatarUrl: string }> {
+      options.sessionEpoch.assertCurrent(params.sessionEpoch, 'webFile.uploadAvatar')
+      if (params.file.byteSize > MAX_AVATAR_BYTES) {
+        throw new V2HttpError(400, 'INVALID_ARGUMENT', '头像超过 2 MiB 上限', generateRequestId())
+      }
+      return await uploadViaXhr<{ avatarUrl: string }>({
+        url: resolveV2ApiUrl(apiBaseUrl, '/api/v2/assets/avatars'),
+        file: params.file,
+        sessionEpoch: params.sessionEpoch
+      })
+    },
+
+    async resolveAttachmentPreviewUrl(params): Promise<AttachmentPreviewResult> {
+      options.sessionEpoch.assertCurrent(params.sessionEpoch, 'webFile.resolveAttachmentPreviewUrl')
+
+      const cached = await options.storage.getBlob(params.attachmentId, params.sessionEpoch)
+      options.sessionEpoch.assertCurrent(params.sessionEpoch, 'webFile.resolveAttachmentPreviewUrl.afterCache')
+      if (cached) {
+        const url = options.objectUrlRegistry.create(cached.blob, params.sessionEpoch)
+        return { url, localCached: true }
+      }
+
+      const requestId = generateRequestId()
+      const signal = options.sessionEpoch.createScopedSignal(params.sessionEpoch)
+      let resp: Response
+      try {
+        resp = await fetchFn(
+          resolveV2ApiUrl(apiBaseUrl, `/api/v2/attachments/${encodeURIComponent(params.attachmentId)}/content`),
+          {
+            method: 'GET',
+            credentials: 'include',
+            cache: 'no-store',
+            headers: { 'X-Request-Id': requestId },
+            signal
+          }
+        )
+      } catch (error) {
+        if (!options.sessionEpoch.isCurrent(params.sessionEpoch)) {
+          throw new SessionEpochStaleError(params.sessionEpoch, options.sessionEpoch.current, 'webFile.downloadAborted')
+        }
+        throw error
+      }
+
+      options.sessionEpoch.assertCurrent(params.sessionEpoch, 'webFile.resolveAttachmentPreviewUrl.afterFetch')
+
+      if (resp.status >= 400) {
+        const text = await resp.text()
+        options.sessionEpoch.assertCurrent(params.sessionEpoch, 'webFile.resolveAttachmentPreviewUrl.afterErrorBody')
+        throw parseV2ErrorBody(resp.status, text, resp.headers.get('x-request-id') || requestId)
+      }
+
+      let blob: Blob
+      try {
+        blob = await resp.blob()
+      } catch (error) {
+        if (!options.sessionEpoch.isCurrent(params.sessionEpoch)) {
+          throw new SessionEpochStaleError(params.sessionEpoch, options.sessionEpoch.current, 'webFile.blobAborted')
+        }
+        throw error
+      }
+      options.sessionEpoch.assertCurrent(params.sessionEpoch, 'webFile.resolveAttachmentPreviewUrl.afterBlob')
+
+      const putResult = await options.storage.putBlob(
+        {
+          attachmentId: params.attachmentId,
+          roomId: params.roomId,
+          contentType: params.contentType || blob.type || 'application/octet-stream',
+          byteSize: blob.size,
+          blob
+        },
+        params.sessionEpoch
+      )
+      options.sessionEpoch.assertCurrent(params.sessionEpoch, 'webFile.resolveAttachmentPreviewUrl.afterPutBlob')
+
+      await options.storage.upsertAttachmentMeta(
+        {
+          attachmentId: params.attachmentId,
+          roomId: params.roomId,
+          fileName: params.fileName,
+          contentType: params.contentType || blob.type || 'application/octet-stream',
+          byteSize: blob.size,
+          sha256: null,
+          localPathOrKey: putResult.cached ? params.attachmentId : null,
+          cachedLocally: putResult.cached,
+          expiresAt: null,
+          downloadedAt: Date.now()
+        },
+        params.sessionEpoch
+      )
+      options.sessionEpoch.assertCurrent(params.sessionEpoch, 'webFile.resolveAttachmentPreviewUrl.afterMeta')
+
+      const url = options.objectUrlRegistry.create(blob, params.sessionEpoch)
+      return { url, localCached: putResult.cached }
+    },
+
+    async openOrSaveAttachment(attachmentId: string, sessionEpoch: number): Promise<void> {
+      options.sessionEpoch.assertCurrent(sessionEpoch, 'webFile.openOrSaveAttachment')
+      const meta = await options.storage.getAttachmentMeta(attachmentId, sessionEpoch)
+      const preview = await this.resolveAttachmentPreviewUrl({
+        attachmentId,
+        roomId: meta?.roomId ?? '',
+        fileName: meta?.fileName ?? attachmentId,
+        contentType: meta?.contentType ?? 'application/octet-stream',
+        sessionEpoch
+      })
+      if (typeof document === 'undefined') return
+      const anchor = document.createElement('a')
+      anchor.href = preview.url
+      anchor.download = meta?.fileName ?? attachmentId
+      anchor.rel = 'noopener'
+      document.body.appendChild(anchor)
+      anchor.click()
+      anchor.remove()
+    },
+
+    revokeAllObjectUrls(): void {
+      options.objectUrlRegistry.revokeAll()
+    }
+  }
+}

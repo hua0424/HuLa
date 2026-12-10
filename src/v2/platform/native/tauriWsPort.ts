@@ -1,0 +1,310 @@
+import type { HttpPort } from '@/v2/platform/contracts/http'
+import { V2HttpError } from '@/v2/platform/contracts/http'
+import {
+  classifyWsReconnectAction,
+  shouldRetryWsAuthFailure,
+  type V2WsFrame,
+  type V2WsFrameType,
+  WS_POLICY_VIOLATION_CLOSE_CODE,
+  type WsErrorPayload,
+  type WsPort,
+  type WsReconnectPayload,
+  type WsState
+} from '@/v2/platform/contracts/ws'
+import { defaultNativeBridge, type NativeBridge, normalizeNativeError } from '@/v2/platform/native/tauriInvoke'
+import type { SessionEpochController } from '@/v2/platform/sessionEpoch'
+
+export interface CreateTauriWsPortOptions {
+  wsUrl: string | (() => string)
+  http: HttpPort
+  sessionEpoch: SessionEpochController
+  bridge?: NativeBridge
+  onSessionRevoked?: (reason: string, epoch: number) => void | Promise<void>
+  authRetryBackoffMs?: (attempt: number) => number
+}
+
+interface NativeFrameEvent {
+  epoch: number
+  frame: V2WsFrame
+}
+
+interface NativeStateEvent {
+  epoch: number
+  state: WsState
+}
+
+interface NativeClosedEvent {
+  epoch: number
+  code?: number | null
+  reason?: string | null
+}
+
+const DEFAULT_AUTH_BACKOFF = (attempt: number) => Math.min(1_000 * attempt, 3_000)
+const MAX_RECONNECT_DELAY_MS = 60_000
+
+function clampReconnectDelayMs(raw: unknown): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+    return 1_000
+  }
+  const intMs = Math.trunc(raw)
+  if (intMs < 0) return 0
+  if (intMs > MAX_RECONNECT_DELAY_MS) return MAX_RECONNECT_DELAY_MS
+  return intMs
+}
+
+/**
+ * 原生端（Windows / Android）WsPort：
+ * - 通过 HttpPort 申请 30s 一次性 ticket，交由 Rust `v2_ws`（tokio-tungstenite）建连与保活
+ * - 严格固化 PR #549：
+ *   1) ws.reconnect.reason 仅 SERVER_DRAINING 自动按 retryAfterMs 重取票迁移；
+ *      CONNECTION_REPLACED 停重连；SESSION_REVOKED 停重连并触发会话清理；
+ *   2) WS_AUTH_FAILED 独立认证恢复流：最多连续退避重取票 2 次（ws.ready 清零），
+ *      HTTP 取票遇 401 转会话失效，2 次耗尽停止自动尝试。
+ */
+export function createTauriWsPort(options: CreateTauriWsPortOptions): WsPort {
+  const bridge = options.bridge ?? defaultNativeBridge
+  const resolveWsUrl = () => (typeof options.wsUrl === 'function' ? options.wsUrl() : options.wsUrl)
+  const backoffMs = options.authRetryBackoffMs ?? DEFAULT_AUTH_BACKOFF
+
+  let state: WsState = 'DISCONNECTED'
+  let activeEpoch: number | null = null
+  let listenersReady = false
+  let consecutiveAuthFailures = 0
+  let authFailedOnCurrentConn = false
+  let stopReconnectForEpoch = false
+  let readyReceivedOnCurrentConn = false
+  let reconnectTimer: ReturnType<typeof setTimeout> | null = null
+
+  const frameListeners = new Set<(frame: V2WsFrame, epoch: number) => void>()
+  const stateListeners = new Set<(next: WsState, epoch: number) => void>()
+
+  const clearTimer = () => {
+    if (reconnectTimer !== null) {
+      clearTimeout(reconnectTimer)
+      reconnectTimer = null
+    }
+  }
+
+  const updateState = (next: WsState, epoch: number) => {
+    if (state === next) return
+    state = next
+    for (const listener of stateListeners) {
+      listener(next, epoch)
+    }
+  }
+
+  const scheduleReconnect = (epoch: number, delayMs: number) => {
+    clearTimer()
+    if (!options.sessionEpoch.isCurrent(epoch) || stopReconnectForEpoch) {
+      return
+    }
+    const safeDelayMs = clampReconnectDelayMs(delayMs)
+    if (safeDelayMs < 0 || safeDelayMs > MAX_RECONNECT_DELAY_MS) {
+      return
+    }
+    updateState('RECONNECTING', epoch)
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null
+      if (!options.sessionEpoch.isCurrent(epoch) || stopReconnectForEpoch) {
+        return
+      }
+      void connectInternal(epoch).catch(() => {
+        // 401 已由 HttpPort.onUnauthorized 处理；其他网络错误交由下次显式重连
+      })
+    }, safeDelayMs)
+  }
+
+  const ensureEventListeners = async () => {
+    if (listenersReady) return
+    listenersReady = true
+
+    await bridge.listen<NativeStateEvent>('v2-ws-state', ({ payload }) => {
+      if (payload.epoch !== activeEpoch || !options.sessionEpoch.isCurrent(payload.epoch)) {
+        return
+      }
+      if (payload.state === 'READY') {
+        readyReceivedOnCurrentConn = true
+        consecutiveAuthFailures = 0
+      }
+      if (payload.state === 'DISCONNECTED' && reconnectTimer !== null) {
+        return
+      }
+      updateState(payload.state, payload.epoch)
+    })
+
+    await bridge.listen<NativeFrameEvent>('v2-ws-frame', ({ payload }) => {
+      if (payload.epoch !== activeEpoch || !options.sessionEpoch.isCurrent(payload.epoch)) {
+        return
+      }
+      const frame = payload.frame
+      if (frame.type === 'ws.ready') {
+        readyReceivedOnCurrentConn = true
+        consecutiveAuthFailures = 0
+      } else if (frame.type === 'ws.error') {
+        const errPayload = frame.payload as WsErrorPayload
+        if (errPayload?.code === 'WS_AUTH_FAILED') {
+          authFailedOnCurrentConn = true
+        }
+      } else if (frame.type === 'ws.reconnect') {
+        const reconnectPayload = frame.payload as WsReconnectPayload
+        const action = classifyWsReconnectAction(reconnectPayload?.reason ?? '')
+        if (action === 'RECONNECT') {
+          scheduleReconnect(payload.epoch, reconnectPayload.retryAfterMs ?? 1_000)
+        } else {
+          stopReconnectForEpoch = true
+          clearTimer()
+          updateState('DISCONNECTED', payload.epoch)
+          void bridge.invoke('v2_ws_disconnect', { sessionEpoch: payload.epoch }).catch(() => {})
+          if (action === 'STOP_AND_CLEAR_SESSION') {
+            void options.onSessionRevoked?.(reconnectPayload.reason, payload.epoch)
+          }
+        }
+      }
+
+      for (const listener of frameListeners) {
+        listener(frame, payload.epoch)
+      }
+    })
+
+    await bridge.listen<NativeClosedEvent>('v2-ws-closed', ({ payload }) => {
+      if (payload.epoch !== activeEpoch || !options.sessionEpoch.isCurrent(payload.epoch)) {
+        return
+      }
+      if (stopReconnectForEpoch || reconnectTimer !== null) {
+        return
+      }
+      const isAuthFailure =
+        authFailedOnCurrentConn || (!readyReceivedOnCurrentConn && payload.code === WS_POLICY_VIOLATION_CLOSE_CODE)
+      if (isAuthFailure) {
+        if (shouldRetryWsAuthFailure(consecutiveAuthFailures)) {
+          consecutiveAuthFailures += 1
+          scheduleReconnect(payload.epoch, backoffMs(consecutiveAuthFailures))
+        } else {
+          stopReconnectForEpoch = true
+          clearTimer()
+          updateState('DISCONNECTED', payload.epoch)
+        }
+      } else {
+        updateState('DISCONNECTED', payload.epoch)
+      }
+    })
+  }
+
+  const connectInternal = async (epoch: number): Promise<void> => {
+    options.sessionEpoch.assertCurrent(epoch, 'tauriWs.connect')
+    clearTimer()
+    await ensureEventListeners()
+
+    activeEpoch = epoch
+    authFailedOnCurrentConn = false
+    readyReceivedOnCurrentConn = false
+    updateState('CONNECTING', epoch)
+
+    let ticket: string
+    try {
+      const resp = await options.http.request<{ ticket: string; expiresAt: string }>({
+        method: 'POST',
+        path: '/api/v2/realtime/tickets',
+        body: { channel: 'chat' },
+        sessionEpoch: epoch
+      })
+      ticket = resp.data.ticket
+    } catch (error) {
+      clearTimer()
+      if (error instanceof V2HttpError && error.status === 401) {
+        stopReconnectForEpoch = true
+      }
+      if (options.sessionEpoch.isCurrent(epoch)) {
+        updateState('DISCONNECTED', epoch)
+      }
+      throw error
+    }
+
+    options.sessionEpoch.assertCurrent(epoch, 'tauriWs.connect.afterTicket')
+    try {
+      await bridge.invoke<void>('v2_ws_connect', {
+        input: {
+          wsUrl: resolveWsUrl(),
+          ticket,
+          sessionEpoch: epoch
+        }
+      })
+    } catch (error) {
+      clearTimer()
+      throw normalizeNativeError(error, epoch, options.sessionEpoch.current)
+    }
+  }
+
+  // 切号或登出时同步中止所有定时器与原生连接（携带旧 epoch，避免误断新 epoch 连接）
+  options.sessionEpoch.onChange((newEpoch) => {
+    const prevEpoch = activeEpoch
+    clearTimer()
+    stopReconnectForEpoch = true
+    activeEpoch = null
+    consecutiveAuthFailures = 0
+    authFailedOnCurrentConn = false
+    readyReceivedOnCurrentConn = false
+    updateState('DISCONNECTED', newEpoch)
+    if (prevEpoch !== null) {
+      void bridge.invoke('v2_ws_disconnect', { sessionEpoch: prevEpoch }).catch(() => {})
+    }
+  })
+
+  return {
+    getState(): WsState {
+      return state
+    },
+
+    async connect(sessionEpoch: number): Promise<void> {
+      clearTimer()
+      stopReconnectForEpoch = false
+      consecutiveAuthFailures = 0
+      await connectInternal(sessionEpoch)
+    },
+
+    async disconnect(): Promise<void> {
+      clearTimer()
+      stopReconnectForEpoch = true
+      const epoch = activeEpoch ?? options.sessionEpoch.current
+      activeEpoch = null
+      consecutiveAuthFailures = 0
+      authFailedOnCurrentConn = false
+      readyReceivedOnCurrentConn = false
+      updateState('DISCONNECTED', epoch)
+      await bridge.invoke('v2_ws_disconnect', { sessionEpoch: epoch }).catch(() => {})
+    },
+
+    async send(type: V2WsFrameType, payload: unknown, requestId?: string): Promise<void> {
+      const epoch = activeEpoch ?? options.sessionEpoch.current
+      options.sessionEpoch.assertCurrent(epoch, 'tauriWs.send')
+      const frame: V2WsFrame = {
+        v: 2,
+        type,
+        ...(requestId ? { requestId } : {}),
+        payload
+      }
+      try {
+        await bridge.invoke('v2_ws_send', {
+          frameJson: JSON.stringify(frame),
+          sessionEpoch: epoch
+        })
+      } catch (error) {
+        throw normalizeNativeError(error, epoch, options.sessionEpoch.current)
+      }
+    },
+
+    onFrame(listener): () => void {
+      frameListeners.add(listener)
+      return () => {
+        frameListeners.delete(listener)
+      }
+    },
+
+    onStateChange(listener): () => void {
+      stateListeners.add(listener)
+      return () => {
+        stateListeners.delete(listener)
+      }
+    }
+  }
+}

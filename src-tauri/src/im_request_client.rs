@@ -53,7 +53,7 @@ pub fn init_network_log_dir(dir: PathBuf) {
 ///
 /// 仅记录 method/path/status/elapsed/error；绝不记录请求体或任何 token/鉴权头。
 /// 写日志失败时静默吞掉，绝不影响请求本身。
-fn log_network(
+pub(crate) fn log_network(
     method: &str,
     path: &str,
     status: Option<u16>,

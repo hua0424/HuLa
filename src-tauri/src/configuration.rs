@@ -307,23 +307,42 @@ fn active_config_filename() -> &'static str {
     }
 }
 
+#[cfg(not(target_os = "android"))]
+pub(crate) fn pick_existing_config_dir(candidates: &[PathBuf]) -> Option<PathBuf> {
+    candidates
+        .iter()
+        .find(|dir| dir.join("base.yaml").is_file())
+        .cloned()
+}
+
+#[cfg(not(target_os = "android"))]
 fn get_config_path_buf(
     app_handle: &AppHandle,
     is_desktop_dev: bool,
 ) -> Result<(PathBuf, PathBuf), config::ConfigError> {
-    let dir = if is_desktop_dev {
-        let base_path = std::env::current_dir().map_err(|e| {
-            config::ConfigError::Message(format!("Failed to get current dir: {}", e))
-        })?;
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if is_desktop_dev {
+        if let Ok(cwd) = std::env::current_dir() {
+            candidates.push(cwd.join("configuration"));
+        }
+    }
+    if let Ok(res_dir) = app_handle.path().resource_dir() {
+        candidates.push(res_dir.join("configuration"));
+    }
+    if let Ok(exe_path) = std::env::current_exe() {
+        if let Some(exe_dir) = exe_path.parent() {
+            candidates.push(exe_dir.join("configuration"));
+        }
+    }
+    if is_desktop_dev {
+        candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("configuration"));
+    }
 
-        base_path.join("configuration")
-    } else {
-        app_handle
-            .path()
-            .resource_dir()
-            .map_err(|e| config::ConfigError::NotFound(format!("resource not find: {}", e)))?
-            .join("configuration")
-    };
+    let dir = pick_existing_config_dir(&candidates)
+        .or_else(|| candidates.into_iter().next())
+        .ok_or_else(|| {
+            config::ConfigError::NotFound("configuration directory could not be resolved".into())
+        })?;
 
     let base_path = dir.join("base.yaml");
     let active_config_path_buf = dir.join(active_config_filename());
@@ -385,5 +404,20 @@ mod tests {
             settings.backend.ws_url,
             "ws://hula.huahome.top:19778/api/ws/ws"
         );
+    }
+
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn pick_existing_config_dir_falls_back_when_cwd_lacks_configuration() {
+        let root = std::env::temp_dir().join(format!("hula_cfg_pick_{}", uuid::Uuid::new_v4()));
+        let missing_cwd_cfg = root.join("isolated_cwd").join("configuration");
+        let installed_res_cfg = root.join("install_dir").join("configuration");
+        std::fs::create_dir_all(&installed_res_cfg).unwrap();
+        std::fs::write(installed_res_cfg.join("base.yaml"), "backend: {}\n").unwrap();
+
+        let picked = pick_existing_config_dir(&[missing_cwd_cfg, installed_res_cfg.clone()]);
+        assert_eq!(picked, Some(installed_res_cfg));
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

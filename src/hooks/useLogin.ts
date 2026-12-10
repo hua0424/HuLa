@@ -48,7 +48,6 @@ import { TokenManager } from '@/utils/TokenManager'
 export { beginWebLogout }
 
 export const useLogin = () => {
-  const { resizeWindow } = useWindow()
   const globalStore = useGlobalStore()
   const loginStore = useWsLoginStore()
   const chatStore = useChatStore()
@@ -139,9 +138,6 @@ export const useLogin = () => {
       localStorage.removeItem('wsLogin')
     }
     isTrayMenuShow.value = true
-    if (!isMobile()) {
-      await resizeWindow('tray', 130, 356)
-    }
   }
 
   /**
@@ -197,9 +193,6 @@ export const useLogin = () => {
         await createWebviewWindow('登录', 'login', 320, 490, undefined, false, 320, 490)
         // 发送登出事件
         await emit(EventEnum.LOGOUT)
-
-        // 调整托盘大小
-        await resizeWindow('tray', 130, 44)
       } catch (error) {
         void logInfo(`登出失败: ${error instanceof Error ? error.message : String(error)}`)
         throw error

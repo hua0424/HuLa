@@ -1,5 +1,8 @@
 pub use sea_orm_migration::prelude::*;
 
+pub mod v2;
+pub use v2::V2Migrator;
+
 mod m20220101_000001_create_table;
 mod m20241220_000002_add_token_field;
 mod m20241220_000003_add_refresh_token_field;

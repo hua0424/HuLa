@@ -1,6 +1,7 @@
 use crate::common::init::{CustomInit, init_common_plugins};
 #[cfg(target_os = "macos")]
 use crate::desktops::common_cmd::apply_macos_traffic_lights_spacing_default;
+use crate::desktops::tray::focus_primary_window;
 use tauri::{Manager, Runtime, WindowEvent};
 use tauri_plugin_autostart::MacosLauncher;
 
@@ -8,6 +9,19 @@ pub trait DesktopCustomInit {
     fn init_webwindow_event(self) -> Self;
 
     fn init_window_event(self) -> Self;
+}
+
+/// 两窗模型（login + home）关闭退出判定：
+/// 仅当关闭 `login` 窗口且不存在 `home` 窗口时直接退出应用；
+/// 若存在 `home` 窗口，说明是登录成功切换后的正常关闭。
+pub(crate) fn should_exit_on_close_requested<'a, I>(closing_label: &str, all_labels: I) -> bool
+where
+    I: IntoIterator<Item = &'a str>,
+{
+    if closing_label != "login" {
+        return false;
+    }
+    !all_labels.into_iter().any(|label| label == "home")
 }
 
 impl<R: Runtime> CustomInit for tauri::Builder<R> {
@@ -23,28 +37,10 @@ impl<R: Runtime> CustomInit for tauri::Builder<R> {
                 Some(vec!["--flag1", "--flag2"]),
             ))
             .plugin(tauri_plugin_single_instance::init(|app, _args, _cmd| {
-                let windows = app.webview_windows();
-                // 优先显示已存在的home窗口
-                for (name, window) in windows {
-                    if name == "home" {
-                        if let Err(e) = window.show() {
-                            tracing::warn!("Failed to show home window: {}", e);
-                        }
-                        if let Err(e) = window.unminimize() {
-                            tracing::warn!("Failed to unminimize home window: {}", e);
-                        }
-                        if let Err(e) = window.set_focus() {
-                            tracing::warn!("Failed to focus home window: {}", e);
-                        }
-                        break;
-                    }
-                }
+                focus_primary_window(app);
             }))
             .plugin(tauri_plugin_global_shortcut::Builder::new().build())
             .plugin(tauri_plugin_updater::Builder::new().build());
-
-        // #[cfg(debug_assertions)]
-        // let builder = builder.plugin(tauri_plugin_devtools::init());
 
         builder
     }
@@ -58,7 +54,7 @@ impl<R: Runtime> DesktopCustomInit for tauri::Builder<R> {
         })
     }
 
-    // 初始化系统窗口事件
+    // 初始化系统窗口事件（收敛为 login + home 两窗，不再维护 tray/notify 隐藏逻辑）
     fn init_window_event(self) -> Self {
         self.on_window_event(|window, event: &WindowEvent| match event {
             WindowEvent::Focused(flag) => {
@@ -67,71 +63,19 @@ impl<R: Runtime> DesktopCustomInit for tauri::Builder<R> {
                     let app_handle = window.app_handle();
                     let _ = apply_macos_traffic_lights_spacing_default(window.label(), &app_handle);
                 }
-                // 自定义系统托盘-实现托盘菜单失去焦点时隐藏
                 #[cfg(not(target_os = "macos"))]
-                if !window.label().eq("tray") && *flag {
-                    if let Some(tray_window) = window.app_handle().get_webview_window("tray") {
-                        let _ = tray_window.hide();
-                    }
-                }
-                if window.label().eq("tray") && !flag {
-                    if let Err(e) = window.hide() {
-                        tracing::warn!("Failed to hide tray window: {}", e);
-                    }
-                }
-                #[cfg(target_os = "windows")]
-                if !window.label().eq("notify") && *flag {
-                    if let Some(notify_window) = window.app_handle().get_webview_window("notify") {
-                        let _ = notify_window.hide();
-                    }
-                }
-                #[cfg(target_os = "windows")]
-                if window.label().eq("notify") && !flag {
-                    if let Err(e) = window.hide() {
-                        tracing::warn!("Failed to hide notify window: {}", e);
-                    }
+                {
+                    let _ = flag;
                 }
             }
             WindowEvent::CloseRequested { .. } => {
                 let app_handle = window.app_handle();
                 let windows = app_handle.webview_windows();
-                let win_label = window.label();
-
-                // 检查窗口是否是无效窗口(不重要的可退出的)
-                let is_ignored_window =
-                    |name: &str| matches!(name, "checkupdate" | "capture" | "update" | "tray");
-
-                if win_label.eq("update") {
-                    let state: tauri::State<'_, crate::AppData> = window.state();
-                    let user_info = state.user_info.clone();
-
-                    let has_other_active_windows =
-                        windows.iter().any(|(name, _)| !is_ignored_window(name));
-
-                    let app_handle = app_handle.clone();
-
-                    tauri::async_runtime::spawn(async move {
-                        let user_info = user_info.lock().await;
-                        let not_logg_in = user_info.uid.trim().is_empty();
-
-                        //  update 窗口关闭 + 未登录 + 没有其他有效窗口 => 退出程序
-                        if not_logg_in && !has_other_active_windows {
-                            app_handle.exit(0);
-                        }
-                    });
-                }
-                // 如果是login窗口被用户关闭，直接退出程序
-                else if win_label.eq("login") {
-                    // 检查是否有其他窗口存在，如果有home窗口，说明是登录成功后的正常关闭
-                    let has_home_or_update = windows
-                        .iter()
-                        .any(|(name, _)| matches!(name.as_str(), "home" | "update"));
-
-                    if !has_home_or_update {
-                        // 没有home窗口，说明是用户直接关闭login窗口，退出程序
-                        window.app_handle().exit(0);
-                    }
-                    // 如果有home窗口，说明是登录成功后的正常关闭，允许关闭
+                if should_exit_on_close_requested(
+                    window.label(),
+                    windows.keys().map(String::as_str),
+                ) {
+                    app_handle.exit(0);
                 }
             }
             WindowEvent::Resized(_ps) => {
@@ -143,5 +87,17 @@ impl<R: Runtime> DesktopCustomInit for tauri::Builder<R> {
             }
             _ => (),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_exit_on_close_requested;
+
+    #[test]
+    fn closes_app_only_when_login_closes_without_home() {
+        assert!(should_exit_on_close_requested("login", ["login"]));
+        assert!(!should_exit_on_close_requested("login", ["login", "home"]));
+        assert!(!should_exit_on_close_requested("home", ["home"]));
     }
 }
