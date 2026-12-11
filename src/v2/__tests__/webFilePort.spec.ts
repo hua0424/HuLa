@@ -286,4 +286,149 @@ describe('v2/platform/web/webFilePort (P0-4 cancel/timeout & P1-4 CSRF recovery)
     expect(onMismatch).toHaveBeenCalledWith('mismatch', epoch1)
     registry.dispose()
   })
+
+  it('aborts upload and download via explicit AbortSignal without emitting late progress or creating ObjectURLs', async () => {
+    const sessionEpoch = new SessionEpochController()
+    const epoch1 = sessionEpoch.bump('login_a')
+    const { storage, putBlob, upsertAttachmentMeta } = createStubWebStorage()
+    const createObjectURL = vi.fn(() => 'blob:should-not-exist')
+    const registry = createObjectUrlRegistry({
+      sessionEpoch,
+      attachBeforeUnload: false,
+      urlApi: { createObjectURL, revokeObjectURL: () => {} }
+    })
+    const { factory, instances } = createFakeXhrFactory()
+    const onProgress = vi.fn()
+
+    let fetchSignal: AbortSignal | undefined
+    const fetchImpl = vi.fn(
+      (_input: RequestInfo | URL, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          fetchSignal = init?.signal ?? undefined
+          fetchSignal?.addEventListener('abort', () => {
+            reject(new DOMException('Aborted', 'AbortError'))
+          })
+        })
+    )
+
+    const filePort = createWebFilePort({
+      sessionEpoch,
+      storage,
+      objectUrlRegistry: registry,
+      getCsrfToken: () => 'csrf_a',
+      createXhr: factory,
+      fetchImpl: fetchImpl as unknown as typeof fetch
+    })
+
+    const uploadController = new AbortController()
+    const uploadPromise = filePort.uploadRoomAttachment({
+      roomId: 'r1',
+      file: {
+        id: 'f_cancel',
+        name: 'cancel.bin',
+        mimeType: 'application/octet-stream',
+        byteSize: 1024,
+        webFile: new File([new Uint8Array(1024)], 'cancel.bin')
+      },
+      sessionEpoch: epoch1,
+      signal: uploadController.signal,
+      onProgress
+    })
+
+    uploadController.abort()
+    await expect(uploadPromise).rejects.toMatchObject({ name: 'AbortError' })
+    expect(instances[0].aborted).toBe(true)
+    // 取消后的迟到进度事件必须被丢弃
+    instances[0].upload.onprogress?.({ lengthComputable: true, loaded: 512, total: 1024 })
+    expect(onProgress).not.toHaveBeenCalled()
+
+    const downloadController = new AbortController()
+    const downloadPromise = filePort.resolveAttachmentPreviewUrl({
+      attachmentId: 'att_cancel',
+      roomId: 'r1',
+      fileName: 'cancel.pdf',
+      contentType: 'application/pdf',
+      sessionEpoch: epoch1,
+      signal: downloadController.signal
+    })
+    await Promise.resolve()
+    downloadController.abort()
+
+    await expect(downloadPromise).rejects.toMatchObject({ name: 'AbortError' })
+    expect(fetchSignal?.aborted).toBe(true)
+    expect(putBlob).not.toHaveBeenCalled()
+    expect(upsertAttachmentMeta).not.toHaveBeenCalled()
+    expect(createObjectURL).not.toHaveBeenCalled()
+    registry.dispose()
+  })
+
+  it('routes 401 on download and on CSRF retry to onUnauthorized instead of silent failure', async () => {
+    const sessionEpoch = new SessionEpochController()
+    const epoch1 = sessionEpoch.bump('login_a')
+    const { storage } = createStubWebStorage()
+    const registry = createObjectUrlRegistry({
+      sessionEpoch,
+      attachBeforeUnload: false,
+      urlApi: { createObjectURL: () => 'blob:1', revokeObjectURL: () => {} }
+    })
+    const onUnauthorized = vi.fn()
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ requestId: 'req-401', error: { code: 'AUTH_EXPIRED', message: 'expired' } }), {
+          status: 401,
+          headers: { 'x-request-id': 'req-401' }
+        })
+    )
+
+    const { factory } = createFakeXhrFactory((xhr, idx) => {
+      queueMicrotask(() => {
+        if (idx === 0) {
+          xhr.status = 403
+          xhr.responseText = JSON.stringify({ requestId: 'r1', error: { code: 'CSRF_INVALID', message: 'csrf' } })
+        } else {
+          xhr.status = 401
+          xhr.responseText = JSON.stringify({ requestId: 'r2', error: { code: 'AUTH_EXPIRED', message: 'expired' } })
+        }
+        xhr.onload?.()
+      })
+    })
+
+    const filePort = createWebFilePort({
+      sessionEpoch,
+      storage,
+      objectUrlRegistry: registry,
+      getCsrfToken: () => 'csrf_a',
+      getSessionSnapshot: () => ({ accountId: 'u1', sessionId: 's1', csrfToken: 'csrf_a' }),
+      refreshCsrfSession: vi.fn(async () => ({ accountId: 'u1', sessionId: 's1', csrfToken: 'csrf_b' })),
+      onUnauthorized,
+      createXhr: factory,
+      fetchImpl: fetchImpl as unknown as typeof fetch
+    })
+
+    await expect(
+      filePort.resolveAttachmentPreviewUrl({
+        attachmentId: 'att_401',
+        roomId: 'r1',
+        fileName: 'a.png',
+        contentType: 'image/png',
+        sessionEpoch: epoch1
+      })
+    ).rejects.toBeInstanceOf(V2HttpError)
+    expect(onUnauthorized).toHaveBeenCalledTimes(1)
+
+    await expect(
+      filePort.uploadAvatar({
+        file: {
+          id: 'av1',
+          name: 'av.png',
+          mimeType: 'image/png',
+          byteSize: 32,
+          webFile: new File([new Uint8Array(32)], 'av.png')
+        },
+        sessionEpoch: epoch1
+      })
+    ).rejects.toBeInstanceOf(V2HttpError)
+    expect(onUnauthorized).toHaveBeenCalledTimes(2)
+    registry.dispose()
+  })
 })

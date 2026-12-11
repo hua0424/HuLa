@@ -394,12 +394,17 @@ describe('v2/platform/web/webStoragePort & objectUrlRegistry', () => {
     expect(stats.totalBytes).toBe(700)
     expect(stats.itemCount).toBe(2)
 
-    // 2) 单调已读游标：同 memberEpoch 只取大，memberEpoch 变更重置
-    await storage.upsertReadPosition('r1', '20', '1', epochA)
-    await storage.upsertReadPosition('r1', '12', '1', epochA)
-    expect((await storage.getReadPosition('r1', epochA))?.readSeq).toBe('20')
+    // 2) 单调已读游标（P1-6）：同 memberEpoch 严格 BigInt 比较只取大，更大 memberEpoch 重置，过期更小 memberEpoch 忽略
+    await storage.upsertReadPosition('r1', '9', '1', epochA)
+    await storage.upsertReadPosition('r1', '10', '1', epochA)
+    await storage.upsertReadPosition('r1', '9', '1', epochA)
+    expect((await storage.getReadPosition('r1', epochA))?.readSeq).toBe('10')
     await storage.upsertReadPosition('r1', '3', '2', epochA)
+    await storage.upsertReadPosition('r1', '999', '1', epochA)
     expect(await storage.getReadPosition('r1', epochA)).toEqual({ roomId: 'r1', readSeq: '3', memberEpoch: '2' })
+    await storage.upsertReadPosition('r1', '9007199254740993', '2', epochA)
+    await storage.upsertReadPosition('r1', '9007199254740992', '2', epochA)
+    expect((await storage.getReadPosition('r1', epochA))?.readSeq).toBe('9007199254740993')
 
     // 3) 异步 IDB 读取/写入在途时发生切号 -> 立即关闭旧双库，且 await 返回后抛出 SessionEpochStaleError
     await storage.setMeta('k1', 'secret_a', epochA)

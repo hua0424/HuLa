@@ -1,0 +1,515 @@
+import type { AccountType, PublicUser, V2Account } from '@/v2/platform/contracts/auth'
+import type {
+  LocalMessageRecord,
+  LocalOutboxRecord,
+  LocalRoomRecord,
+  MessageKind,
+  OutboxStatus,
+  RoomType
+} from '@/v2/platform/contracts/storage'
+
+/**
+ * 文本消息体（与 #537 及 contract-decisions-20261211-v1.md 对齐）
+ */
+export interface TextMessageBody {
+  text: string
+}
+
+/**
+ * 上行发送 IMAGE / FILE 消息时的 body DTO（仅传 attachmentId，供 #541/#542 复用）
+ */
+export interface OutgoingAttachmentMessageBody {
+  attachmentId: string
+}
+
+/**
+ * 下行读接口 / WS chat.message / 会话预览中的 IMAGE / FILE 消息体（严格 6 字段，与 POST /attachments 201 响应一致）
+ */
+export interface AttachmentMessageBody {
+  attachmentId: string
+  fileName: string
+  contentType: string
+  byteSize: number
+  sha256: string
+  expiresAt: string
+}
+
+export type OutgoingMessageBody = TextMessageBody | OutgoingAttachmentMessageBody
+export type ServerMessageBody = TextMessageBody | AttachmentMessageBody
+
+export interface SendMessagePayload {
+  clientMessageId: string
+  memberEpoch: string
+  kind: MessageKind
+  body: OutgoingMessageBody
+  mentions?: string[]
+  inReplyTo?: string
+}
+
+export interface SendMessageReceiptDto {
+  messageId: string
+  seq: string
+  clientMessageId: string
+  committedAt: string
+}
+
+export interface ServerMessageDto {
+  messageId: string
+  seq: string
+  senderId: string
+  senderType: AccountType
+  kind: MessageKind
+  body: ServerMessageBody
+  mentions: string[]
+  inReplyTo: string | null
+  committedAt: string
+  clientMessageId?: string
+}
+
+export interface SendMessageResponseDto {
+  receipt: SendMessageReceiptDto
+  /** 24h 重试且原消息已被服务端裁剪出窗时可为 null */
+  message: ServerMessageDto | null
+  deliveries: unknown[]
+}
+
+export interface ActiveRunSummaryDto {
+  messageId: string
+  targetAiclawId: string
+  state: 'BUSY' | string
+}
+
+export interface RoomSummaryDto {
+  roomId: string
+  roomType: RoomType
+  peerUserId: string | null
+  name?: string | null
+  avatarUrl?: string | null
+  ownerId?: string | null
+  updatedAt: string
+  memberEpoch: string
+  membershipVersion: string
+  roomLastSeq: string
+  readSeq: string
+  pinned: boolean
+  muted: boolean
+  remark: string | null
+  previewMessage: ServerMessageDto | null
+  visibleUnreadCount: number
+}
+
+export interface RoomListPageDto {
+  items: RoomSummaryDto[]
+  nextCursor: string | null
+}
+
+export interface DirectRoomResponseDto {
+  roomId: string
+  roomType: 'DIRECT'
+  memberEpoch: string
+  membershipVersion: string
+}
+
+export interface RoomPreferencesPatchPayload {
+  memberEpoch: string
+  pinned?: boolean
+  muted?: boolean
+}
+
+export interface RoomPreferencesResponseDto {
+  roomId: string
+  memberEpoch: string
+  pinned: boolean
+  muted: boolean
+}
+
+export interface RoomMessagesPageDto {
+  roomId: string
+  memberEpoch: string
+  membershipVersion: string
+  roomLastSeq: string
+  readSeq: string
+  messages: ServerMessageDto[]
+  activeRuns: ActiveRunSummaryDto[]
+  hasMore: boolean
+}
+
+export interface ReadPositionResponseDto {
+  roomId: string
+  readSeq: string
+}
+
+export interface ContactItemDto {
+  user: PublicUser
+  remark: string | null
+}
+
+export interface ContactListPageDto {
+  items: ContactItemDto[]
+  nextCursor: string | null
+}
+
+export interface UserSearchPageDto {
+  items: PublicUser[]
+  nextCursor: string | null
+}
+
+export interface BatchUsersResponseDto {
+  users: Record<string, PublicUser>
+}
+
+export type ContactRequestStatus = 'PENDING' | 'ACCEPTED' | 'DECLINED'
+export type ContactRequestDecision = 'accept' | 'decline'
+
+export interface ContactRequestDto {
+  requestId: string
+  requesterUserId: string
+  targetUserId: string
+  greeting: string | null
+  status: ContactRequestStatus
+  createdAt: string
+}
+
+export interface ContactRequestCreateResponseDto {
+  contactRequest?: ContactRequestDto
+  autoAccepted?: boolean
+  contact?: ContactItemDto
+}
+
+export interface NotificationItemDto {
+  notificationId: string
+  kind: string
+  subjectId: string
+  actorId: string
+  status: string
+  version: string
+  createdAt: string
+  seenAt: string | null
+}
+
+export interface NotificationListPageDto {
+  items: NotificationItemDto[]
+  nextCursor: string | null
+}
+
+export interface NotificationSeenResponseDto {
+  notificationId: string
+  seenAt: string
+  version: string
+}
+
+export interface BlockItemDto {
+  userId: string
+  blocked: boolean
+}
+
+export interface BlockListResponseDto {
+  items: BlockItemDto[]
+}
+
+export interface ProfilePatchPayload {
+  displayName?: string
+  /** 省略表示保持原头像；显式 null 表示清空头像；严禁发送空字符串 "" */
+  avatarUrl?: string | null
+}
+
+export interface ProfilePatchResponseDto {
+  account: V2Account
+}
+
+export interface RemarkPatchPayload {
+  remark: string
+}
+
+export interface RemarkPatchResponseDto {
+  peerUserId: string
+  remark: string
+}
+
+export interface NicknameInRoomPatchPayload {
+  memberEpoch: string
+  nicknameInRoom: string
+}
+
+export interface ChatMessageFramePayload {
+  roomId: string
+  memberEpoch: string
+  message: ServerMessageDto
+}
+
+export interface ChatReadUpdatedFramePayload {
+  roomId: string
+  memberEpoch: string
+  readSeq: string
+}
+
+export interface RoomsChangedFramePayload {
+  roomId: string
+  reason: string
+  membershipVersion?: string
+}
+
+export interface NotificationsChangedFramePayload {
+  notificationId: string
+  kind: string
+  status: string
+  version: string
+}
+
+export interface V2RoomView extends LocalRoomRecord {
+  readSeq: string
+  remark: string | null
+  peerUser: PublicUser | null
+  displayName: string
+  displayAvatarUrl: string | null
+  previewText: string
+  unreadCount: number
+}
+
+export interface V2TimelineItem {
+  key: string
+  roomId: string
+  messageId: string | null
+  clientMessageId: string | null
+  seq: string | null
+  senderId: string
+  senderType: AccountType
+  kind: MessageKind
+  body: ServerMessageBody | OutgoingMessageBody
+  text: string
+  mentions: string[]
+  inReplyTo: string | null
+  committedAt: string | null
+  createdAtMs: number
+  isSelf: boolean
+  status: 'SENT' | OutboxStatus
+  errorCode: string | null
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/**
+ * 构造 PATCH /api/v2/me/profile（以及后续 PATCH /api/v2/rooms/{roomId}）请求体：
+ * - displayName 不可为空白、"" 或 null；未改动时省略
+ * - avatarUrl：省略表示保留原头像；显式 null 表示清空头像；严禁发送 ""
+ */
+export function buildProfilePatchPayload(input: {
+  displayName?: string
+  avatarUrl?: string | null
+}): ProfilePatchPayload {
+  const payload: ProfilePatchPayload = {}
+
+  if (input.displayName !== undefined) {
+    if (typeof input.displayName !== 'string' || !input.displayName.trim()) {
+      throw new Error('displayName 不能为空')
+    }
+    payload.displayName = input.displayName.trim()
+  }
+
+  if (input.avatarUrl !== undefined) {
+    if (input.avatarUrl === null) {
+      payload.avatarUrl = null
+    } else if (typeof input.avatarUrl === 'string' && input.avatarUrl.trim().length > 0) {
+      payload.avatarUrl = input.avatarUrl.trim()
+    } else {
+      throw new Error('清空头像必须显式传 avatarUrl: null，禁止发送空字符串 ""')
+    }
+  }
+
+  if (payload.displayName === undefined && payload.avatarUrl === undefined) {
+    throw new Error('至少需要更新 displayName 或 avatarUrl 中的一项')
+  }
+
+  return payload
+}
+
+/**
+ * 构造 PATCH /api/v2/contacts/{peerUserId}/remark 请求体：
+ * - 必填字符串，空串 "" 表示清空，严禁传 null
+ */
+export function buildRemarkPatchPayload(remark: string): RemarkPatchPayload {
+  if (typeof remark !== 'string') {
+    throw new Error('remark 必须为字符串（清空请传空串 ""，禁止传 null）')
+  }
+  const normalized = remark.trim()
+  if (Array.from(normalized).length > 64) {
+    throw new Error('备注长度不能超过 64 个字符')
+  }
+  return { remark: normalized }
+}
+
+/**
+ * 构造 PATCH /api/v2/rooms/{roomId}/members/me 请求体（预留 M2 契约对齐）：
+ * - 必填 memberEpoch 与 nicknameInRoom，空串 "" 表示清空，严禁传 null
+ */
+export function buildNicknameInRoomPatchPayload(
+  memberEpoch: string,
+  nicknameInRoom: string
+): NicknameInRoomPatchPayload {
+  if (!/^\d+$/.test(memberEpoch.trim())) {
+    throw new Error(`无效的 memberEpoch: ${memberEpoch}`)
+  }
+  if (typeof nicknameInRoom !== 'string') {
+    throw new Error('nicknameInRoom 必须为字符串（清空请传空串 ""，禁止传 null）')
+  }
+  const normalized = nicknameInRoom.trim()
+  if (Array.from(normalized).length > 64) {
+    throw new Error('群昵称长度不能超过 64 个字符')
+  }
+  return {
+    memberEpoch: memberEpoch.trim(),
+    nicknameInRoom: normalized
+  }
+}
+
+export function resolveRoomDisplayName(nicknameInRoom: string | null | undefined, displayName: string): string {
+  const nick = nicknameInRoom?.trim()
+  return nick ? nick : displayName
+}
+
+/**
+ * 构造 POST /api/v2/rooms/{roomId}/messages 请求体：
+ * - 严格保留 #537 TEXT 无 @ 时的最小请求体字节语义（省略空 mentions 与缺失 inReplyTo，绝不发 null）
+ * - IMAGE / FILE 上行 body 仅含 { attachmentId }
+ */
+export function buildSendMessagePayload(input: {
+  clientMessageId: string
+  memberEpoch: string
+  kind: MessageKind
+  body: OutgoingMessageBody
+  mentions?: string[]
+  inReplyTo?: string | null
+}): SendMessagePayload {
+  const clientId = input.clientMessageId.trim().toLowerCase()
+  if (!UUID_RE.test(clientId)) {
+    throw new Error(`clientMessageId 必须为标准 UUID: ${input.clientMessageId}`)
+  }
+  const memberEpoch = input.memberEpoch.trim()
+  if (!/^\d+$/.test(memberEpoch)) {
+    throw new Error(`无效的 memberEpoch: ${input.memberEpoch}`)
+  }
+
+  let body: OutgoingMessageBody
+  if (input.kind === 'TEXT') {
+    const text = (input.body as TextMessageBody)?.text
+    if (typeof text !== 'string' || !text.trim()) {
+      throw new Error('消息正文不能为空')
+    }
+    if (Array.from(text).length > 32_768) {
+      throw new Error('消息正文不能超过 32768 字符')
+    }
+    body = { text }
+  } else {
+    const attachmentId = (input.body as OutgoingAttachmentMessageBody)?.attachmentId?.trim()
+    if (!attachmentId) {
+      throw new Error(`${input.kind} 消息缺少 attachmentId`)
+    }
+    body = { attachmentId }
+  }
+
+  const payload: SendMessagePayload = {
+    clientMessageId: clientId,
+    memberEpoch,
+    kind: input.kind,
+    body
+  }
+
+  if (Array.isArray(input.mentions) && input.mentions.length > 0) {
+    payload.mentions = input.mentions.filter((id) => typeof id === 'string' && id.trim().length > 0)
+  }
+
+  if (typeof input.inReplyTo === 'string' && input.inReplyTo.trim().length > 0) {
+    payload.inReplyTo = input.inReplyTo.trim()
+  }
+
+  return payload
+}
+
+export function buildRoomPreferencesPayload(input: {
+  memberEpoch: string
+  pinned?: boolean
+  muted?: boolean
+}): RoomPreferencesPatchPayload {
+  const memberEpoch = input.memberEpoch.trim()
+  if (!/^\d+$/.test(memberEpoch)) {
+    throw new Error(`无效的 memberEpoch: ${input.memberEpoch}`)
+  }
+  const payload: RoomPreferencesPatchPayload = { memberEpoch }
+  if (typeof input.pinned === 'boolean') {
+    payload.pinned = input.pinned
+  }
+  if (typeof input.muted === 'boolean') {
+    payload.muted = input.muted
+  }
+  if (payload.pinned === undefined && payload.muted === undefined) {
+    throw new Error('至少需要传入 pinned 或 muted 布尔值')
+  }
+  return payload
+}
+
+export function isAttachmentMessageBody(body: unknown): body is AttachmentMessageBody {
+  if (!body || typeof body !== 'object') return false
+  const rec = body as Record<string, unknown>
+  return (
+    typeof rec.attachmentId === 'string' &&
+    typeof rec.fileName === 'string' &&
+    typeof rec.contentType === 'string' &&
+    typeof rec.byteSize === 'number' &&
+    Number.isInteger(rec.byteSize) &&
+    typeof rec.sha256 === 'string' &&
+    typeof rec.expiresAt === 'string'
+  )
+}
+
+export function formatMessagePreviewText(kind: MessageKind, body: unknown): string {
+  if (kind === 'TEXT') {
+    const text = (body as Partial<TextMessageBody> | null)?.text
+    return typeof text === 'string' ? text : ''
+  }
+  if (kind === 'IMAGE') {
+    if (isAttachmentMessageBody(body) && body.fileName) {
+      return `[图片] ${body.fileName}`
+    }
+    return '[图片]'
+  }
+  if (isAttachmentMessageBody(body) && body.fileName) {
+    return `[文件] ${body.fileName}`
+  }
+  return '[文件]'
+}
+
+export function serverMessageToLocalRecord(roomId: string, msg: ServerMessageDto): LocalMessageRecord {
+  return {
+    roomId,
+    messageId: msg.messageId,
+    seq: msg.seq,
+    senderId: msg.senderId,
+    senderType: msg.senderType,
+    kind: msg.kind,
+    bodyJson: JSON.stringify(msg.body),
+    mentionsJson: msg.mentions && msg.mentions.length > 0 ? JSON.stringify(msg.mentions) : null,
+    inReplyTo: msg.inReplyTo ?? null,
+    clientMessageId: msg.clientMessageId ? msg.clientMessageId.toLowerCase() : null,
+    committedAt: msg.committedAt
+  }
+}
+
+export function outboxToCommittedRecord(
+  outbox: LocalOutboxRecord,
+  receipt: SendMessageReceiptDto,
+  senderId: string
+): LocalMessageRecord {
+  return {
+    roomId: outbox.roomId,
+    messageId: receipt.messageId,
+    seq: receipt.seq,
+    senderId,
+    senderType: 'HUMAN',
+    kind: outbox.kind,
+    bodyJson: outbox.bodyJson,
+    mentionsJson: outbox.mentionsJson,
+    inReplyTo: outbox.inReplyTo,
+    clientMessageId: receipt.clientMessageId.toLowerCase(),
+    committedAt: receipt.committedAt
+  }
+}

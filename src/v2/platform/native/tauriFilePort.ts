@@ -98,6 +98,15 @@ export function createTauriFilePort(options: CreateTauriFilePortOptions): FilePo
     return { uploadPath: tmpPath, cleanupTmpPath: tmpPath }
   }
 
+  const createAbortError = (message = '传输已取消'): Error => {
+    if (typeof DOMException !== 'undefined') {
+      return new DOMException(message, 'AbortError')
+    }
+    const err = new Error(message)
+    err.name = 'AbortError'
+    return err
+  }
+
   return {
     async pickFiles(pickOptions): Promise<PickedFile[]> {
       const selected = await openFileDialog({
@@ -138,17 +147,32 @@ export function createTauriFilePort(options: CreateTauriFilePortOptions): FilePo
 
     async uploadRoomAttachment(params): Promise<UploadedAttachment> {
       options.sessionEpoch.assertCurrent(params.sessionEpoch, 'tauriFile.uploadRoomAttachment')
+      if (params.signal?.aborted) {
+        throw createAbortError('上传已取消')
+      }
       if (params.file.byteSize > MAX_ATTACHMENT_BYTES) {
         throw new V2HttpError(400, 'INVALID_ARGUMENT', '单附件超过 50 MiB 上限', generateRequestId())
       }
 
       const uploadId = generateRequestId()
       const { uploadPath, cleanupTmpPath } = await stageAndroidContentUriIfNeeded(params.file, params.sessionEpoch)
+      if (params.signal?.aborted) {
+        if (cleanupTmpPath) {
+          await bridge
+            .invoke('v2_cleanup_tmp_file', { tmpPath: cleanupTmpPath, sessionEpoch: params.sessionEpoch })
+            .catch(() => {})
+        }
+        throw createAbortError('上传已取消')
+      }
 
       let unlisten: (() => void) | null = null
       if (params.onProgress) {
         unlisten = await bridge.listen<NativeUploadProgressEvent>('v2-upload-progress', ({ payload }) => {
-          if (payload.uploadId === uploadId && payload.sessionEpoch === params.sessionEpoch) {
+          if (
+            !params.signal?.aborted &&
+            payload.uploadId === uploadId &&
+            payload.sessionEpoch === params.sessionEpoch
+          ) {
             params.onProgress?.(payload.loaded, payload.total)
           }
         })
@@ -167,11 +191,17 @@ export function createTauriFilePort(options: CreateTauriFilePortOptions): FilePo
             sessionEpoch: params.sessionEpoch
           }
         })
+        if (params.signal?.aborted) {
+          throw createAbortError('上传已取消')
+        }
         if (out.status >= 400) {
           throw parseV2ErrorBody(out.status, out.bodyText, out.requestId)
         }
         return JSON.parse(out.bodyText) as UploadedAttachment
       } catch (error) {
+        if (params.signal?.aborted) {
+          throw createAbortError('上传已取消')
+        }
         throw normalizeNativeError(error, params.sessionEpoch, options.sessionEpoch.current)
       } finally {
         unlisten?.()
@@ -185,11 +215,22 @@ export function createTauriFilePort(options: CreateTauriFilePortOptions): FilePo
 
     async uploadAvatar(params): Promise<{ avatarUrl: string }> {
       options.sessionEpoch.assertCurrent(params.sessionEpoch, 'tauriFile.uploadAvatar')
+      if (params.signal?.aborted) {
+        throw createAbortError('上传已取消')
+      }
       if (params.file.byteSize > MAX_AVATAR_BYTES) {
         throw new V2HttpError(400, 'INVALID_ARGUMENT', '头像超过 2 MiB 上限', generateRequestId())
       }
 
       const { uploadPath, cleanupTmpPath } = await stageAndroidContentUriIfNeeded(params.file, params.sessionEpoch)
+      if (params.signal?.aborted) {
+        if (cleanupTmpPath) {
+          await bridge
+            .invoke('v2_cleanup_tmp_file', { tmpPath: cleanupTmpPath, sessionEpoch: params.sessionEpoch })
+            .catch(() => {})
+        }
+        throw createAbortError('上传已取消')
+      }
       try {
         const out = await bridge.invoke<NativeUploadOutput>('v2_upload_multipart', {
           input: {
@@ -203,11 +244,17 @@ export function createTauriFilePort(options: CreateTauriFilePortOptions): FilePo
             sessionEpoch: params.sessionEpoch
           }
         })
+        if (params.signal?.aborted) {
+          throw createAbortError('上传已取消')
+        }
         if (out.status >= 400) {
           throw parseV2ErrorBody(out.status, out.bodyText, out.requestId)
         }
         return JSON.parse(out.bodyText) as { avatarUrl: string }
       } catch (error) {
+        if (params.signal?.aborted) {
+          throw createAbortError('上传已取消')
+        }
         throw normalizeNativeError(error, params.sessionEpoch, options.sessionEpoch.current)
       } finally {
         if (cleanupTmpPath) {
@@ -220,6 +267,9 @@ export function createTauriFilePort(options: CreateTauriFilePortOptions): FilePo
 
     async resolveAttachmentPreviewUrl(params): Promise<AttachmentPreviewResult> {
       options.sessionEpoch.assertCurrent(params.sessionEpoch, 'tauriFile.resolveAttachmentPreviewUrl')
+      if (params.signal?.aborted) {
+        throw createAbortError('下载已取消')
+      }
       try {
         const out = await bridge.invoke<NativeDownloadOutput>('v2_download_attachment', {
           input: {
@@ -235,6 +285,9 @@ export function createTauriFilePort(options: CreateTauriFilePortOptions): FilePo
             sessionEpoch: params.sessionEpoch
           }
         })
+        if (params.signal?.aborted) {
+          throw createAbortError('下载已取消')
+        }
         if (out.status >= 400 || !out.localPath) {
           throw parseV2ErrorBody(out.status, out.errorBody ?? '', out.requestId)
         }
@@ -243,20 +296,32 @@ export function createTauriFilePort(options: CreateTauriFilePortOptions): FilePo
           localCached: true
         }
       } catch (error) {
+        if (params.signal?.aborted) {
+          throw createAbortError('下载已取消')
+        }
         throw normalizeNativeError(error, params.sessionEpoch, options.sessionEpoch.current)
       }
     },
 
-    async openOrSaveAttachment(attachmentId: string, sessionEpoch: number): Promise<void> {
+    async openOrSaveAttachment(attachmentId: string, sessionEpoch: number, signal?: AbortSignal): Promise<void> {
       options.sessionEpoch.assertCurrent(sessionEpoch, 'tauriFile.openOrSaveAttachment')
+      if (signal?.aborted) {
+        throw createAbortError('打开已取消')
+      }
       try {
         const fullPath = await bridge.invoke<string>('v2_resolve_local_attachment_path', {
           attachmentId,
           sessionEpoch
         })
         options.sessionEpoch.assertCurrent(sessionEpoch, 'tauriFile.openOrSaveAttachment.afterResolve')
+        if (signal?.aborted) {
+          throw createAbortError('打开已取消')
+        }
         await openPath(fullPath)
       } catch (error) {
+        if (signal?.aborted) {
+          throw createAbortError('打开已取消')
+        }
         throw normalizeNativeError(error, sessionEpoch, options.sessionEpoch.current)
       }
     },

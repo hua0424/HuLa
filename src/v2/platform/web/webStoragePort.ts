@@ -499,16 +499,25 @@ export function createWebStoragePort(options: CreateWebStoragePortOptions): WebS
 
     async upsertReadPosition(roomId: string, readSeq: string, memberEpoch: string, epoch: number): Promise<void> {
       const { history } = requireDbs(epoch)
+      const nextRead = BigInt(padSeqForIdb(readSeq))
+      const nextMemberEpoch = BigInt(padSeqForIdb(memberEpoch))
       const tx = history.transaction('read_positions', 'readwrite')
       const store = tx.objectStore('read_positions')
       const existing = (await idbRequest(store.get(roomId))) as LocalReadPositionRecord | undefined
       assertStillCurrent(epoch, 'webStorage.upsertReadPosition.afterRead')
-      if (existing && existing.memberEpoch === memberEpoch && BigInt(readSeq) <= BigInt(existing.readSeq)) {
-        await txDone(tx)
-        assertStillCurrent(epoch, 'webStorage.upsertReadPosition.after')
-        return
+      if (existing) {
+        const existingMemberEpoch = BigInt(padSeqForIdb(existing.memberEpoch))
+        const existingRead = BigInt(padSeqForIdb(existing.readSeq))
+        if (
+          nextMemberEpoch < existingMemberEpoch ||
+          (nextMemberEpoch === existingMemberEpoch && nextRead <= existingRead)
+        ) {
+          await txDone(tx)
+          assertStillCurrent(epoch, 'webStorage.upsertReadPosition.after')
+          return
+        }
       }
-      store.put({ roomId, readSeq, memberEpoch })
+      store.put({ roomId, readSeq: nextRead.toString(), memberEpoch: nextMemberEpoch.toString() })
       await txDone(tx)
       assertStillCurrent(epoch, 'webStorage.upsertReadPosition.after')
     },

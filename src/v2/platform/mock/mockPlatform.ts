@@ -283,11 +283,21 @@ export function createMockPlatform(options: MockPlatformOptions = {}): MockPlatf
 
     async upsertReadPosition(roomId: string, readSeq: string, memberEpoch: string, epoch: number): Promise<void> {
       const partition = requirePartition(epoch)
+      const nextRead = BigInt(readSeq)
+      const nextEpoch = BigInt(memberEpoch)
       const existing = partition.readPositions.get(roomId)
-      if (existing && existing.memberEpoch === memberEpoch && BigInt(readSeq) <= BigInt(existing.readSeq)) {
-        return
+      if (existing) {
+        const existingEpoch = BigInt(existing.memberEpoch)
+        const existingRead = BigInt(existing.readSeq)
+        if (nextEpoch < existingEpoch || (nextEpoch === existingEpoch && nextRead <= existingRead)) {
+          return
+        }
       }
-      partition.readPositions.set(roomId, { roomId, readSeq, memberEpoch })
+      partition.readPositions.set(roomId, {
+        roomId,
+        readSeq: nextRead.toString(),
+        memberEpoch: nextEpoch.toString()
+      })
     },
 
     async getReadPosition(roomId: string, epoch: number): Promise<LocalReadPositionRecord | null> {

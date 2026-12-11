@@ -100,6 +100,37 @@
           <li v-for="(line, idx) in logs" :key="idx" class="break-all">{{ line }}</li>
         </ul>
       </section>
+
+      <section
+        class="bg-#ffffff rounded-12px p-16px border border-solid border-#e5e7eb flex flex-col gap-10px"
+        data-testid="v2-m1-evidence-panel">
+        <div class="flex items-center justify-between gap-8px">
+          <h2 class="text-15px font-600 m-0">M1 脱敏证据追踪（零凭据）</h2>
+          <div class="flex gap-8px">
+            <button
+              type="button"
+              class="px-10px py-5px rounded-6px border border-solid border-#d1d5db bg-#ffffff text-12px cursor-pointer"
+              data-testid="v2-m1-evidence-refresh"
+              aria-label="刷新 M1 证据列表"
+              @click="refreshEvidence">
+              刷新 ({{ evidenceEntries.length }})
+            </button>
+            <button
+              type="button"
+              class="px-10px py-5px rounded-6px border border-solid border-#d1d5db bg-#ffffff text-12px cursor-pointer"
+              data-testid="v2-m1-evidence-clear"
+              aria-label="清空 M1 证据列表"
+              @click="clearEvidence">
+              清空
+            </button>
+          </div>
+        </div>
+        <pre
+          class="m-0 p-10px rounded-8px bg-#0f172a text-#e2e8f0 text-11px max-h-240px overflow-auto"
+          data-testid="v2-m1-evidence-json"
+          >{{ evidenceJson }}</pre
+        >
+      </section>
     </div>
   </div>
 </template>
@@ -108,6 +139,7 @@
 import { resolveV2Endpoints } from '@/v2/config/deployment'
 import { isV2DiagnosticsEnabled } from '@/v2/config/diagnostics'
 import { runH5DiagnosticsFixtureSmoke } from '@/v2/config/diagnosticsSmoke'
+import { type M1EvidenceEntry, sharedM1EvidenceRecorder } from '@/v2/core/m1Evidence'
 import { getPlatform } from '@/v2/platform'
 import { defaultNativeBridge } from '@/v2/platform/native/tauriInvoke'
 
@@ -137,6 +169,17 @@ const currentEpoch = ref(platform.sessionEpoch.current)
 const running = ref(false)
 const smokeStatus = ref<'PASS' | 'FAIL' | ''>('')
 const logs = ref<string[]>([])
+const evidenceEntries = ref<M1EvidenceEntry[]>(sharedM1EvidenceRecorder.list())
+const evidenceJson = computed(() => JSON.stringify(evidenceEntries.value, null, 2))
+
+const refreshEvidence = () => {
+  evidenceEntries.value = sharedM1EvidenceRecorder.list()
+}
+
+const clearEvidence = () => {
+  sharedM1EvidenceRecorder.clear()
+  evidenceEntries.value = []
+}
 
 const unsubEpoch = platform.sessionEpoch.onChange((epoch) => {
   currentEpoch.value = epoch

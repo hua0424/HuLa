@@ -37,10 +37,20 @@ export function createWebFilePort(options: CreateWebFilePortOptions): FilePort {
   const createXhr = options.createXhr ?? (() => new XMLHttpRequest())
   const uploadTimeoutMs = options.uploadTimeoutMs ?? DEFAULT_WEB_UPLOAD_TIMEOUT_MS
 
+  const createAbortError = (message = '传输已取消'): Error => {
+    if (typeof DOMException !== 'undefined') {
+      return new DOMException(message, 'AbortError')
+    }
+    const err = new Error(message)
+    err.name = 'AbortError'
+    return err
+  }
+
   const sendXhrOnce = <T>(params: {
     url: string
     file: PickedFile
     sessionEpoch: number
+    signal?: AbortSignal
     csrfTokenOverride?: string | null
     onProgress?: (loaded: number, total: number) => void
   }): Promise<T> => {
@@ -53,6 +63,9 @@ export function createWebFilePort(options: CreateWebFilePortOptions): FilePort {
         new SessionEpochStaleError(params.sessionEpoch, options.sessionEpoch.current, 'webFile.beforeUpload')
       )
     }
+    if (params.signal?.aborted) {
+      return Promise.reject(createAbortError('上传已取消'))
+    }
 
     const requestId = generateRequestId()
 
@@ -60,7 +73,7 @@ export function createWebFilePort(options: CreateWebFilePortOptions): FilePort {
       const xhr = createXhr()
       const formData = new FormData()
       formData.append('file', webFile, params.file.name)
-      const signal = options.sessionEpoch.createScopedSignal(params.sessionEpoch)
+      const signal = options.sessionEpoch.createScopedSignal(params.sessionEpoch, params.signal)
       let settled = false
 
       const finish = (fn: () => void) => {
@@ -70,32 +83,38 @@ export function createWebFilePort(options: CreateWebFilePortOptions): FilePort {
         fn()
       }
 
-      const abortForStaleEpoch = () => {
+      const abortTransfer = () => {
         try {
           xhr.abort()
         } catch {
           // ignore
         }
         finish(() => {
-          reject(new SessionEpochStaleError(params.sessionEpoch, options.sessionEpoch.current, 'webFile.uploadAborted'))
+          if (!options.sessionEpoch.isCurrent(params.sessionEpoch)) {
+            reject(
+              new SessionEpochStaleError(params.sessionEpoch, options.sessionEpoch.current, 'webFile.uploadAborted')
+            )
+          } else {
+            reject(createAbortError('上传已取消'))
+          }
         })
       }
 
       const onEpochChange = () => {
         if (!options.sessionEpoch.isCurrent(params.sessionEpoch)) {
-          abortForStaleEpoch()
+          abortTransfer()
         }
       }
       const unsub = options.sessionEpoch.onChange(onEpochChange)
-      signal.addEventListener('abort', abortForStaleEpoch, { once: true })
+      signal.addEventListener('abort', abortTransfer, { once: true })
 
       const cleanup = () => {
         unsub()
-        signal.removeEventListener('abort', abortForStaleEpoch)
+        signal.removeEventListener('abort', abortTransfer)
       }
 
       if (signal.aborted) {
-        abortForStaleEpoch()
+        abortTransfer()
         return
       }
 
@@ -117,8 +136,8 @@ export function createWebFilePort(options: CreateWebFilePortOptions): FilePort {
 
       if (xhr.upload && params.onProgress) {
         xhr.upload.onprogress = (evt) => {
-          if (!options.sessionEpoch.isCurrent(params.sessionEpoch)) {
-            abortForStaleEpoch()
+          if (settled || signal.aborted || !options.sessionEpoch.isCurrent(params.sessionEpoch)) {
+            abortTransfer()
             return
           }
           if (evt.lengthComputable) {
@@ -131,6 +150,10 @@ export function createWebFilePort(options: CreateWebFilePortOptions): FilePort {
         finish(() => {
           if (!options.sessionEpoch.isCurrent(params.sessionEpoch)) {
             reject(new SessionEpochStaleError(params.sessionEpoch, options.sessionEpoch.current, 'webFile.afterUpload'))
+            return
+          }
+          if (params.signal?.aborted) {
+            reject(createAbortError('上传已取消'))
             return
           }
           const respRequestId = xhr.getResponseHeader?.('x-request-id') || requestId
@@ -171,7 +194,7 @@ export function createWebFilePort(options: CreateWebFilePortOptions): FilePort {
           if (!options.sessionEpoch.isCurrent(params.sessionEpoch)) {
             reject(new SessionEpochStaleError(params.sessionEpoch, options.sessionEpoch.current, 'webFile.aborted'))
           } else {
-            reject(new Error('上传已取消'))
+            reject(createAbortError('上传已取消'))
           }
         })
       }
@@ -184,6 +207,7 @@ export function createWebFilePort(options: CreateWebFilePortOptions): FilePort {
     url: string
     file: PickedFile
     sessionEpoch: number
+    signal?: AbortSignal
     onProgress?: (loaded: number, total: number) => void
   }): Promise<T> => {
     const capturedEpoch = params.sessionEpoch
@@ -198,6 +222,9 @@ export function createWebFilePort(options: CreateWebFilePortOptions): FilePort {
       if (!options.sessionEpoch.isCurrent(capturedEpoch)) {
         throw new SessionEpochStaleError(capturedEpoch, options.sessionEpoch.current, 'webFile.errorDiscarded')
       }
+      if (params.signal?.aborted) {
+        throw createAbortError('上传已取消')
+      }
 
       if (error instanceof V2HttpError) {
         if (error.status === 401) {
@@ -211,13 +238,16 @@ export function createWebFilePort(options: CreateWebFilePortOptions): FilePort {
             await options.onCsrfRecoveryMismatch?.('expired', capturedEpoch)
             throw error
           }
-          const refreshSignal = options.sessionEpoch.createScopedSignal(capturedEpoch)
+          const refreshSignal = options.sessionEpoch.createScopedSignal(capturedEpoch, params.signal)
           let refreshed: CsrfSessionSnapshot | null = null
           try {
             refreshed = await options.refreshCsrfSession(capturedEpoch, refreshSignal)
           } catch (refreshErr) {
             if (!options.sessionEpoch.isCurrent(capturedEpoch) || refreshErr instanceof SessionEpochStaleError) {
               throw new SessionEpochStaleError(capturedEpoch, options.sessionEpoch.current, 'webFile.csrfRefreshStale')
+            }
+            if (params.signal?.aborted) {
+              throw createAbortError('上传已取消')
             }
             if (refreshErr instanceof V2HttpError && refreshErr.status === 401) {
               options.onUnauthorized?.(refreshErr, capturedEpoch)
@@ -229,6 +259,9 @@ export function createWebFilePort(options: CreateWebFilePortOptions): FilePort {
 
           if (!options.sessionEpoch.isCurrent(capturedEpoch)) {
             throw new SessionEpochStaleError(capturedEpoch, options.sessionEpoch.current, 'webFile.csrfAfterRefresh')
+          }
+          if (params.signal?.aborted) {
+            throw createAbortError('上传已取消')
           }
 
           const allowed = canRetryAfterCsrfRefresh({
@@ -246,10 +279,21 @@ export function createWebFilePort(options: CreateWebFilePortOptions): FilePort {
             throw error
           }
 
-          return await sendXhrOnce<T>({
-            ...params,
-            csrfTokenOverride: refreshed.csrfToken
-          })
+          try {
+            return await sendXhrOnce<T>({
+              ...params,
+              csrfTokenOverride: refreshed.csrfToken
+            })
+          } catch (retryErr) {
+            if (
+              retryErr instanceof V2HttpError &&
+              retryErr.status === 401 &&
+              options.sessionEpoch.isCurrent(capturedEpoch)
+            ) {
+              options.onUnauthorized?.(retryErr, capturedEpoch)
+            }
+            throw retryErr
+          }
         }
       }
 
@@ -300,6 +344,9 @@ export function createWebFilePort(options: CreateWebFilePortOptions): FilePort {
 
     async uploadRoomAttachment(params): Promise<UploadedAttachment> {
       options.sessionEpoch.assertCurrent(params.sessionEpoch, 'webFile.uploadRoomAttachment')
+      if (params.signal?.aborted) {
+        throw createAbortError('上传已取消')
+      }
       if (params.file.byteSize > MAX_ATTACHMENT_BYTES) {
         throw new V2HttpError(400, 'INVALID_ARGUMENT', '单附件超过 50 MiB 上限', generateRequestId())
       }
@@ -307,34 +354,45 @@ export function createWebFilePort(options: CreateWebFilePortOptions): FilePort {
         url: resolveV2ApiUrl(apiBaseUrl, `/api/v2/rooms/${encodeURIComponent(params.roomId)}/attachments`),
         file: params.file,
         sessionEpoch: params.sessionEpoch,
+        signal: params.signal,
         onProgress: params.onProgress
       })
     },
 
     async uploadAvatar(params): Promise<{ avatarUrl: string }> {
       options.sessionEpoch.assertCurrent(params.sessionEpoch, 'webFile.uploadAvatar')
+      if (params.signal?.aborted) {
+        throw createAbortError('上传已取消')
+      }
       if (params.file.byteSize > MAX_AVATAR_BYTES) {
         throw new V2HttpError(400, 'INVALID_ARGUMENT', '头像超过 2 MiB 上限', generateRequestId())
       }
       return await uploadViaXhr<{ avatarUrl: string }>({
         url: resolveV2ApiUrl(apiBaseUrl, '/api/v2/assets/avatars'),
         file: params.file,
-        sessionEpoch: params.sessionEpoch
+        sessionEpoch: params.sessionEpoch,
+        signal: params.signal
       })
     },
 
     async resolveAttachmentPreviewUrl(params): Promise<AttachmentPreviewResult> {
       options.sessionEpoch.assertCurrent(params.sessionEpoch, 'webFile.resolveAttachmentPreviewUrl')
+      if (params.signal?.aborted) {
+        throw createAbortError('下载已取消')
+      }
 
       const cached = await options.storage.getBlob(params.attachmentId, params.sessionEpoch)
       options.sessionEpoch.assertCurrent(params.sessionEpoch, 'webFile.resolveAttachmentPreviewUrl.afterCache')
+      if (params.signal?.aborted) {
+        throw createAbortError('下载已取消')
+      }
       if (cached) {
         const url = options.objectUrlRegistry.create(cached.blob, params.sessionEpoch)
         return { url, localCached: true }
       }
 
       const requestId = generateRequestId()
-      const signal = options.sessionEpoch.createScopedSignal(params.sessionEpoch)
+      const signal = options.sessionEpoch.createScopedSignal(params.sessionEpoch, params.signal)
       let resp: Response
       try {
         resp = await fetchFn(
@@ -351,15 +409,25 @@ export function createWebFilePort(options: CreateWebFilePortOptions): FilePort {
         if (!options.sessionEpoch.isCurrent(params.sessionEpoch)) {
           throw new SessionEpochStaleError(params.sessionEpoch, options.sessionEpoch.current, 'webFile.downloadAborted')
         }
+        if (params.signal?.aborted) {
+          throw createAbortError('下载已取消')
+        }
         throw error
       }
 
       options.sessionEpoch.assertCurrent(params.sessionEpoch, 'webFile.resolveAttachmentPreviewUrl.afterFetch')
+      if (params.signal?.aborted) {
+        throw createAbortError('下载已取消')
+      }
 
       if (resp.status >= 400) {
         const text = await resp.text()
         options.sessionEpoch.assertCurrent(params.sessionEpoch, 'webFile.resolveAttachmentPreviewUrl.afterErrorBody')
-        throw parseV2ErrorBody(resp.status, text, resp.headers.get('x-request-id') || requestId)
+        const httpErr = parseV2ErrorBody(resp.status, text, resp.headers.get('x-request-id') || requestId)
+        if (resp.status === 401) {
+          options.onUnauthorized?.(httpErr, params.sessionEpoch)
+        }
+        throw httpErr
       }
 
       let blob: Blob
@@ -369,9 +437,15 @@ export function createWebFilePort(options: CreateWebFilePortOptions): FilePort {
         if (!options.sessionEpoch.isCurrent(params.sessionEpoch)) {
           throw new SessionEpochStaleError(params.sessionEpoch, options.sessionEpoch.current, 'webFile.blobAborted')
         }
+        if (params.signal?.aborted) {
+          throw createAbortError('下载已取消')
+        }
         throw error
       }
       options.sessionEpoch.assertCurrent(params.sessionEpoch, 'webFile.resolveAttachmentPreviewUrl.afterBlob')
+      if (params.signal?.aborted) {
+        throw createAbortError('下载已取消')
+      }
 
       const putResult = await options.storage.putBlob(
         {
@@ -384,6 +458,9 @@ export function createWebFilePort(options: CreateWebFilePortOptions): FilePort {
         params.sessionEpoch
       )
       options.sessionEpoch.assertCurrent(params.sessionEpoch, 'webFile.resolveAttachmentPreviewUrl.afterPutBlob')
+      if (params.signal?.aborted) {
+        throw createAbortError('下载已取消')
+      }
 
       await options.storage.upsertAttachmentMeta(
         {
@@ -401,22 +478,30 @@ export function createWebFilePort(options: CreateWebFilePortOptions): FilePort {
         params.sessionEpoch
       )
       options.sessionEpoch.assertCurrent(params.sessionEpoch, 'webFile.resolveAttachmentPreviewUrl.afterMeta')
+      if (params.signal?.aborted) {
+        throw createAbortError('下载已取消')
+      }
 
       const url = options.objectUrlRegistry.create(blob, params.sessionEpoch)
       return { url, localCached: putResult.cached }
     },
 
-    async openOrSaveAttachment(attachmentId: string, sessionEpoch: number): Promise<void> {
+    async openOrSaveAttachment(attachmentId: string, sessionEpoch: number, signal?: AbortSignal): Promise<void> {
       options.sessionEpoch.assertCurrent(sessionEpoch, 'webFile.openOrSaveAttachment')
+      if (signal?.aborted) {
+        throw createAbortError('下载已取消')
+      }
       const meta = await options.storage.getAttachmentMeta(attachmentId, sessionEpoch)
       const preview = await this.resolveAttachmentPreviewUrl({
         attachmentId,
         roomId: meta?.roomId ?? '',
         fileName: meta?.fileName ?? attachmentId,
         contentType: meta?.contentType ?? 'application/octet-stream',
-        sessionEpoch
+        sessionEpoch,
+        signal
       })
-      if (typeof document === 'undefined') return
+      options.sessionEpoch.assertCurrent(sessionEpoch, 'webFile.openOrSaveAttachment.beforeClick')
+      if (signal?.aborted || typeof document === 'undefined') return
       const anchor = document.createElement('a')
       anchor.href = preview.url
       anchor.download = meta?.fileName ?? attachmentId
