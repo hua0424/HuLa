@@ -236,10 +236,11 @@ export function buildRoomTimeline(
 }
 
 /**
- * 本地优先未读数计算（01-architecture §4.5）：
+ * 本地优先未读数计算（01-architecture §4.5 + P1-4 离线空洞兜底）：
  * - 若 readSeq >= roomLastSeq，未读数恒为 0
- * - 若本机已持久化消息覆盖当前尾部（最高 seq >= roomLastSeq），且覆盖至 readSeq（或已取尽），直接按本机 `BigInt(seq) > BigInt(readSeq)` 且非本人消息计数
- * - 若本地缺少该段，回退服务端 `visibleUnreadCount`
+ * - 仅当本地已持久化的 (readSeq, roomLastSeq] 区间连续无空洞（从 readSeq+1 连续递增到 roomLastSeq）时，
+ *   直接按本机非本人消息条数作为精确未读数
+ * - 若存在离线空洞（例如本地仅有 [1..10, 51] 而缺失 11..50）或尾部未覆盖，回退 `max(localUnreadNonSelf, serverUnreadCount)`，绝不低估未读
  */
 export function computeRoomUnreadCount(params: {
   messages: LocalMessageRecord[]
@@ -259,32 +260,40 @@ export function computeRoomUnreadCount(params: {
     return Math.max(0, params.serverUnreadCount)
   }
 
-  const oldestLocal = parseSeqBigInt(params.messages[0].seq)
-  const newestLocal = parseSeqBigInt(params.messages[params.messages.length - 1].seq)
-
-  const coversTail = newestLocal >= last
-  const coversReadBoundary = oldestLocal <= read + 1n || params.hasMoreHistory === false
-
-  if (coversTail && coversReadBoundary) {
-    let count = 0
-    for (const msg of params.messages) {
-      if (msg.senderId === params.currentUserId) continue
-      if (parseSeqBigInt(msg.seq) > read) {
-        count += 1
+  let localUnreadNonSelf = 0
+  const unreadSeqs: bigint[] = []
+  for (const msg of params.messages) {
+    const seq = parseSeqBigInt(msg.seq)
+    if (seq > read) {
+      if (seq <= last) {
+        unreadSeqs.push(seq)
+      }
+      if (msg.senderId !== params.currentUserId) {
+        localUnreadNonSelf += 1
       }
     }
-    return count
   }
 
-  // 若本机已有新到的实时消息（newestLocal > last），至少不小于本机计数
-  let localUnread = 0
-  for (const msg of params.messages) {
-    if (msg.senderId === params.currentUserId) continue
-    if (parseSeqBigInt(msg.seq) > read) {
-      localUnread += 1
+  if (unreadSeqs.length > 0) {
+    const expectedCount = last - read
+    let isContiguousToLast =
+      unreadSeqs[0] === read + 1n &&
+      unreadSeqs[unreadSeqs.length - 1] === last &&
+      BigInt(unreadSeqs.length) === expectedCount
+    if (isContiguousToLast) {
+      for (let i = 1; i < unreadSeqs.length; i += 1) {
+        if (unreadSeqs[i] !== unreadSeqs[i - 1] + 1n) {
+          isContiguousToLast = false
+          break
+        }
+      }
+    }
+    if (isContiguousToLast) {
+      return localUnreadNonSelf
     }
   }
-  return Math.max(localUnread, Math.max(0, params.serverUnreadCount))
+
+  return Math.max(localUnreadNonSelf, Math.max(0, params.serverUnreadCount))
 }
 
 /**
@@ -337,6 +346,7 @@ export function mergeNotificationsByVersion(
 
   return Array.from(byId.values()).sort((a, b) => {
     if (a.createdAt !== b.createdAt) return a.createdAt > b.createdAt ? -1 : 1
-    return b.notificationId.localeCompare(a.notificationId)
+    if (a.notificationId === b.notificationId) return 0
+    return a.notificationId < b.notificationId ? 1 : -1
   })
 }

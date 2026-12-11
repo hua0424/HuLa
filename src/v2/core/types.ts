@@ -287,11 +287,37 @@ export interface V2TimelineItem {
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const TRUSTED_PERSISTENT_AVATAR_PATH_RE = /^\/api\/v2\/assets\/avatars\/[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
+
+/**
+ * 持久化头像路径白名单校验（P0-3 / contract-decisions-20261211-v1.md）：
+ * 仅允许服务端 POST /api/v2/assets/avatars 返回的受控持久头像路径 `/api/v2/assets/avatars/<safe-key>`，
+ * 严禁路径穿越 (`..`)、多余斜杠、查询参数/片段、以及外部 URL / javascript: / data: / blob: / file:。
+ */
+export function isTrustedPersistentAvatarPath(raw: string): boolean {
+  if (typeof raw !== 'string') return false
+  const trimmed = raw.trim()
+  if (trimmed !== raw || !trimmed || trimmed.includes('..') || trimmed.includes('\\')) {
+    return false
+  }
+  return TRUSTED_PERSISTENT_AVATAR_PATH_RE.test(trimmed)
+}
+
+export function assertValidPersistentAvatarUrl(raw: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed) {
+    throw new Error('清空头像必须显式传 avatarUrl: null，禁止发送空字符串 ""')
+  }
+  if (!isTrustedPersistentAvatarPath(trimmed)) {
+    throw new Error('avatarUrl 必须为服务端持久化头像路径 (/api/v2/assets/avatars/...)')
+  }
+  return trimmed
+}
 
 /**
  * 构造 PATCH /api/v2/me/profile（以及后续 PATCH /api/v2/rooms/{roomId}）请求体：
  * - displayName 不可为空白、"" 或 null；未改动时省略
- * - avatarUrl：省略表示保留原头像；显式 null 表示清空头像；严禁发送 ""
+ * - avatarUrl：省略表示保留原头像；显式 null 表示清空头像；非空字符串必须通过持久头像路径白名单校验；严禁发送 ""
  */
 export function buildProfilePatchPayload(input: {
   displayName?: string
@@ -309,10 +335,10 @@ export function buildProfilePatchPayload(input: {
   if (input.avatarUrl !== undefined) {
     if (input.avatarUrl === null) {
       payload.avatarUrl = null
-    } else if (typeof input.avatarUrl === 'string' && input.avatarUrl.trim().length > 0) {
-      payload.avatarUrl = input.avatarUrl.trim()
+    } else if (typeof input.avatarUrl === 'string') {
+      payload.avatarUrl = assertValidPersistentAvatarUrl(input.avatarUrl)
     } else {
-      throw new Error('清空头像必须显式传 avatarUrl: null，禁止发送空字符串 ""')
+      throw new Error('avatarUrl 必须为受信任的持久头像路径或 null')
     }
   }
 

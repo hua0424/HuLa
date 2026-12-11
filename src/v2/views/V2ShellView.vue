@@ -188,7 +188,7 @@ const layoutMode = platform.runtime.layoutMode
 const runtimePlatform = platform.runtime.runtimePlatform
 
 const activeTab = ref<'chat' | 'contacts' | 'profile'>('chat')
-const initializing = ref(false)
+const initializing = ref(!sessionStore.isAuthenticated)
 const sendError = ref<string | null>(null)
 
 const activeRoomHasMore = computed(() =>
@@ -198,13 +198,21 @@ const activeRoomLoadingHistory = computed(() =>
   chatStore.activeRoomId ? Boolean(chatStore.loadingMessagesByRoom[chatStore.activeRoomId]) : false
 )
 
-// 401 失效 / SESSION_REVOKED 自动回退到登录页
+// 401 失效 / SESSION_REVOKED 自动回退到登录页（Windows 桌面端由 tauriAuthPort 统一单飞切窗，不在 home 窗内路由跳转）
 watch(
   () => sessionStore.status,
   (nextStatus) => {
-    if (nextStatus === 'unauthenticated') {
+    if (nextStatus === 'unauthenticated' && !platform.runtime.isWindows) {
       void router.replace('/v2/login')
     }
+  }
+)
+
+watch(
+  () => sessionStore.sessionEpoch,
+  () => {
+    sendError.value = null
+    activeTab.value = 'chat'
   }
 )
 
@@ -215,17 +223,27 @@ onMounted(async () => {
     try {
       const restored = await sessionStore.restoreSession()
       if (!restored) {
-        await router.replace('/v2/login')
+        if (platform.runtime.isWindows) {
+          await platform.window.openLoginAndCloseHome(sessionStore.notice ?? undefined)
+        } else {
+          await router.replace('/v2/login')
+        }
       }
     } finally {
       initializing.value = false
     }
+  } else {
+    initializing.value = false
   }
 })
 
 const handleSelectRoom = async (roomId: string) => {
+  const epoch = platform.sessionEpoch.current
   sendError.value = null
   await chatStore.selectRoom(roomId)
+  if (!platform.sessionEpoch.isCurrent(epoch) || chatStore.activeRoomId !== roomId) {
+    return
+  }
   await chatStore.markRoomRead(roomId).catch(() => {})
 }
 
@@ -280,10 +298,14 @@ const handleToggleMute = async (roomId: string, muted: boolean) => {
 
 const handleLogout = async () => {
   await sessionStore.logout('user')
-  await router.replace('/v2/login')
+  if (!platform.runtime.isWindows) {
+    await router.replace('/v2/login')
+  }
 }
 
 const handlePasswordChanged = async () => {
-  await router.replace('/v2/login')
+  if (!platform.runtime.isWindows) {
+    await router.replace('/v2/login')
+  }
 }
 </script>

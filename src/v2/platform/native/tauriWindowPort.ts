@@ -69,9 +69,15 @@ function createDefaultTauriWindowAdapter(): TauriWindowAdapter {
   }
 }
 
-export function buildLoginWindowUrl(notice?: WindowNotice): string {
+export interface TauriWindowRoutes {
+  homeUrl?: string
+  loginUrl?: string
+}
+
+export function buildLoginWindowUrl(notice?: WindowNotice, loginPath = '/v2/login'): string {
+  const basePath = loginPath.startsWith('/') ? loginPath : `/${loginPath}`
   if (!notice) {
-    return '/login'
+    return basePath
   }
   const params = new URLSearchParams()
   params.set('noticeMessage', notice.message)
@@ -81,7 +87,7 @@ export function buildLoginWindowUrl(notice?: WindowNotice): string {
   if (notice.level) {
     params.set('noticeLevel', notice.level)
   }
-  return `/login?${params.toString()}`
+  return `${basePath}?${params.toString()}`
 }
 
 async function focusWindow(win: ManagedWindowHandle): Promise<void> {
@@ -98,7 +104,8 @@ async function focusWindow(win: ManagedWindowHandle): Promise<void> {
  */
 export function createTauriWindowPort(
   runtime: PlatformContext = getPlatformContext(),
-  adapter: TauriWindowAdapter = createDefaultTauriWindowAdapter()
+  adapter: TauriWindowAdapter = createDefaultTauriWindowAdapter(),
+  routes: TauriWindowRoutes = {}
 ): WindowPort {
   if (!runtime.isWindows) {
     return {
@@ -106,6 +113,9 @@ export function createTauriWindowPort(
       async openLoginAndCloseHome(): Promise<void> {}
     }
   }
+
+  const homeUrl = routes.homeUrl ?? '/v2/chat'
+  const loginUrl = routes.loginUrl ?? '/v2/login'
 
   // 串行化窗口切换，防止并发登出/切窗导致 0 窗退出或残留旧 home 窗
   let transitionChain: Promise<void> = Promise.resolve()
@@ -124,15 +134,15 @@ export function createTauriWindowPort(
         } else {
           const home = await adapter.create('home', {
             title: 'HuLa',
-            url: '/home',
+            url: homeUrl,
             width: 960,
             height: 720,
-            minWidth: 330,
-            minHeight: 480,
+            minWidth: 640,
+            minHeight: 520,
             resizable: true,
             center: true,
-            decorations: false,
-            transparent: true,
+            decorations: true,
+            transparent: false,
             visible: false
           })
           await focusWindow(home)
@@ -154,15 +164,15 @@ export function createTauriWindowPort(
         } else {
           loginReady = await adapter.create('login', {
             title: '登录',
-            url: buildLoginWindowUrl(notice),
-            width: 320,
-            height: 490,
-            minWidth: 320,
-            minHeight: 490,
+            url: buildLoginWindowUrl(notice, loginUrl),
+            width: 420,
+            height: 580,
+            minWidth: 360,
+            minHeight: 500,
             resizable: false,
             center: true,
-            decorations: false,
-            transparent: true,
+            decorations: true,
+            transparent: false,
             visible: false
           })
           await focusWindow(loginReady)

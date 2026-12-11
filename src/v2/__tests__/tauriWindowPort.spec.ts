@@ -77,7 +77,7 @@ describe('v2/platform/native/tauriWindowPort', () => {
 
     expect(fake.created).toHaveLength(1)
     expect(fake.created[0].label).toBe('home')
-    expect(fake.created[0].options.url).toBe('/home')
+    expect(fake.created[0].options.url).toBe('/v2/chat')
     expect(fake.handles.has('home')).toBe(true)
     expect(fake.handles.has('login')).toBe(false)
   })

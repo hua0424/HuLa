@@ -9,6 +9,24 @@ export interface V2CoreContext {
 }
 
 let activeContext: V2CoreContext | null = null
+const epochResetHandlers = new Set<() => void>()
+
+export function registerV2EpochResetHandler(handler: () => void): () => void {
+  epochResetHandlers.add(handler)
+  return () => {
+    epochResetHandlers.delete(handler)
+  }
+}
+
+export function runV2EpochResetHandlersSync(): void {
+  for (const handler of epochResetHandlers) {
+    try {
+      handler()
+    } catch {
+      // ignore individual handler reset errors so all stores clear atomically
+    }
+  }
+}
 
 export function bindV2CoreContext(
   platform: PlatformContainer,
@@ -31,4 +49,5 @@ export function getV2CoreContext(): V2CoreContext {
 
 export function resetV2CoreContextForTest(): void {
   activeContext = null
+  epochResetHandlers.clear()
 }

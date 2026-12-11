@@ -28,7 +28,7 @@
         正在恢复会话...
       </div>
 
-      <template v-else>
+      <div v-else class="flex flex-col gap-12px">
         <div class="flex gap-8px" role="tablist">
           <button
             type="button"
@@ -109,7 +109,7 @@
             {{ sessionStore.busy ? '处理中...' : mode === 'login' ? '登录进入私聊' : '创建账号' }}
           </button>
         </form>
-      </template>
+      </div>
     </section>
   </main>
 </template>
@@ -139,8 +139,29 @@ const switchMode = (next: 'login' | 'register') => {
   successMessage.value = null
 }
 
+const showCurrentWindowsWindow = async () => {
+  if (!platform.runtime.isWindows || platform.mode !== 'real') return
+  try {
+    const { getCurrentWebviewWindow } = await import('@tauri-apps/api/webviewWindow')
+    await getCurrentWebviewWindow().show()
+  } catch {
+    // 非 Tauri 运行时忽略
+  }
+}
+
+const navigateToChatAfterAuth = async (expectedEpoch: number) => {
+  if (!platform.sessionEpoch.isCurrent(expectedEpoch)) return
+  if (platform.runtime.isWindows) {
+    await platform.window.openHomeAndCloseLogin()
+    return
+  }
+  await router.replace('/v2/chat')
+}
+
 onMounted(async () => {
   sessionStore.bindPlatform()
+  void showCurrentWindowsWindow()
+
   const noticeMsg = typeof route.query.noticeMessage === 'string' ? route.query.noticeMessage : null
   if (noticeMsg) {
     sessionStore.setNotice({
@@ -151,14 +172,14 @@ onMounted(async () => {
   }
 
   if (sessionStore.isAuthenticated) {
-    await router.replace('/v2/chat')
+    await navigateToChatAfterAuth(sessionStore.sessionEpoch)
     return
   }
 
   restoring.value = true
   try {
-    const restored = await sessionStore.restoreSession()
-    if (restored) {
+    const restored = await sessionStore.restoreSession({ openDesktopHomeWindow: true })
+    if (restored && !platform.runtime.isWindows && platform.sessionEpoch.isCurrent(restored.sessionEpoch)) {
       await router.replace('/v2/chat')
     }
   } finally {
@@ -179,11 +200,16 @@ const handleSubmit = async () => {
       successMessage.value = '注册成功，正在自动登录...'
     }
 
-    await sessionStore.login({
-      username: username.value.trim(),
-      password: password.value
-    })
-    await router.replace('/v2/chat')
+    const loggedIn = await sessionStore.login(
+      {
+        username: username.value.trim(),
+        password: password.value
+      },
+      { openDesktopHomeWindow: true }
+    )
+    if (!platform.runtime.isWindows && platform.sessionEpoch.isCurrent(loggedIn.sessionEpoch)) {
+      await router.replace('/v2/chat')
+    }
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : String(error)
   }

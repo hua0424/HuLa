@@ -681,7 +681,7 @@ export function createMockPlatform(options: MockPlatformOptions = {}): MockPlatf
       }
     },
 
-    async logout(reason: LogoutReason = 'user'): Promise<void> {
+    async logout(reason: LogoutReason = 'user', notice?: WindowNotice): Promise<void> {
       const nextEpoch = sessionEpoch.bump(`logout:${reason}`)
       await ws.disconnect(`logout:${reason}`)
       file.revokeAllObjectUrls()
@@ -690,6 +690,18 @@ export function createMockPlatform(options: MockPlatformOptions = {}): MockPlatf
       currentAccessToken = null
       currentCsrfToken = null
       notifySessionChanged(null, nextEpoch)
+      if (runtime.isWindows) {
+        const effectiveNotice =
+          notice ??
+          (reason === 'expired' || reason === 'kicked'
+            ? {
+                code: reason === 'kicked' ? 'SESSION_REVOKED' : 'AUTH_EXPIRED',
+                message: reason === 'kicked' ? '会话已在其他设备注销或失效' : '登录状态已过期，请重新登录',
+                level: 'warning' as const
+              }
+            : undefined)
+        await windowPort.openLoginAndCloseHome(effectiveNotice)
+      }
     },
 
     onSessionChanged(listener): () => void {

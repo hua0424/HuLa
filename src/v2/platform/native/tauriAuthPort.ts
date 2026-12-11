@@ -7,7 +7,7 @@ import type {
   V2Session
 } from '@/v2/platform/contracts/auth'
 import { type HttpPort, V2HttpError } from '@/v2/platform/contracts/http'
-import type { WindowPort } from '@/v2/platform/contracts/window'
+import type { WindowNotice, WindowPort } from '@/v2/platform/contracts/window'
 import type { WsPort } from '@/v2/platform/contracts/ws'
 import { defaultNativeBridge, type NativeBridge } from '@/v2/platform/native/tauriInvoke'
 import type { PlatformContext } from '@/v2/platform/runtime'
@@ -63,7 +63,7 @@ export function createTauriAuthPort(options: CreateTauriAuthPortOptions): AuthPo
 
   let logoutInFlight: Promise<void> | null = null
 
-  const logout = async (reason: LogoutReason = 'user'): Promise<void> => {
+  const logout = async (reason: LogoutReason = 'user', notice?: WindowNotice): Promise<void> => {
     if (logoutInFlight) {
       return await logoutInFlight
     }
@@ -92,14 +92,16 @@ export function createTauriAuthPort(options: CreateTauriAuthPortOptions): AuthPo
 
       if (reason === 'expired' || reason === 'kicked') {
         await options.window
-          .openLoginAndCloseHome({
-            code: reason === 'kicked' ? 'SESSION_REVOKED' : 'AUTH_EXPIRED',
-            message: reason === 'kicked' ? '会话已在其他设备注销或失效' : '登录状态已过期，请重新登录',
-            level: 'warning'
-          })
+          .openLoginAndCloseHome(
+            notice ?? {
+              code: reason === 'kicked' ? 'SESSION_REVOKED' : 'AUTH_EXPIRED',
+              message: reason === 'kicked' ? '会话已在其他设备注销或失效' : '登录状态已过期，请重新登录',
+              level: 'warning'
+            }
+          )
           .catch(() => {})
-      } else if (reason === 'user') {
-        await options.window.openLoginAndCloseHome().catch(() => {})
+      } else if (reason === 'user' || reason === 'switch') {
+        await options.window.openLoginAndCloseHome(notice).catch(() => {})
       }
     })()
 
@@ -136,25 +138,32 @@ export function createTauriAuthPort(options: CreateTauriAuthPortOptions): AuthPo
         return null
       }
       alignLocalEpoch(snap.sessionEpoch, 'restore')
+      const restoredEpoch = snap.sessionEpoch
 
       try {
         const resp = await options.http.request<SessionResponseBody>({
           method: 'GET',
           path: '/api/v2/auth/session',
-          sessionEpoch: snap.sessionEpoch
+          sessionEpoch: restoredEpoch
         })
+        if (!options.sessionEpoch.isCurrent(restoredEpoch)) {
+          return null
+        }
         currentSession = {
           deploymentKey: snap.deploymentKey ?? options.deploymentKey,
           account: resp.data.account,
           sessionId: resp.data.sessionId,
           expiresAt: resp.data.expiresAt,
-          sessionEpoch: options.sessionEpoch.current,
+          sessionEpoch: restoredEpoch,
           clientType: options.runtime.clientType,
           csrfToken: null
         }
-        notify(this.getSession(), options.sessionEpoch.current)
+        notify(this.getSession(), restoredEpoch)
         return this.getSession()
       } catch (error) {
+        if (!options.sessionEpoch.isCurrent(restoredEpoch)) {
+          return null
+        }
         if (error instanceof V2HttpError && error.status === 401) {
           await logout('expired')
           return null
@@ -194,17 +203,18 @@ export function createTauriAuthPort(options: CreateTauriAuthPortOptions): AuthPo
 
       // 严格同步 Rust 返回的唯一权威 sessionEpoch，不在 TS 侧自行虚构递增
       alignLocalEpoch(snapshot.sessionEpoch, 'login')
+      options.sessionEpoch.assertCurrent(snapshot.sessionEpoch, 'tauriAuth.login.afterActivate')
 
       currentSession = {
         deploymentKey: snapshot.deploymentKey ?? options.deploymentKey,
         account,
         sessionId,
         expiresAt,
-        sessionEpoch: options.sessionEpoch.current,
+        sessionEpoch: snapshot.sessionEpoch,
         clientType: options.runtime.clientType,
         csrfToken: null
       }
-      notify(this.getSession(), options.sessionEpoch.current)
+      notify(this.getSession(), snapshot.sessionEpoch)
       return this.getSession()!
     },
 

@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
-import { getV2CoreContext } from '@/v2/core/context'
-import { mergeNotificationsByVersion } from '@/v2/core/seq'
+import { getV2CoreContext, registerV2EpochResetHandler } from '@/v2/core/context'
+import { mergeNotificationsByVersion, parseSeqBigInt } from '@/v2/core/seq'
 import { V2_STORE_OPTIONS } from '@/v2/core/storeOptions'
 import type {
   ContactItemDto,
@@ -29,6 +29,11 @@ export const useV2ContactsStore = defineStore(
     const loadingContacts = ref(false)
     const loadingNotifications = ref(false)
     const searchingUsers = ref(false)
+
+    let contactsSyncGen = 0
+    let searchGen = 0
+    let notificationsGen = 0
+    let notificationsLoadSeq = 0
 
     const unreadNotificationCount = computed(
       () => notifications.value.filter((item) => item.seenAt === null || item.status === 'PENDING').length
@@ -94,6 +99,7 @@ export const useV2ContactsStore = defineStore(
       const ctx = getV2CoreContext()
       const epoch = expectedEpoch ?? ctx.platform.sessionEpoch.current
       if (!ctx.platform.sessionEpoch.isCurrent(epoch)) return []
+      const gen = ++contactsSyncGen
       loadingContacts.value = true
       try {
         const collected: ContactItemDto[] = []
@@ -107,6 +113,9 @@ export const useV2ContactsStore = defineStore(
           }
           cursor = resp.data.nextCursor
         }
+        if (gen !== contactsSyncGen || !ctx.platform.sessionEpoch.isCurrent(epoch)) {
+          return contacts.value
+        }
         contacts.value = collected
         cacheUsers(collected.map((item) => item.user))
         const blockedSet = new Set(blockedUserIds.value)
@@ -116,7 +125,9 @@ export const useV2ContactsStore = defineStore(
         if (error instanceof SessionEpochStaleError) return []
         throw error
       } finally {
-        loadingContacts.value = false
+        if (gen === contactsSyncGen && ctx.platform.sessionEpoch.isCurrent(epoch)) {
+          loadingContacts.value = false
+        }
       }
     }
 
@@ -148,10 +159,12 @@ export const useV2ContactsStore = defineStore(
         searchNextCursor.value = null
         return []
       }
+      const gen = ++searchGen
       searchingUsers.value = true
       try {
         const resp = await ctx.api.searchUsers({ q: trimmed, cursor, limit: 20 }, epoch)
         ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Contacts.searchUsers')
+        if (gen !== searchGen) return searchResults.value
         cacheUsers(resp.data.items)
         if (cursor) {
           const existingIds = new Set(searchResults.value.map((u) => u.id))
@@ -165,7 +178,9 @@ export const useV2ContactsStore = defineStore(
         if (error instanceof SessionEpochStaleError) return []
         throw error
       } finally {
-        searchingUsers.value = false
+        if (gen === searchGen && ctx.platform.sessionEpoch.isCurrent(epoch)) {
+          searchingUsers.value = false
+        }
       }
     }
 
@@ -187,12 +202,22 @@ export const useV2ContactsStore = defineStore(
       ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Contacts.decideFriendRequest')
 
       const nextStatus = resp.data.contactRequest.status
-      notifications.value = notifications.value.map((item) =>
-        item.kind === 'CONTACT_REQUEST' && item.subjectId === requestId ? { ...item, status: nextStatus } : item
+      const matching = notifications.value.filter(
+        (item) => item.kind === 'CONTACT_REQUEST' && item.subjectId === requestId
       )
+      if (matching.length > 0) {
+        // 以 +1 乐观版本归并（保留既有 seenAt），防止并发中的旧刷新页把刚决策的状态回退为 PENDING
+        const patched = matching.map((item) => ({
+          ...item,
+          status: nextStatus,
+          version: (parseSeqBigInt(item.version || '0') + 1n).toString()
+        }))
+        notifications.value = mergeNotificationsByVersion(notifications.value, patched)
+      }
 
       if (decision === 'accept') {
         await syncContacts(epoch)
+        ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Contacts.decideFriendRequest.afterContacts')
       }
       await refreshNotifications(epoch)
       return resp.data.contactRequest
@@ -221,47 +246,66 @@ export const useV2ContactsStore = defineStore(
     }
 
     /**
-     * 刷新通知列表（严格遵循 notification-cursor-addendum-20261211.md）：
-     * - 丢弃进行中的分页游标，始终从首页（省略 cursor）重拉
-     * - 若已有本地通知边界且新到达超过一页，持续按服务端返回的不透明 nextCursor 翻页补齐直到命中已知本地边界
-     * - 按 (notificationId, version) 归并，保留更高版本，seen 与 decision 状态永不互相覆盖
+     * 刷新通知列表（notification-cursor-addendum-20261211.md + Must-fix 5 并发代次守卫）：
+     * - 每次刷新递增 notificationsGen 并立即丢弃进行中的分页游标，始终从首页（省略 cursor）重拉
+     * - 每页实时按 (notificationId, version) 归并到最新 notifications.value，绝不以 await 前快照覆盖并发 seen/decision 更新
+     * - 若已有本地边界且新到达超过一页，持续按服务端返回的不透明 nextCursor 翻页补齐直到命中已知本地边界
      */
     const refreshNotifications = async (expectedEpoch?: number, limit = 30): Promise<NotificationItemDto[]> => {
       const ctx = getV2CoreContext()
       const epoch = expectedEpoch ?? ctx.platform.sessionEpoch.current
       if (!ctx.platform.sessionEpoch.isCurrent(epoch)) return []
 
+      const myGen = ++notificationsGen
+      const myLoadSeq = ++notificationsLoadSeq
       loadingNotifications.value = true
+
       const knownIds = new Set(notifications.value.map((item) => item.notificationId))
       const hadExisting = knownIds.size > 0
-      // 刷新前丢弃旧分页游标
       notificationsNextCursor.value = null
       notificationsHasMore.value = false
 
       try {
-        let merged = [...notifications.value]
         let cursor: string | undefined
         let lastNextCursor: string | null = null
 
         for (let pageIndex = 0; pageIndex < MAX_REFRESH_GAP_PAGES; pageIndex += 1) {
+          if (myGen !== notificationsGen || !ctx.platform.sessionEpoch.isCurrent(epoch)) {
+            return notifications.value
+          }
           let resp: Awaited<ReturnType<typeof ctx.api.listNotifications>>
           try {
             resp = await ctx.api.listNotifications({ cursor, limit }, epoch)
           } catch (error) {
+            if (myGen !== notificationsGen || !ctx.platform.sessionEpoch.isCurrent(epoch)) {
+              return notifications.value
+            }
             if (cursor && error instanceof V2HttpError && error.status === 400 && error.code === 'INVALID_ARGUMENT') {
               // 回滚兼容：旧服务端拒绝 n2.* 游标时，丢弃游标并仅重建一次首页
               const rebuilt = await ctx.api.listNotifications({ limit }, epoch)
               ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Contacts.refreshNotifications.rebuild')
-              merged = mergeNotificationsByVersion(merged, rebuilt.data.items)
+              if (myGen !== notificationsGen) {
+                return notifications.value
+              }
+              notifications.value = mergeNotificationsByVersion(notifications.value, rebuilt.data.items)
               lastNextCursor = rebuilt.data.nextCursor
+              const rebuildActorIds = rebuilt.data.items.map((item) => item.actorId).filter(Boolean)
+              if (rebuildActorIds.length > 0) {
+                void resolveUsers(rebuildActorIds, epoch).catch(() => {})
+              }
               break
             }
             throw error
           }
 
           ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Contacts.refreshNotifications')
+          if (myGen !== notificationsGen) {
+            return notifications.value
+          }
+
           const items = resp.data.items
-          merged = mergeNotificationsByVersion(merged, items)
+          // 合并到当前实时 notifications.value，保留并发 seen/decision 的更高版本写入
+          notifications.value = mergeNotificationsByVersion(notifications.value, items)
           lastNextCursor = resp.data.nextCursor
 
           const actorIds = items.map((item) => item.actorId).filter(Boolean)
@@ -272,8 +316,6 @@ export const useV2ContactsStore = defineStore(
           if (!lastNextCursor || items.length === 0) {
             break
           }
-          // 首次冷加载仅拉第一页（后续由用户加载更多按不透明 nextCursor 翻页）；
-          // 若是刷新，持续翻页直到命中任意已知本地 notificationId 边界
           if (!hadExisting) {
             break
           }
@@ -284,21 +326,24 @@ export const useV2ContactsStore = defineStore(
           cursor = lastNextCursor
         }
 
-        notifications.value = merged
-        notificationsNextCursor.value = lastNextCursor
-        notificationsHasMore.value = lastNextCursor !== null
+        if (myGen === notificationsGen && ctx.platform.sessionEpoch.isCurrent(epoch)) {
+          notificationsNextCursor.value = lastNextCursor
+          notificationsHasMore.value = lastNextCursor !== null
+        }
         return notifications.value
       } catch (error) {
         if (error instanceof SessionEpochStaleError) return []
         throw error
       } finally {
-        loadingNotifications.value = false
+        if (myLoadSeq === notificationsLoadSeq && ctx.platform.sessionEpoch.isCurrent(epoch)) {
+          loadingNotifications.value = false
+        }
       }
     }
 
     /**
      * 通知翻页加载更多：
-     * - 原样回传服务端返回的 opaque `notificationsNextCursor`（支持 n2.* 与旧 bare ID，绝不自行拼装）
+     * - 绑定当前 notificationsGen；若在途期间发生刷新 / 切号 / notifications.changed，丢弃过期游标绝不覆盖新游标
      * - 若遇服务端回滚返回 400 INVALID_ARGUMENT，丢弃游标并单次从首页重建
      */
     const loadMoreNotifications = async (limit = 30): Promise<NotificationItemDto[]> => {
@@ -309,27 +354,45 @@ export const useV2ContactsStore = defineStore(
         return notifications.value
       }
 
+      const myGen = notificationsGen
+      const myLoadSeq = ++notificationsLoadSeq
       loadingNotifications.value = true
       try {
         let resp: Awaited<ReturnType<typeof ctx.api.listNotifications>>
         try {
           resp = await ctx.api.listNotifications({ cursor, limit }, epoch)
         } catch (error) {
+          if (myGen !== notificationsGen || !ctx.platform.sessionEpoch.isCurrent(epoch)) {
+            return notifications.value
+          }
           if (error instanceof V2HttpError && error.status === 400 && error.code === 'INVALID_ARGUMENT') {
             // 丢弃失效游标并单次从首页重建（省略 cursor）
+            const rebuildGen = ++notificationsGen
             notificationsNextCursor.value = null
             notificationsHasMore.value = false
             const rebuilt = await ctx.api.listNotifications({ limit }, epoch)
             ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Contacts.loadMoreNotifications.rebuild')
+            if (rebuildGen !== notificationsGen) {
+              return notifications.value
+            }
             notifications.value = mergeNotificationsByVersion(notifications.value, rebuilt.data.items)
             notificationsNextCursor.value = rebuilt.data.nextCursor
             notificationsHasMore.value = rebuilt.data.nextCursor !== null
+            const rebuildActorIds = rebuilt.data.items.map((item) => item.actorId).filter(Boolean)
+            if (rebuildActorIds.length > 0) {
+              void resolveUsers(rebuildActorIds, epoch).catch(() => {})
+            }
             return notifications.value
           }
           throw error
         }
 
         ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Contacts.loadMoreNotifications')
+        // 并发 refreshNotifications 已接管分页代次：丢弃过期分页响应与游标
+        if (myGen !== notificationsGen) {
+          return notifications.value
+        }
+
         notifications.value = mergeNotificationsByVersion(notifications.value, resp.data.items)
         notificationsNextCursor.value = resp.data.nextCursor
         notificationsHasMore.value = resp.data.nextCursor !== null
@@ -343,7 +406,9 @@ export const useV2ContactsStore = defineStore(
         if (error instanceof SessionEpochStaleError) return []
         throw error
       } finally {
-        loadingNotifications.value = false
+        if (myLoadSeq === notificationsLoadSeq && ctx.platform.sessionEpoch.isCurrent(epoch)) {
+          loadingNotifications.value = false
+        }
       }
     }
 
@@ -370,6 +435,7 @@ export const useV2ContactsStore = defineStore(
       const ctx = getV2CoreContext()
       if (!ctx.platform.sessionEpoch.isCurrent(epoch)) return
       await refreshNotifications(epoch)
+      if (!ctx.platform.sessionEpoch.isCurrent(epoch)) return
       if (payload.status === 'ACCEPTED') {
         await syncContacts(epoch)
       }
@@ -405,6 +471,10 @@ export const useV2ContactsStore = defineStore(
     }
 
     const reset = () => {
+      contactsSyncGen += 1
+      searchGen += 1
+      notificationsGen += 1
+      notificationsLoadSeq += 1
       contacts.value = []
       usersById.value = {}
       searchResults.value = []
@@ -417,6 +487,8 @@ export const useV2ContactsStore = defineStore(
       loadingNotifications.value = false
       searchingUsers.value = false
     }
+
+    registerV2EpochResetHandler(reset)
 
     return {
       contacts,

@@ -208,17 +208,29 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 import { useV2ContactsStore } from '@/v2/core/stores/contacts'
+import { useV2SessionStore } from '@/v2/core/stores/session'
 import type { ContactRequestDecision } from '@/v2/core/types'
 
 defineEmits<(e: 'start-direct', peerUserId: string) => void>()
 
+const sessionStore = useV2SessionStore()
 const contactsStore = useV2ContactsStore()
 const searchQuery = ref('')
 const greeting = ref('')
 const feedback = ref<string | null>(null)
 const remarkDrafts = ref<Record<string, string>>({})
+
+watch(
+  () => sessionStore.sessionEpoch,
+  () => {
+    searchQuery.value = ''
+    greeting.value = ''
+    feedback.value = null
+    remarkDrafts.value = {}
+  }
+)
 
 const resolveActorLabel = (actorId: string): string => {
   const user = contactsStore.usersById[actorId]

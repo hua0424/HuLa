@@ -33,21 +33,66 @@ export interface V2ApiClientOptions {
   evidence?: M1EvidenceRecorder
 }
 
+const TRAVERSAL_SEGMENT_RE = /(^|\/)\.\.(\/|$)|%2e%2e/i
+
+function hasControlOrBackslash(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i)
+    if (code <= 0x1f || code === 0x7f || code === 0x5c) {
+      return true
+    }
+  }
+  return false
+}
+
 /**
- * 解析持久化头像展示 URL：
- * - H5 下保留根相对路径 `/api/v2/assets/avatars/...`
- * - 原生端（Windows / Android）将相对路径补全到当前部署的 HTTP(S) 基址
+ * 解析并白名单校验头像展示 URL（P0-3）：
+ * - 仅放行显式白名单：
+ *   1) 单斜杠相对路径 `/...`（拒绝 `//evil` 协议相对 URL 与 `..` 路径穿越）
+ *   2) `http://` / `https://`（不含 userinfo）
+ *   3) `blob:`（仅 `blob:https?://` 或 `blob:null/`，拒绝 `blob:javascript:`）
+ *   4) `asset:`（仅 Tauri `asset://localhost/...` 且不含 `..`）
+ * - 其余一切协议（`javascript:`、`data:`、`file:`、`vbscript:`、未知协议、裸路径等）一律返回 `null`
  */
 export function resolveAvatarDisplayUrl(avatarUrl: string | null | undefined, apiBaseUrl: string): string | null {
-  const trimmed = avatarUrl?.trim()
-  if (!trimmed) return null
-  if (/^https?:\/\//i.test(trimmed) || trimmed.startsWith('blob:') || trimmed.startsWith('asset:')) {
-    return trimmed
+  if (typeof avatarUrl !== 'string') return null
+  const trimmed = avatarUrl.trim()
+  if (!trimmed || hasControlOrBackslash(trimmed)) return null
+
+  // 拒绝协议相对 URL（//evil.example/x.png）
+  if (trimmed.startsWith('//')) {
+    return null
   }
+
+  // 单斜杠相对路径（如 /api/v2/assets/avatars/...）
   if (trimmed.startsWith('/')) {
+    if (TRAVERSAL_SEGMENT_RE.test(trimmed)) {
+      return null
+    }
     return resolveV2ApiUrl(apiBaseUrl, trimmed)
   }
-  return trimmed
+
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed)
+      if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || parsed.username || parsed.password) {
+        return null
+      }
+      return parsed.toString()
+    } catch {
+      return null
+    }
+  }
+
+  if (/^blob:(https?:\/\/|null\/)/i.test(trimmed)) {
+    return trimmed
+  }
+
+  if (/^asset:\/\/localhost\//i.test(trimmed) && !TRAVERSAL_SEGMENT_RE.test(trimmed)) {
+    return trimmed
+  }
+
+  return null
 }
 
 export function createV2ApiClient(options: V2ApiClientOptions) {

@@ -93,6 +93,8 @@ export function createWebWsPort(options: CreateWebWsPortOptions): WsPort {
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null
   let consecutiveAuthFailures = 0
   let stopReconnectForEpoch = false
+  let connectSeq = 0
+  let inFlightConnect: { epoch: number; seq: number; promise: Promise<void> } | null = null
 
   const frameListeners = new Set<(frame: V2WsFrame, epoch: number) => void>()
   const stateListeners = new Set<(next: WsState, epoch: number) => void>()
@@ -150,14 +152,32 @@ export function createWebWsPort(options: CreateWebWsPortOptions): WsPort {
       if (!options.sessionEpoch.isCurrent(epoch) || stopReconnectForEpoch) {
         return
       }
-      void connectInternal(epoch).catch(() => {
+      void startSingleFlightConnect(epoch).catch(() => {
         // HTTP 401 已在 connectInternal 中停止重连并交由 HttpPort.onUnauthorized 处理
       })
     }, safeDelayMs)
   }
 
+  const startSingleFlightConnect = async (epoch: number): Promise<void> => {
+    options.sessionEpoch.assertCurrent(epoch, 'webWs.connect')
+    if (inFlightConnect && inFlightConnect.epoch === epoch) {
+      return await inFlightConnect.promise
+    }
+    const pending = connectInternal(epoch)
+    const tracker = { epoch, seq: connectSeq, promise: pending }
+    inFlightConnect = tracker
+    try {
+      await pending
+    } finally {
+      if (inFlightConnect === tracker) {
+        inFlightConnect = null
+      }
+    }
+  }
+
   const connectInternal = async (epoch: number): Promise<void> => {
     options.sessionEpoch.assertCurrent(epoch, 'webWs.connect')
+    const attemptSeq = ++connectSeq
     clearTimers()
     closeCurrentSocket()
 
@@ -174,6 +194,9 @@ export function createWebWsPort(options: CreateWebWsPortOptions): WsPort {
       })
       ticket = resp.data.ticket
     } catch (error) {
+      if (attemptSeq !== connectSeq) {
+        return
+      }
       clearTimers()
       if (error instanceof V2HttpError && error.status === 401) {
         stopReconnectForEpoch = true
@@ -185,13 +208,17 @@ export function createWebWsPort(options: CreateWebWsPortOptions): WsPort {
     }
 
     options.sessionEpoch.assertCurrent(epoch, 'webWs.connect.afterTicket')
+    if (attemptSeq !== connectSeq || stopReconnectForEpoch) {
+      return
+    }
     const ws = wsFactory(resolveUrl())
     socket = ws
 
     let readyOnThisConn = false
     let authFailedOnThisConn = false
 
-    const isSocketActive = () => socket === ws && activeEpoch === epoch && options.sessionEpoch.isCurrent(epoch)
+    const isSocketActive = () =>
+      attemptSeq === connectSeq && socket === ws && activeEpoch === epoch && options.sessionEpoch.isCurrent(epoch)
 
     ws.onopen = () => {
       if (!isSocketActive()) {
@@ -300,6 +327,8 @@ export function createWebWsPort(options: CreateWebWsPortOptions): WsPort {
   }
 
   options.sessionEpoch.onChange((newEpoch) => {
+    connectSeq += 1
+    inFlightConnect = null
     clearTimers()
     stopReconnectForEpoch = true
     activeEpoch = null
@@ -314,13 +343,22 @@ export function createWebWsPort(options: CreateWebWsPortOptions): WsPort {
     },
 
     async connect(sessionEpoch: number): Promise<void> {
+      options.sessionEpoch.assertCurrent(sessionEpoch, 'webWs.connect')
+      if (inFlightConnect && inFlightConnect.epoch === sessionEpoch) {
+        return await inFlightConnect.promise
+      }
+      if (activeEpoch === sessionEpoch && socket && (state === 'READY' || state === 'AUTHENTICATING')) {
+        return
+      }
       clearTimers()
       stopReconnectForEpoch = false
       consecutiveAuthFailures = 0
-      await connectInternal(sessionEpoch)
+      await startSingleFlightConnect(sessionEpoch)
     },
 
     async disconnect(reason = 'manual_disconnect'): Promise<void> {
+      connectSeq += 1
+      inFlightConnect = null
       clearTimers()
       stopReconnectForEpoch = true
       const epoch = activeEpoch ?? options.sessionEpoch.current

@@ -1,16 +1,18 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
+import { resolveV2Endpoints } from '@/v2/config/deployment'
 import { resolveAvatarDisplayUrl } from '@/v2/core/api'
-import { bindV2CoreContext, getV2CoreContext } from '@/v2/core/context'
+import { bindV2CoreContext, getV2CoreContext, runV2EpochResetHandlersSync } from '@/v2/core/context'
 import type { M1EvidenceRecorder } from '@/v2/core/m1Evidence'
 import { V2_STORE_OPTIONS } from '@/v2/core/storeOptions'
+import { useV2ChatStore } from '@/v2/core/stores/chat'
+import { useV2ContactsStore } from '@/v2/core/stores/contacts'
 import type {
   ChatMessageFramePayload,
   ChatReadUpdatedFramePayload,
   NotificationsChangedFramePayload,
   RoomsChangedFramePayload
 } from '@/v2/core/types'
-import { resolveV2Endpoints } from '@/v2/config/deployment'
 import type { PlatformContainer } from '@/v2/platform'
 import type { LoginInput, LogoutReason, RegisterInput, V2Account, V2Session } from '@/v2/platform/contracts/auth'
 import type { PickedFile } from '@/v2/platform/contracts/file'
@@ -35,6 +37,8 @@ export const useV2SessionStore = defineStore(
     let unsubscribers: Array<() => void> = []
     let boundPlatform: PlatformContainer | null = null
     let hadReadyInCurrentEpoch = false
+    let authOpSeq = 0
+    let inFlightWsConnect: { epoch: number; promise: Promise<void> } | null = null
 
     const isAuthenticated = computed(() => status.value === 'authenticated' && session.value !== null)
     const currentAccount = computed<V2Account | null>(() => session.value?.account ?? null)
@@ -44,19 +48,38 @@ export const useV2SessionStore = defineStore(
       return resolveAvatarDisplayUrl(session.value?.account.avatarUrl, endpoints.apiBaseUrl)
     })
 
-    const clearAllAccountStores = async () => {
-      const { useV2ChatStore } = await import('@/v2/core/stores/chat')
-      const { useV2ContactsStore } = await import('@/v2/core/stores/contacts')
+    const clearAllAccountStateSync = () => {
+      const ctx = getV2CoreContext()
+      ctx.evidence.clear()
       useV2ChatStore().reset()
       useV2ContactsStore().reset()
+      runV2EpochResetHandlersSync()
+    }
+
+    const connectWsForEpoch = async (capturedEpoch: number): Promise<void> => {
+      const ctx = getV2CoreContext()
+      if (!ctx.platform.sessionEpoch.isCurrent(capturedEpoch)) return
+      if (inFlightWsConnect && inFlightWsConnect.epoch === capturedEpoch) {
+        return await inFlightWsConnect.promise
+      }
+      const promise = ctx.platform.ws.connect(capturedEpoch).catch(() => {
+        // WS 失败（如 Redis 短时不可用 503）不影响 HTTP 历史读取与发消息
+      })
+      const entry = { epoch: capturedEpoch, promise }
+      inFlightWsConnect = entry
+      try {
+        await promise
+      } finally {
+        if (inFlightWsConnect === entry) {
+          inFlightWsConnect = null
+        }
+      }
     }
 
     const hydrateAndSyncAuthenticatedState = async (capturedEpoch: number) => {
       const ctx = getV2CoreContext()
       if (!ctx.platform.sessionEpoch.isCurrent(capturedEpoch)) return
 
-      const { useV2ChatStore } = await import('@/v2/core/stores/chat')
-      const { useV2ContactsStore } = await import('@/v2/core/stores/contacts')
       const chatStore = useV2ChatStore()
       const contactsStore = useV2ContactsStore()
 
@@ -73,9 +96,7 @@ export const useV2SessionStore = defineStore(
         contactsStore.syncBlocks(capturedEpoch)
       ])
 
-      await ctx.platform.ws.connect(capturedEpoch).catch(() => {
-        // WS 失败（如 Redis 短时不可用 503）不影响 HTTP 历史读取与发消息
-      })
+      await connectWsForEpoch(capturedEpoch)
     }
 
     const handleWsFrame = (frame: V2WsFrame, epoch: number) => {
@@ -93,14 +114,10 @@ export const useV2SessionStore = defineStore(
         const isReconnectReady = hadReadyInCurrentEpoch
         hadReadyInCurrentEpoch = true
         if (isReconnectReady) {
-          void (async () => {
-            const { useV2ChatStore } = await import('@/v2/core/stores/chat')
-            const { useV2ContactsStore } = await import('@/v2/core/stores/contacts')
-            await Promise.allSettled([
-              useV2ChatStore().resyncAfterReconnect(epoch),
-              useV2ContactsStore().refreshNotifications(epoch)
-            ])
-          })()
+          void Promise.allSettled([
+            useV2ChatStore().resyncAfterReconnect(epoch),
+            useV2ContactsStore().refreshNotifications(epoch)
+          ])
         }
         return
       }
@@ -136,9 +153,7 @@ export const useV2SessionStore = defineStore(
             seq: payload.message.seq,
             ...(payload.message.clientMessageId ? { clientMessageId: payload.message.clientMessageId } : {})
           })
-          void import('@/v2/core/stores/chat').then(({ useV2ChatStore }) =>
-            useV2ChatStore().handleIncomingMessage(payload, epoch)
-          )
+          void useV2ChatStore().handleIncomingMessage(payload, epoch)
         }
         return
       }
@@ -146,9 +161,7 @@ export const useV2SessionStore = defineStore(
       if (frame.type === 'chat.read.updated') {
         const payload = frame.payload as ChatReadUpdatedFramePayload
         if (payload?.roomId && payload?.readSeq) {
-          void import('@/v2/core/stores/chat').then(({ useV2ChatStore }) =>
-            useV2ChatStore().handleReadUpdated(payload, epoch)
-          )
+          void useV2ChatStore().handleReadUpdated(payload, epoch)
         }
         return
       }
@@ -156,18 +169,14 @@ export const useV2SessionStore = defineStore(
       if (frame.type === 'rooms.changed') {
         const payload = frame.payload as RoomsChangedFramePayload
         if (payload?.roomId) {
-          void import('@/v2/core/stores/chat').then(({ useV2ChatStore }) =>
-            useV2ChatStore().handleRoomsChanged(payload, epoch)
-          )
+          void useV2ChatStore().handleRoomsChanged(payload, epoch)
         }
         return
       }
 
       if (frame.type === 'notifications.changed') {
         const payload = frame.payload as NotificationsChangedFramePayload
-        void import('@/v2/core/stores/contacts').then(({ useV2ContactsStore }) =>
-          useV2ContactsStore().handleNotificationsChanged(payload, epoch)
-        )
+        void useV2ContactsStore().handleNotificationsChanged(payload, epoch)
       }
     }
 
@@ -177,6 +186,7 @@ export const useV2SessionStore = defineStore(
       }
       unsubscribers = []
       boundPlatform = null
+      inFlightWsConnect = null
     }
 
     const bindPlatform = (platform?: PlatformContainer, evidence?: M1EvidenceRecorder) => {
@@ -190,12 +200,15 @@ export const useV2SessionStore = defineStore(
       sessionEpoch.value = ctx.platform.sessionEpoch.current
       wsState.value = ctx.platform.ws.getState()
 
+      // P0-1：切号/登出/401/被踢时在同步回调内立即清空所有内存 store、证据缓冲并撤 ObjectURL，
+      // 绝不走异步 import() 导致与新账号水合竞态。
       const unsubEpoch = ctx.platform.sessionEpoch.onChange((nextEpoch, reason) => {
         sessionEpoch.value = nextEpoch
         connectionEpoch.value = null
         hadReadyInCurrentEpoch = false
+        inFlightWsConnect = null
         ctx.platform.file.revokeAllObjectUrls()
-        void clearAllAccountStores()
+        clearAllAccountStateSync()
         if (reason?.includes('expired')) {
           notice.value = {
             code: 'AUTH_EXPIRED',
@@ -243,24 +256,36 @@ export const useV2SessionStore = defineStore(
       return ctx
     }
 
-    const restoreSession = async (): Promise<V2Session | null> => {
+    const restoreSession = async (options?: { openDesktopHomeWindow?: boolean }): Promise<V2Session | null> => {
       const ctx = bindPlatform()
+      const opSeq = ++authOpSeq
       status.value = 'restoring'
       lastError.value = null
       try {
         const restored = await ctx.platform.auth.restoreSession()
-        if (!restored) {
-          session.value = null
-          status.value = 'unauthenticated'
+        if (opSeq !== authOpSeq) {
+          return null
+        }
+        if (!restored || !ctx.platform.sessionEpoch.isCurrent(restored.sessionEpoch)) {
+          if (opSeq === authOpSeq && !ctx.platform.auth.getSession()) {
+            session.value = null
+            status.value = 'unauthenticated'
+          }
           return null
         }
         session.value = restored
         sessionEpoch.value = restored.sessionEpoch
         status.value = 'authenticated'
         await hydrateAndSyncAuthenticatedState(restored.sessionEpoch)
+        if (!ctx.platform.sessionEpoch.isCurrent(restored.sessionEpoch) || opSeq !== authOpSeq) {
+          return null
+        }
+        if (options?.openDesktopHomeWindow && ctx.platform.runtime.isWindows) {
+          await ctx.platform.window.openHomeAndCloseLogin().catch(() => {})
+        }
         return restored
       } catch (error) {
-        if (error instanceof SessionEpochStaleError) {
+        if (error instanceof SessionEpochStaleError || opSeq !== authOpSeq) {
           return null
         }
         session.value = null
@@ -272,24 +297,34 @@ export const useV2SessionStore = defineStore(
 
     const login = async (input: LoginInput, options?: { openDesktopHomeWindow?: boolean }): Promise<V2Session> => {
       const ctx = bindPlatform()
+      const opSeq = ++authOpSeq
       busy.value = true
       lastError.value = null
       try {
         const loggedIn = await ctx.platform.auth.login(input)
+        ctx.platform.sessionEpoch.assertCurrent(loggedIn.sessionEpoch, 'v2Session.login.afterAuth')
+        if (opSeq !== authOpSeq) {
+          throw new SessionEpochStaleError(loggedIn.sessionEpoch, ctx.platform.sessionEpoch.current, 'v2Session.login')
+        }
         session.value = loggedIn
         sessionEpoch.value = loggedIn.sessionEpoch
         status.value = 'authenticated'
         notice.value = null
         await hydrateAndSyncAuthenticatedState(loggedIn.sessionEpoch)
+        ctx.platform.sessionEpoch.assertCurrent(loggedIn.sessionEpoch, 'v2Session.login.afterHydrate')
         if (options?.openDesktopHomeWindow && ctx.platform.runtime.isWindows) {
           await ctx.platform.window.openHomeAndCloseLogin().catch(() => {})
         }
         return loggedIn
       } catch (error) {
-        lastError.value = error instanceof V2HttpError ? `${error.code}: ${error.message}` : String(error)
+        if (opSeq === authOpSeq) {
+          lastError.value = error instanceof V2HttpError ? `${error.code}: ${error.message}` : String(error)
+        }
         throw error
       } finally {
-        busy.value = false
+        if (opSeq === authOpSeq) {
+          busy.value = false
+        }
       }
     }
 
@@ -298,32 +333,42 @@ export const useV2SessionStore = defineStore(
       if (!ctx.platform.auth.register) {
         throw new Error('当前平台未实现注册接口')
       }
+      const opSeq = ++authOpSeq
       busy.value = true
       lastError.value = null
       try {
         return await ctx.platform.auth.register(input)
       } catch (error) {
-        lastError.value = error instanceof V2HttpError ? `${error.code}: ${error.message}` : String(error)
+        if (opSeq === authOpSeq) {
+          lastError.value = error instanceof V2HttpError ? `${error.code}: ${error.message}` : String(error)
+        }
         throw error
       } finally {
-        busy.value = false
+        if (opSeq === authOpSeq) {
+          busy.value = false
+        }
       }
     }
 
-    const logout = async (reason: LogoutReason = 'user'): Promise<void> => {
+    const logout = async (reason: LogoutReason = 'user', logoutNotice?: WindowNotice): Promise<void> => {
       const ctx = bindPlatform()
+      const opSeq = ++authOpSeq
       busy.value = true
       lastError.value = null
       try {
-        await ctx.platform.auth.logout(reason)
-        session.value = null
-        sessionEpoch.value = ctx.platform.sessionEpoch.current
-        wsState.value = 'DISCONNECTED'
-        connectionEpoch.value = null
-        status.value = 'unauthenticated'
-        await clearAllAccountStores()
+        await ctx.platform.auth.logout(reason, logoutNotice)
+        if (opSeq === authOpSeq) {
+          session.value = null
+          sessionEpoch.value = ctx.platform.sessionEpoch.current
+          wsState.value = 'DISCONNECTED'
+          connectionEpoch.value = null
+          status.value = 'unauthenticated'
+          clearAllAccountStateSync()
+        }
       } finally {
-        busy.value = false
+        if (opSeq === authOpSeq) {
+          busy.value = false
+        }
       }
     }
 
@@ -361,19 +406,21 @@ export const useV2SessionStore = defineStore(
       const ctx = bindPlatform()
       const epoch = ctx.platform.sessionEpoch.current
       await ctx.api.changePassword({ oldPassword, newPassword }, epoch)
+      ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Session.changePassword')
       // #537 服务端 PUT /api/v2/me/password 会吊销全部会话并清除 H5 Cookie，本地立即退出并提示重新登录
-      notice.value = {
+      const passwordNotice: WindowNotice = {
         code: 'PASSWORD_CHANGED',
         message: '密码已修改，全部会话已失效，请使用新密码重新登录',
         level: 'info'
       }
-      await logout('switch')
+      notice.value = passwordNotice
+      await logout('switch', passwordNotice)
     }
 
     const connectWs = async (): Promise<void> => {
       const ctx = bindPlatform()
       if (!session.value) return
-      await ctx.platform.ws.connect(ctx.platform.sessionEpoch.current)
+      await connectWsForEpoch(ctx.platform.sessionEpoch.current)
     }
 
     const setNotice = (next: WindowNotice | null) => {
@@ -391,6 +438,8 @@ export const useV2SessionStore = defineStore(
       busy.value = false
       lastError.value = null
       hadReadyInCurrentEpoch = false
+      authOpSeq = 0
+      inFlightWsConnect = null
     }
 
     return {

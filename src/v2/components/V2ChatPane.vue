@@ -137,7 +137,7 @@
 </template>
 
 <script setup lang="ts">
-import { nextTick, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { createImeComposerGuard } from '@/v2/core/ime'
 import type { V2RoomView, V2TimelineItem } from '@/v2/core/types'
 
@@ -163,6 +163,8 @@ const draft = ref('')
 const scrollContainerRef = ref<HTMLElement | null>(null)
 const imeGuard = createImeComposerGuard()
 
+const lastTailKey = computed(() => (props.timeline.length > 0 ? props.timeline[props.timeline.length - 1].key : null))
+
 const scrollToBottom = async () => {
   await nextTick()
   const el = scrollContainerRef.value
@@ -171,15 +173,46 @@ const scrollToBottom = async () => {
   }
 }
 
+const preserveScrollAnchor = async (prevScrollHeight: number, prevScrollTop: number) => {
+  await nextTick()
+  const el = scrollContainerRef.value
+  if (el) {
+    const delta = el.scrollHeight - prevScrollHeight
+    if (delta > 0) {
+      el.scrollTop = prevScrollTop + delta
+    }
+  }
+}
+
 watch(
-  () => [props.room?.roomId, props.timeline.length],
-  ([nextRoom, nextLen], [prevRoom, prevLen]) => {
-    if (!nextRoom) return
+  () => [props.room?.roomId ?? null, lastTailKey.value, props.timeline.length] as const,
+  ([nextRoom, nextTailKey, nextLen], [prevRoom, prevTailKey, prevLen]) => {
+    if (!nextRoom) {
+      draft.value = ''
+      return
+    }
     const switchedRoom = nextRoom !== prevRoom
-    const appended = typeof nextLen === 'number' && typeof prevLen === 'number' && nextLen > prevLen
-    if (switchedRoom || appended) {
+    if (switchedRoom) {
+      draft.value = ''
+      void scrollToBottom()
+      // 仅当新切入会话已渲染出可见消息时才触发已读，避免消息尚未加载且用户立刻切走时误标旧房已读
+      if (nextLen > 0) {
+        emit('mark-read')
+      }
+      return
+    }
+    const tailChanged = nextTailKey !== prevTailKey && nextTailKey !== null
+    if (tailChanged) {
       void scrollToBottom()
       emit('mark-read')
+      return
+    }
+    // 向上加载更早历史（列表前插，尾部最新消息未变）：保持当前滚动锚点，严禁拽回底部或误触发 mark-read
+    if (typeof prevLen === 'number' && nextLen > prevLen) {
+      const el = scrollContainerRef.value
+      if (el) {
+        void preserveScrollAnchor(el.scrollHeight, el.scrollTop)
+      }
     }
   }
 )

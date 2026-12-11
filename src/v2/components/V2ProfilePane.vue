@@ -38,11 +38,12 @@
       <div class="flex flex-wrap gap-8px">
         <button
           type="button"
-          class="px-10px py-6px rounded-6px border border-solid border-#d1d5db bg-#ffffff text-12px cursor-pointer"
+          class="px-10px py-6px rounded-6px border border-solid border-#d1d5db bg-#ffffff text-12px cursor-pointer disabled:opacity-50"
           data-testid="v2-profile-upload-avatar"
           aria-label="上传新头像"
+          :disabled="avatarBusy"
           @click="triggerAvatarPick">
-          上传头像 (≤2 MiB)
+          {{ avatarBusy ? '选择中...' : '上传头像 (≤2 MiB)' }}
         </button>
         <button
           type="button"
@@ -143,6 +144,18 @@ const displayNameInput = ref(sessionStore.currentAccount?.displayName ?? '')
 const oldPassword = ref('')
 const newPassword = ref('')
 const feedback = ref<string | null>(null)
+const avatarBusy = ref(false)
+
+watch(
+  () => sessionStore.sessionEpoch,
+  () => {
+    displayNameInput.value = sessionStore.currentAccount?.displayName ?? ''
+    oldPassword.value = ''
+    newPassword.value = ''
+    feedback.value = null
+    avatarBusy.value = false
+  }
+)
 
 watch(
   () => sessionStore.currentAccount?.displayName,
@@ -162,7 +175,9 @@ const saveDisplayName = async () => {
 }
 
 const triggerAvatarPick = async () => {
+  if (avatarBusy.value) return
   feedback.value = null
+  avatarBusy.value = true
   try {
     const ctx = getV2CoreContext()
     const files = await ctx.platform.file.pickFiles({
@@ -175,6 +190,8 @@ const triggerAvatarPick = async () => {
     feedback.value = '头像已更新'
   } catch (error) {
     feedback.value = error instanceof Error ? error.message : String(error)
+  } finally {
+    avatarBusy.value = false
   }
 }
 

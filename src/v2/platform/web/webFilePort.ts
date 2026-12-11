@@ -15,6 +15,7 @@ import type { CsrfSessionSnapshot } from '@/v2/platform/web/webHttpPort'
 import type { WebStoragePort } from '@/v2/platform/web/webStoragePort'
 
 export const DEFAULT_WEB_UPLOAD_TIMEOUT_MS = 10 * 60 * 1000
+export const DEFAULT_PICKER_CANCEL_FALLBACK_MS = 300
 
 export interface CreateWebFilePortOptions {
   apiBaseUrl?: string
@@ -27,6 +28,7 @@ export interface CreateWebFilePortOptions {
   onCsrfRecoveryMismatch?: (reason: 'mismatch' | 'expired', epoch: number) => void | Promise<void>
   onUnauthorized?: (err: V2HttpError, epoch: number) => void
   uploadTimeoutMs?: number
+  pickerCancelFallbackMs?: number
   fetchImpl?: typeof fetch
   createXhr?: () => XMLHttpRequest
 }
@@ -36,6 +38,7 @@ export function createWebFilePort(options: CreateWebFilePortOptions): FilePort {
   const fetchFn: typeof fetch = options.fetchImpl ?? ((...args) => globalThis.fetch(...args))
   const createXhr = options.createXhr ?? (() => new XMLHttpRequest())
   const uploadTimeoutMs = options.uploadTimeoutMs ?? DEFAULT_WEB_UPLOAD_TIMEOUT_MS
+  const pickerCancelFallbackMs = options.pickerCancelFallbackMs ?? DEFAULT_PICKER_CANCEL_FALLBACK_MS
 
   const createAbortError = (message = '传输已取消'): Error => {
     if (typeof DOMException !== 'undefined') {
@@ -310,15 +313,63 @@ export function createWebFilePort(options: CreateWebFilePortOptions): FilePort {
         const input = document.createElement('input')
         input.type = 'file'
         input.multiple = Boolean(pickOptions.multiple)
+        input.style.display = 'none'
         if (pickOptions.accept === 'image') {
           input.accept = 'image/*'
         }
-        input.onchange = () => {
+
+        let settled = false
+        let focusFallbackTimer: ReturnType<typeof setTimeout> | null = null
+
+        const cleanup = () => {
+          if (focusFallbackTimer !== null) {
+            clearTimeout(focusFallbackTimer)
+            focusFallbackTimer = null
+          }
+          input.removeEventListener('change', onChange)
+          input.removeEventListener('cancel', onCancel)
+          if (typeof window !== 'undefined') {
+            window.removeEventListener('focus', onWindowFocus)
+          }
+          unsubEpoch()
+          input.remove()
+        }
+
+        const finishResolve = (files: PickedFile[]) => {
+          if (settled) return
+          settled = true
+          cleanup()
+          resolve(files)
+        }
+
+        const finishReject = (err: Error) => {
+          if (settled) return
+          settled = true
+          cleanup()
+          reject(err)
+        }
+
+        const onCancel = () => {
+          finishResolve([])
+        }
+
+        const onWindowFocus = () => {
+          // 兼容未派发 cancel 事件的浏览器：窗口重获焦点后若短时间内无 change，视为取消并返回 []
+          if (settled || focusFallbackTimer !== null) return
+          focusFallbackTimer = setTimeout(() => {
+            focusFallbackTimer = null
+            if (!settled && (!input.files || input.files.length === 0)) {
+              finishResolve([])
+            }
+          }, pickerCancelFallbackMs)
+        }
+
+        const onChange = () => {
           const files = Array.from(input.files ?? [])
           const picked: PickedFile[] = []
           for (const f of files) {
             if (f.size > pickOptions.maxBytes) {
-              reject(
+              finishReject(
                 new V2HttpError(
                   400,
                   'INVALID_ARGUMENT',
@@ -336,7 +387,20 @@ export function createWebFilePort(options: CreateWebFilePortOptions): FilePort {
               webFile: f
             })
           }
-          resolve(picked)
+          finishResolve(picked)
+        }
+
+        const unsubEpoch = options.sessionEpoch.onChange(() => {
+          finishResolve([])
+        })
+
+        input.addEventListener('change', onChange, { once: true })
+        input.addEventListener('cancel', onCancel, { once: true })
+        if (typeof window !== 'undefined') {
+          window.addEventListener('focus', onWindowFocus)
+        }
+        if (document.body) {
+          document.body.appendChild(input)
         }
         input.click()
       })
