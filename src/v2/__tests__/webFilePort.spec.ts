@@ -499,4 +499,182 @@ describe('v2/platform/web/webFilePort (P0-4 cancel/timeout & P1-4 CSRF recovery)
 
     registry.dispose()
   })
+
+  it('P1-2: deduplicates uncached 50 MiB open/preview to strictly 1 fetch & 1 ObjectURL and aborts cleanly on cancel or epoch switch', async () => {
+    const sessionEpoch = new SessionEpochController()
+    const epoch1 = sessionEpoch.bump('login_a')
+    const { storage, putBlob } = createStubWebStorage()
+    // 模拟 50 MiB 大文件超预算或配额满降级：putBlob 返回 cached: false，getBlob 恒返回 null
+    putBlob.mockResolvedValue({ cached: false, evictedIds: [] })
+
+    let urlSeq = 0
+    const createObjectURL = vi.fn(() => `blob:dedupe_${++urlSeq}`)
+    const revokeObjectURL = vi.fn()
+    const registry = createObjectUrlRegistry({
+      sessionEpoch,
+      attachBeforeUnload: false,
+      urlApi: { createObjectURL, revokeObjectURL }
+    })
+
+    let resolveFetch!: (resp: Response) => void
+    const fetchImpl = vi.fn(
+      (_input: RequestInfo | URL, init?: RequestInit) =>
+        new Promise<Response>((resolve, reject) => {
+          resolveFetch = resolve
+          init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))
+        })
+    )
+
+    const filePort = createWebFilePort({
+      sessionEpoch,
+      storage,
+      objectUrlRegistry: registry,
+      getCsrfToken: () => 'csrf_a',
+      fetchImpl: fetchImpl as unknown as typeof fetch
+    })
+
+    // 1) 并发触发 resolveAttachmentPreviewUrl + openOrSaveAttachment -> 严格仅 1 次 HTTP GET 与 1 个 ObjectURL
+    const p1 = filePort.resolveAttachmentPreviewUrl({
+      attachmentId: 'att_50mib',
+      roomId: 'r1',
+      fileName: 'big50.bin',
+      contentType: 'application/octet-stream',
+      sessionEpoch: epoch1
+    })
+    const p2 = filePort.openOrSaveAttachment('att_50mib', epoch1)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+
+    resolveFetch(new Response(new Uint8Array([1, 2, 3, 4]), { status: 200 }))
+    const [res1] = await Promise.all([p1, p2])
+    expect(res1.localCached).toBe(false)
+    expect(res1.url).toBe('blob:dedupe_1')
+    expect(createObjectURL).toHaveBeenCalledTimes(1)
+
+    // 2) 顺序再次 openOrSaveAttachment（即使 IDB 未缓存）复用当前 epoch ObjectURL，绝不二次 fetch
+    await filePort.openOrSaveAttachment('att_50mib', epoch1)
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+    expect(createObjectURL).toHaveBeenCalledTimes(1)
+
+    // 3) revokeAllObjectUrls 清空缓存，但显式取消新下载时零 IDB 写入、零 ObjectURL 创建
+    filePort.revokeAllObjectUrls()
+    expect(registry.size()).toBe(0)
+    putBlob.mockClear()
+    createObjectURL.mockClear()
+
+    let cancelFetchSignal: AbortSignal | undefined
+    const cancelFetchImpl = vi.fn(
+      (_input: RequestInfo | URL, init?: RequestInit) =>
+        new Promise<Response>((_res, rej) => {
+          cancelFetchSignal = init?.signal ?? undefined
+          cancelFetchSignal?.addEventListener('abort', () => rej(new DOMException('aborted', 'AbortError')))
+        })
+    )
+    const filePortCancel = createWebFilePort({
+      sessionEpoch,
+      storage,
+      objectUrlRegistry: registry,
+      getCsrfToken: () => 'csrf_a',
+      fetchImpl: cancelFetchImpl as unknown as typeof fetch
+    })
+    const ctrl = new AbortController()
+    const openCanceled = filePortCancel.openOrSaveAttachment('att_cancel_open', epoch1, ctrl.signal)
+    await Promise.resolve()
+    await Promise.resolve()
+    ctrl.abort()
+    await expect(openCanceled).rejects.toMatchObject({ name: 'AbortError' })
+    expect(cancelFetchSignal?.aborted).toBe(true)
+    expect(putBlob).not.toHaveBeenCalled()
+    expect(createObjectURL).not.toHaveBeenCalled()
+
+    // 4) 切号（sessionEpoch 递增）立即中止在途 openOrSaveAttachment
+    let epochFetchSignal: AbortSignal | undefined
+    const epochFetchImpl = vi.fn(
+      (_input: RequestInfo | URL, init?: RequestInit) =>
+        new Promise<Response>((_res, rej) => {
+          epochFetchSignal = init?.signal ?? undefined
+          epochFetchSignal?.addEventListener('abort', () => rej(new DOMException('aborted', 'AbortError')))
+        })
+    )
+    const filePortEpoch = createWebFilePort({
+      sessionEpoch,
+      storage,
+      objectUrlRegistry: registry,
+      getCsrfToken: () => 'csrf_a',
+      fetchImpl: epochFetchImpl as unknown as typeof fetch
+    })
+    const openEpoch = filePortEpoch.openOrSaveAttachment('att_epoch_open', epoch1)
+    await Promise.resolve()
+    await Promise.resolve()
+    sessionEpoch.bump('switch_account_b')
+    await expect(openEpoch).rejects.toBeInstanceOf(SessionEpochStaleError)
+    expect(epochFetchSignal?.aborted).toBe(true)
+    expect(putBlob).not.toHaveBeenCalled()
+    expect(createObjectURL).not.toHaveBeenCalled()
+
+    registry.dispose()
+  })
+
+  it('P2-1 & P2-6: maps non-JSON 413 upload error to ATTACHMENT_TOO_LARGE and rejects mismatched expectedSha256 before caching', async () => {
+    const sessionEpoch = new SessionEpochController()
+    const epoch1 = sessionEpoch.bump('login_a')
+    const { storage, putBlob, upsertAttachmentMeta } = createStubWebStorage()
+    const createObjectURL = vi.fn(() => 'blob:bad')
+    const registry = createObjectUrlRegistry({
+      sessionEpoch,
+      attachBeforeUnload: false,
+      urlApi: { createObjectURL, revokeObjectURL: () => {} }
+    })
+
+    const { factory } = createFakeXhrFactory((xhr) => {
+      queueMicrotask(() => {
+        xhr.status = 413
+        xhr.responseText = '<html>413 Request Entity Too Large</html>'
+        xhr.onload?.()
+      })
+    })
+    const fetchImpl = vi.fn(async () => new Response('tampered-bytes', { status: 200 }))
+
+    const filePort = createWebFilePort({
+      sessionEpoch,
+      storage,
+      objectUrlRegistry: registry,
+      getCsrfToken: () => 'csrf_a',
+      createXhr: factory,
+      fetchImpl: fetchImpl as unknown as typeof fetch
+    })
+
+    // P2-1: 非 JSON 413 兜底归一为 ATTACHMENT_TOO_LARGE
+    await expect(
+      filePort.uploadRoomAttachment({
+        roomId: 'r1',
+        file: {
+          id: 'f_413',
+          name: 'big.bin',
+          mimeType: 'application/octet-stream',
+          byteSize: 1024,
+          webFile: new File([new Uint8Array(1024)], 'big.bin')
+        },
+        sessionEpoch: epoch1
+      })
+    ).rejects.toMatchObject({ status: 413, code: 'ATTACHMENT_TOO_LARGE' })
+
+    // P2-6: expectedSha256 不一致时拒绝落库、不创建 ObjectURL
+    await expect(
+      filePort.resolveAttachmentPreviewUrl({
+        attachmentId: 'att_bad_sha',
+        roomId: 'r1',
+        fileName: 'doc.txt',
+        contentType: 'text/plain',
+        expectedSha256: '0'.repeat(64),
+        sessionEpoch: epoch1
+      })
+    ).rejects.toThrow(/DOWNLOAD_SHA256_MISMATCH/)
+    expect(putBlob).not.toHaveBeenCalled()
+    expect(upsertAttachmentMeta).not.toHaveBeenCalled()
+    expect(createObjectURL).not.toHaveBeenCalled()
+
+    registry.dispose()
+  })
 })

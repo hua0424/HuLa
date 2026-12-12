@@ -50,13 +50,16 @@
           class="px-10px py-4px rounded-6px bg-#0f766e text-#ffffff border-0 text-12px cursor-pointer disabled:opacity-50"
           data-testid="v2-create-group-submit"
           aria-label="确认创建群聊"
-          :disabled="!groupName.trim() || creatingGroup"
+          :disabled="!groupName.trim() || Boolean(props.creatingGroup)"
           @click="submitCreateGroup">
-          {{ creatingGroup ? '创建中...' : '创建群聊' }}
+          {{ props.creatingGroup ? '创建中...' : '创建群聊' }}
         </button>
       </div>
-      <div v-if="createError" class="text-11px text-#dc2626" data-testid="v2-create-group-error">
-        {{ createError }}
+      <div
+        v-if="createError || props.createGroupError"
+        class="text-11px text-#dc2626"
+        data-testid="v2-create-group-error">
+        {{ createError || props.createGroupError }}
       </div>
     </div>
 
@@ -132,10 +135,12 @@ import { getV2CoreContext } from '@/v2/core/context'
 import type { V2RoomView } from '@/v2/core/types'
 import { MAX_AVATAR_BYTES, type PickedFile } from '@/v2/platform/contracts/file'
 
-defineProps<{
+const props = defineProps<{
   rooms: V2RoomView[]
   activeRoomId: string | null
   loading: boolean
+  creatingGroup?: boolean
+  createGroupError?: string | null
 }>()
 
 const emit = defineEmits<{
@@ -143,13 +148,12 @@ const emit = defineEmits<{
   (e: 'refresh'): void
   (e: 'toggle-pin', roomId: string, pinned: boolean): void
   (e: 'toggle-mute', roomId: string, muted: boolean): void
-  (e: 'create-group', input: { name: string; avatarFile?: PickedFile | null }): void
+  (e: 'create-group', input: { name: string; avatarFile?: PickedFile | null; onSuccess?: () => void }): void
 }>()
 
 const showCreateGroup = ref(false)
 const groupName = ref('')
 const selectedAvatar = ref<PickedFile | null>(null)
-const creatingGroup = ref(false)
 const createError = ref<string | null>(null)
 
 const pickGroupAvatar = async () => {
@@ -169,11 +173,16 @@ const pickGroupAvatar = async () => {
 
 const submitCreateGroup = () => {
   const name = groupName.value.trim()
-  if (!name) return
+  if (!name || props.creatingGroup) return
   createError.value = null
-  emit('create-group', { name, avatarFile: selectedAvatar.value })
-  groupName.value = ''
-  selectedAvatar.value = null
-  showCreateGroup.value = false
+  emit('create-group', {
+    name,
+    avatarFile: selectedAvatar.value,
+    onSuccess: () => {
+      groupName.value = ''
+      selectedAvatar.value = null
+      showCreateGroup.value = false
+    }
+  })
 }
 </script>

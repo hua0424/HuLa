@@ -3,6 +3,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import V2ChatPane from '@/v2/components/V2ChatPane.vue'
 import V2NotificationsPane from '@/v2/components/V2NotificationsPane.vue'
+import V2RoomList from '@/v2/components/V2RoomList.vue'
 import V2RoomSettingsPanel from '@/v2/components/V2RoomSettingsPanel.vue'
 import { resetV2CoreContextForTest } from '@/v2/core/context'
 import { useV2ChatStore } from '@/v2/core/stores/chat'
@@ -729,5 +730,440 @@ describe('v2 #541 M2 Group Chat, Preferences, Notifications, Attachments & Soft-
 
     wrapper.unmount()
     settingsWrapper.unmount()
+  })
+
+  it('P1-1: hides blocked user cached messages, masks third-party quotes and room previews while preserving T03 local history (self block & symmetric remote block)', async () => {
+    const platform = createPlatformContainer({ mode: 'mock', runtimePlatform: 'web' })
+    const sessionStore = useV2SessionStore()
+    const chatStore = useV2ChatStore()
+    const contactsStore = useV2ContactsStore()
+    sessionStore.bindPlatform(platform)
+
+    const m0SoftTrimmed: ServerMessageDto = {
+      messageId: 'm_0_trimmed',
+      seq: '1',
+      senderId: 'usr_alice_01',
+      senderType: 'HUMAN',
+      kind: 'TEXT',
+      body: { text: 'T03 软裁前的本地历史' },
+      mentions: [],
+      inReplyTo: null,
+      committedAt: '2026-12-12T08:00:00.000Z'
+    }
+    const m0bAlice: ServerMessageDto = {
+      messageId: 'm_0b_alice',
+      seq: '9',
+      senderId: 'usr_alice_01',
+      senderType: 'HUMAN',
+      kind: 'TEXT',
+      body: { text: '窗口内首条可见消息' },
+      mentions: [],
+      inReplyTo: null,
+      committedAt: '2026-12-12T08:09:00.000Z'
+    }
+    const m1BobSecret: ServerMessageDto = {
+      messageId: 'm_1_bob',
+      seq: '10',
+      senderId: 'usr_bob_02',
+      senderType: 'HUMAN',
+      kind: 'FILE',
+      body: {
+        attachmentId: 'att_bob_secret',
+        fileName: 'bob_confidential.pdf',
+        contentType: 'application/pdf',
+        byteSize: 2048,
+        sha256: 'c'.repeat(64),
+        expiresAt: '2026-12-15T00:00:00.000Z'
+      },
+      mentions: [],
+      inReplyTo: null,
+      committedAt: '2026-12-12T08:10:00.000Z'
+    }
+    const m2CharlieQuote: ServerMessageDto = {
+      messageId: 'm_2_charlie',
+      seq: '11',
+      senderId: 'usr_charlie_03',
+      senderType: 'HUMAN',
+      kind: 'TEXT',
+      body: { text: '查理引用了鲍勃的消息' },
+      mentions: [],
+      inReplyTo: 'm_1_bob',
+      committedAt: '2026-12-12T08:11:00.000Z'
+    }
+    const m3BobLatest: ServerMessageDto = {
+      messageId: 'm_3_bob',
+      seq: '12',
+      senderId: 'usr_bob_02',
+      senderType: 'HUMAN',
+      kind: 'TEXT',
+      body: { text: '鲍勃最新刷屏正文' },
+      mentions: [],
+      inReplyTo: null,
+      committedAt: '2026-12-12T08:12:00.000Z'
+    }
+
+    let selfBlockedBob = false
+    let remoteBlockedByBob = false
+
+    const makeCurrentRoomDto = (): RoomSummaryDto => {
+      const hidden = selfBlockedBob || remoteBlockedByBob
+      return makeGroupRoomSummary({
+        roomId: 'grp_blk',
+        name: '三人群',
+        roomLastSeq: '12',
+        readSeq: '12',
+        previewMessage: hidden ? m2CharlieQuote : m3BobLatest,
+        visibleUnreadCount: 0
+      })
+    }
+
+    platform.mockControls!.setHttpHandler((req) => {
+      if (req.method === 'GET' && req.path === '/api/v2/rooms') {
+        return { items: [makeCurrentRoomDto()], nextCursor: null }
+      }
+      if (req.method === 'GET' && req.path === '/api/v2/rooms/grp_blk/messages') {
+        const hidden = selfBlockedBob || remoteBlockedByBob
+        // 模拟服务端软裁（仅返回 seq>=9，不包含本地已缓存的 m0 seq=1）
+        const visible = hidden ? [m0bAlice, m2CharlieQuote] : [m0bAlice, m1BobSecret, m2CharlieQuote, m3BobLatest]
+        return {
+          roomId: 'grp_blk',
+          memberEpoch: '1',
+          membershipVersion: '1',
+          roomLastSeq: '12',
+          readSeq: '12',
+          messages: visible,
+          activeRuns: [],
+          hasMore: false
+        }
+      }
+      if (req.method === 'GET' && req.path === '/api/v2/rooms/grp_blk/members') {
+        return { roomId: 'grp_blk', membershipVersion: '1', items: [], nextCursor: null }
+      }
+      if (req.method === 'GET' && req.path === '/api/v2/blocks') {
+        return { items: selfBlockedBob ? [{ userId: 'usr_bob_02', blocked: true }] : [] }
+      }
+      if (req.method === 'PUT' && req.path === '/api/v2/blocks/usr_bob_02') {
+        selfBlockedBob = Boolean((req.body as { blocked?: boolean })?.blocked)
+        return { userId: 'usr_bob_02', blocked: selfBlockedBob }
+      }
+      if (req.method === 'GET' && req.path === '/api/v2/contacts') return { items: [], nextCursor: null }
+      if (req.method === 'GET' && req.path === '/api/v2/notifications') return { items: [], nextCursor: null }
+      if (req.method === 'POST' && req.path === '/api/v2/users/batch') return { users: {} }
+      return {}
+    })
+
+    await sessionStore.login({ username: 'alice', password: 'password123' })
+    await flushPromises()
+    const epoch = sessionStore.sessionEpoch
+
+    // 预置本地 T03 软裁历史 m0 (seq=1) 到本地持久化存储
+    await platform.storage.upsertMessages(
+      [
+        {
+          roomId: 'grp_blk',
+          messageId: m0SoftTrimmed.messageId,
+          seq: m0SoftTrimmed.seq,
+          senderId: m0SoftTrimmed.senderId,
+          senderType: m0SoftTrimmed.senderType,
+          kind: m0SoftTrimmed.kind,
+          bodyJson: JSON.stringify(m0SoftTrimmed.body),
+          mentionsJson: null,
+          inReplyTo: null,
+          clientMessageId: null,
+          committedAt: m0SoftTrimmed.committedAt
+        }
+      ],
+      epoch
+    )
+
+    await chatStore.selectRoom('grp_blk')
+    await flushPromises()
+
+    // 拉黑前：5 条消息均可见，会话预览为 Bob 最新刷屏
+    expect(chatStore.activeTimeline.map((i) => i.messageId)).toEqual([
+      'm_0_trimmed',
+      'm_0b_alice',
+      'm_1_bob',
+      'm_2_charlie',
+      'm_3_bob'
+    ])
+    expect(chatStore.sortedRooms[0].previewText).toBe('鲍勃最新刷屏正文')
+
+    // 场景 A：Alice 主动拉黑 Bob
+    await contactsStore.setBlocked('usr_bob_02', true)
+    await flushPromises()
+
+    // 1) Bob 缓存消息从时间线隐藏，Charlie 与 T03 软裁历史不受污染
+    expect(chatStore.activeTimeline.map((i) => i.messageId)).toEqual(['m_0_trimmed', 'm_0b_alice', 'm_2_charlie'])
+    // 2) 会话列表预览收敛为最新可见消息（Charlie），绝不泄露 Bob 正文
+    expect(chatStore.sortedRooms[0].previewText).toBe('查理引用了鲍勃的消息')
+    // 3) V2ChatPane 渲染验证：Bob 气泡隐藏，Charlie 引用栏降级占位且不泄露 Bob 文件名/正文
+    const paneWrapper = mount(V2ChatPane, {
+      props: {
+        room: chatStore.activeRoom,
+        timeline: chatStore.activeTimeline,
+        hasMore: false,
+        loadingHistory: false,
+        currentUserId: 'usr_alice_01',
+        blockedUserIds: chatStore.getEffectiveBlockedUserIds('grp_blk')
+      }
+    })
+    expect(paneWrapper.find('[data-testid="v2-msg-bubble-m_1_bob"]').exists()).toBe(false)
+    expect(paneWrapper.find('[data-testid="v2-msg-bubble-m_3_bob"]').exists()).toBe(false)
+    expect(paneWrapper.find('[data-testid="v2-msg-bubble-m_2_charlie"]').exists()).toBe(true)
+    const quoteText = paneWrapper.get('[data-testid="v2-msg-quote-m_2_charlie"]').text()
+    expect(quoteText).toContain('引用消息不可见或已裁剪')
+    expect(quoteText).not.toContain('bob_confidential.pdf')
+    expect(quoteText).not.toContain('usr_bob_02')
+    paneWrapper.unmount()
+
+    // 4) T03 不变量：底层本地存储完好保留全部 5 条（含 m0 与被隐藏的 m1/m3），绝未删除
+    const storedAfterBlock = await platform.storage.listRoomMessages({ roomId: 'grp_blk', limit: 50 }, epoch)
+    expect(storedAfterBlock.map((m) => m.messageId)).toEqual([
+      'm_0_trimmed',
+      'm_0b_alice',
+      'm_1_bob',
+      'm_2_charlie',
+      'm_3_bob'
+    ])
+
+    // 5) 解除拉黑 -> 本地缓存与引用预览完整恢复
+    await contactsStore.setBlocked('usr_bob_02', false)
+    await flushPromises()
+    expect(chatStore.activeTimeline.map((i) => i.messageId)).toEqual([
+      'm_0_trimmed',
+      'm_0b_alice',
+      'm_1_bob',
+      'm_2_charlie',
+      'm_3_bob'
+    ])
+    expect(chatStore.sortedRooms[0].previewText).toBe('鲍勃最新刷屏正文')
+
+    // 场景 B：对端 Bob 反向拉黑 Alice（Bob 不在 Alice 的 blockedUserIds 中），收到 WS rooms.changed(USER_BLOCKED)
+    remoteBlockedByBob = true
+    await chatStore.handleRoomsChanged({ roomId: 'grp_blk', reason: 'USER_BLOCKED' }, epoch)
+    await flushPromises()
+
+    expect(contactsStore.blockedUserIds).toEqual([])
+    expect(chatStore.activeTimeline.map((i) => i.messageId)).toEqual(['m_0_trimmed', 'm_0b_alice', 'm_2_charlie'])
+    expect(chatStore.sortedRooms[0].previewText).toBe('查理引用了鲍勃的消息')
+    // T03 < minServerSeq 的 m_0_trimmed 仍完整可读且未被删除
+    const storedAfterRemoteBlock = await platform.storage.listRoomMessages({ roomId: 'grp_blk', limit: 50 }, epoch)
+    expect(storedAfterRemoteBlock.map((m) => m.messageId)).toEqual([
+      'm_0_trimmed',
+      'm_0b_alice',
+      'm_1_bob',
+      'm_2_charlie',
+      'm_3_bob'
+    ])
+
+    // 对端解除拉黑 -> rooms.changed(USER_UNBLOCKED) 恢复全部视图
+    remoteBlockedByBob = false
+    await chatStore.handleRoomsChanged({ roomId: 'grp_blk', reason: 'USER_UNBLOCKED' }, epoch)
+    await flushPromises()
+    expect(chatStore.activeTimeline.map((i) => i.messageId)).toEqual([
+      'm_0_trimmed',
+      'm_0b_alice',
+      'm_1_bob',
+      'm_2_charlie',
+      'm_3_bob'
+    ])
+    expect(chatStore.sortedRooms[0].previewText).toBe('鲍勃最新刷屏正文')
+  })
+
+  it('P1-2 & P2-6 UI: V2ChatPane supports cancelling in-flight file download, passes AbortSignal to openOrSaveAttachment, and disables FILE open button on permanent 410', async () => {
+    const platform = createPlatformContainer({ mode: 'mock', runtimePlatform: 'web' })
+    const sessionStore = useV2SessionStore()
+    sessionStore.bindPlatform(platform)
+    platform.mockControls!.setHttpHandler(() => ({ items: [], nextCursor: null }))
+    await sessionStore.login({ username: 'alice', password: 'password123' })
+
+    let capturedSignal: AbortSignal | undefined
+    let resolvePreview!: (val: { url: string; localCached: boolean }) => void
+    const resolveSpy = vi.spyOn(platform.file, 'resolveAttachmentPreviewUrl').mockImplementation(
+      (params) =>
+        new Promise((res, rej) => {
+          capturedSignal = params.signal
+          resolvePreview = res
+          params.signal?.addEventListener('abort', () => rej(new DOMException('aborted', 'AbortError')))
+        })
+    )
+    const openSpy = vi.spyOn(platform.file, 'openOrSaveAttachment').mockResolvedValue()
+
+    const room: V2RoomView = {
+      roomId: 'grp_file_ui',
+      roomType: 'GROUP',
+      name: '文件群',
+      avatarUrl: null,
+      peerUserId: null,
+      ownerId: 'usr_alice_01',
+      memberEpoch: '1',
+      membershipVersion: '1',
+      pinned: false,
+      muted: false,
+      roomLastSeq: '2',
+      serverUnreadCount: 0,
+      previewJson: null,
+      updatedAt: '2026-12-12T10:00:00.000Z',
+      readSeq: '2',
+      remark: null,
+      peerUser: null,
+      displayName: '文件群',
+      displayAvatarUrl: null,
+      previewText: '',
+      unreadCount: 0
+    }
+
+    const timeline: V2TimelineItem[] = [
+      {
+        key: 'msg:m_file_50m',
+        roomId: 'grp_file_ui',
+        messageId: 'm_file_50m',
+        clientMessageId: null,
+        seq: '1',
+        senderId: 'usr_bob_02',
+        senderType: 'HUMAN',
+        kind: 'FILE',
+        body: {
+          attachmentId: 'att_50m',
+          fileName: 'archive_50m.zip',
+          contentType: 'application/zip',
+          byteSize: 52_428_800,
+          sha256: 'd'.repeat(64),
+          expiresAt: '2026-12-15T00:00:00.000Z'
+        },
+        text: '[文件] archive_50m.zip',
+        mentions: [],
+        inReplyTo: null,
+        committedAt: '2026-12-12T10:00:00.000Z',
+        createdAtMs: 1,
+        isSelf: false,
+        status: 'SENT',
+        errorCode: null
+      },
+      {
+        key: 'msg:m_file_410',
+        roomId: 'grp_file_ui',
+        messageId: 'm_file_410',
+        clientMessageId: null,
+        seq: '2',
+        senderId: 'usr_bob_02',
+        senderType: 'HUMAN',
+        kind: 'FILE',
+        body: {
+          attachmentId: 'att_file_410',
+          fileName: 'expired.pdf',
+          contentType: 'application/pdf',
+          byteSize: 1024,
+          sha256: 'e'.repeat(64),
+          expiresAt: '2026-12-09T00:00:00.000Z'
+        },
+        text: '[文件] expired.pdf',
+        mentions: [],
+        inReplyTo: null,
+        committedAt: '2026-12-12T10:01:00.000Z',
+        createdAtMs: 2,
+        isSelf: false,
+        status: 'SENT',
+        errorCode: null
+      }
+    ]
+
+    const wrapper = mount(V2ChatPane, {
+      props: {
+        room,
+        timeline,
+        hasMore: false,
+        loadingHistory: false,
+        currentUserId: 'usr_alice_01'
+      }
+    })
+
+    // 1) 点击打开大文件 -> 出现取消按钮 -> 点击取消后立即中止且不调 openOrSaveAttachment
+    await wrapper.get('[data-testid="v2-attachment-open-att_50m"]').trigger('click')
+    expect(wrapper.find('[data-testid="v2-attachment-cancel-att_50m"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="v2-attachment-cancel-att_50m"]').trigger('click')
+    await flushPromises()
+    expect(capturedSignal?.aborted).toBe(true)
+    expect(openSpy).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-testid="v2-attachment-error-att_50m"]').exists()).toBe(false)
+
+    // 2) 再次点击并完成下载 -> openOrSaveAttachment 收到 AbortSignal
+    await wrapper.get('[data-testid="v2-attachment-open-att_50m"]').trigger('click')
+    resolvePreview({ url: 'blob:att_50m', localCached: false })
+    await flushPromises()
+    expect(openSpy).toHaveBeenCalledTimes(1)
+    expect(openSpy.mock.calls[0][2]).toBeInstanceOf(AbortSignal)
+
+    // 3) P2-6: 永久 410 FILE 附件后禁用下载按钮
+    resolveSpy.mockRejectedValueOnce(new V2HttpError(410, 'ATTACHMENT_EXPIRED', 'expired', 'req-410'))
+    await wrapper.get('[data-testid="v2-attachment-open-att_file_410"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="v2-attachment-error-att_file_410"]').text()).toContain('72 小时')
+    expect((wrapper.get('[data-testid="v2-attachment-open-att_file_410"]').element as HTMLButtonElement).disabled).toBe(
+      true
+    )
+
+    wrapper.unmount()
+  })
+
+  it('P2-2 & P2-4: V2RoomList keeps create-group form open on failure with error shown, and notification decision skips optimistic version bump when status is unchanged', async () => {
+    const roomListWrapper = mount(V2RoomList, {
+      props: {
+        rooms: [],
+        activeRoomId: null,
+        loading: false,
+        creatingGroup: false,
+        createGroupError: null
+      }
+    })
+    await roomListWrapper.get('[data-testid="v2-create-group-open"]').trigger('click')
+    await roomListWrapper.get('[data-testid="v2-create-group-name"]').setValue('研发群')
+    await roomListWrapper.get('[data-testid="v2-create-group-submit"]').trigger('click')
+
+    // 未调用 onSuccess 且父组件传入 createGroupError 时：表单保持展开并展示错误
+    await roomListWrapper.setProps({ createGroupError: '建群失败 (500)' })
+    expect(roomListWrapper.find('[data-testid="v2-create-group-form"]').exists()).toBe(true)
+    expect(roomListWrapper.get('[data-testid="v2-create-group-error"]').text()).toContain('建群失败 (500)')
+
+    // 成功后调用 onSuccess 才收起表单并清空输入
+    const emittedPayload = roomListWrapper.emitted('create-group')![0][0] as {
+      name: string
+      onSuccess?: () => void
+    }
+    expect(emittedPayload.name).toBe('研发群')
+    emittedPayload.onSuccess?.()
+    await flushPromises()
+    expect(roomListWrapper.find('[data-testid="v2-create-group-form"]').exists()).toBe(false)
+    roomListWrapper.unmount()
+
+    // P2-4: 决策结果状态未变化时，不盲目对 version + 1n
+    const platform = createPlatformContainer({ mode: 'mock', runtimePlatform: 'web' })
+    const sessionStore = useV2SessionStore()
+    const contactsStore = useV2ContactsStore()
+    sessionStore.bindPlatform(platform)
+    const notif: NotificationItemDto = {
+      notificationId: 'n_same_1',
+      kind: 'ROOM_INVITE',
+      subjectId: 'inv_same',
+      actorId: 'usr_bob_02',
+      roomId: 'grp_same',
+      status: 'DECLINED',
+      version: '5',
+      createdAt: '2026-12-12T10:00:00.000Z',
+      seenAt: null
+    }
+    platform.mockControls!.setHttpHandler((req) => {
+      if (req.path === '/api/v2/notifications') return { items: [notif], nextCursor: null }
+      if (req.method === 'PUT' && req.path === '/api/v2/room-invites/inv_same/decision') {
+        return { inviteId: 'inv_same', roomId: 'grp_same', targetUserId: 'usr_alice_01', status: 'DECLINED' }
+      }
+      return { items: [], nextCursor: null, users: {} }
+    })
+    await sessionStore.login({ username: 'alice', password: 'password123' })
+    await contactsStore.refreshNotifications()
+    expect(contactsStore.notifications[0].version).toBe('5')
+    await contactsStore.decideRoomInvite('inv_same', 'decline')
+    expect(contactsStore.notifications[0].version).toBe('5')
   })
 })

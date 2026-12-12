@@ -16,6 +16,7 @@ import { SessionEpochStaleError, V2HttpError } from '@/v2/platform/contracts/htt
 import type { LocalContactRecord } from '@/v2/platform/contracts/storage'
 
 const MAX_REFRESH_GAP_PAGES = 20
+const BLOCKED_USERS_META_KEY = 'v2_blocked_user_ids'
 
 export const useV2ContactsStore = defineStore(
   'v2-contacts',
@@ -77,7 +78,10 @@ export const useV2ContactsStore = defineStore(
       const epoch = expectedEpoch ?? ctx.platform.sessionEpoch.current
       if (!ctx.platform.sessionEpoch.isCurrent(epoch)) return
       try {
-        const stored = await ctx.platform.storage.listContacts(epoch)
+        const [stored, rawBlocked] = await Promise.all([
+          ctx.platform.storage.listContacts(epoch),
+          ctx.platform.storage.getMeta(BLOCKED_USERS_META_KEY, epoch).catch(() => null)
+        ])
         if (!ctx.platform.sessionEpoch.isCurrent(epoch)) return
         const restored: ContactItemDto[] = stored.map((row) => ({
           user: {
@@ -91,6 +95,22 @@ export const useV2ContactsStore = defineStore(
         }))
         contacts.value = restored
         cacheUsers(restored.map((item) => item.user))
+
+        let restoredBlocked: string[] = []
+        if (rawBlocked) {
+          try {
+            const parsed = JSON.parse(rawBlocked)
+            if (Array.isArray(parsed)) {
+              restoredBlocked = parsed.filter((id): id is string => typeof id === 'string' && id.length > 0)
+            }
+          } catch {
+            // ignore corrupted meta and fall back to contact rows
+          }
+        }
+        if (restoredBlocked.length === 0) {
+          restoredBlocked = stored.filter((row) => row.blocked).map((row) => row.userId)
+        }
+        blockedUserIds.value = Array.from(new Set(restoredBlocked))
       } catch (error) {
         if (error instanceof SessionEpochStaleError) return
         throw error
@@ -220,11 +240,11 @@ export const useV2ContactsStore = defineStore(
         (item) => item.kind === 'CONTACT_REQUEST' && item.subjectId === requestId
       )
       if (matching.length > 0) {
-        // 以 +1 乐观版本归并（保留既有 seenAt），防止并发中的旧刷新页把刚决策的状态回退为 PENDING
+        // 仅在状态实际变化时以 +1 乐观版本归并（保留既有 seenAt），避免同决定重放导致本地版本超前
         const patched = matching.map((item) => ({
           ...item,
           status: nextStatus,
-          version: (parseSeqBigInt(item.version || '0') + 1n).toString()
+          version: item.status !== nextStatus ? (parseSeqBigInt(item.version || '0') + 1n).toString() : item.version
         }))
         notifications.value = mergeNotificationsByVersion(notifications.value, patched)
       }
@@ -262,7 +282,7 @@ export const useV2ContactsStore = defineStore(
         const patched = matching.map((item) => ({
           ...item,
           status: nextStatus,
-          version: (parseSeqBigInt(item.version || '0') + 1n).toString()
+          version: item.status !== nextStatus ? (parseSeqBigInt(item.version || '0') + 1n).toString() : item.version
         }))
         notifications.value = mergeNotificationsByVersion(notifications.value, patched)
       }
@@ -510,6 +530,8 @@ export const useV2ContactsStore = defineStore(
         ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Contacts.syncBlocks')
         const ids = resp.data.items.filter((item) => item.blocked).map((item) => item.userId)
         blockedUserIds.value = ids
+        await ctx.platform.storage.setMeta(BLOCKED_USERS_META_KEY, JSON.stringify(ids), epoch).catch(() => {})
+        if (!ctx.platform.sessionEpoch.isCurrent(epoch)) return []
         if (ids.length > 0) {
           void resolveUsers(ids, epoch).catch(() => {})
         }
@@ -532,9 +554,19 @@ export const useV2ContactsStore = defineStore(
         next.delete(userId)
       }
       blockedUserIds.value = Array.from(next)
-      await ctx.platform.storage.upsertContacts(toLocalContacts(contacts.value, next), epoch).catch(() => {})
+      await Promise.allSettled([
+        ctx.platform.storage.upsertContacts(toLocalContacts(contacts.value, next), epoch),
+        ctx.platform.storage.setMeta(BLOCKED_USERS_META_KEY, JSON.stringify(blockedUserIds.value), epoch)
+      ])
       if (!ctx.platform.sessionEpoch.isCurrent(epoch)) return
-      void Promise.allSettled([refreshNotifications(epoch), useV2ChatStore().syncRooms(epoch)])
+      const chatStore = useV2ChatStore()
+      chatStore.onBlockStateChanged(userId, blocked)
+      const activeId = chatStore.activeRoomId
+      const tasks: Array<Promise<unknown>> = [refreshNotifications(epoch), chatStore.syncRooms(epoch)]
+      if (activeId && chatStore.roomsById[activeId]) {
+        tasks.push(chatStore.loadRoomMessagesPage(activeId, { limit: 50, expectedEpoch: epoch }))
+      }
+      void Promise.allSettled(tasks)
     }
 
     const isUserBlocked = (userId: string): boolean => blockedUserIds.value.includes(userId)

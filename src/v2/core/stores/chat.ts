@@ -14,6 +14,7 @@ import {
   minSeq,
   parseSeqBigInt,
   reconcileOutboxWithMessages,
+  resolveVisibleRoomPreviewText,
   sortRooms
 } from '@/v2/core/seq'
 import { V2_STORE_OPTIONS } from '@/v2/core/storeOptions'
@@ -117,6 +118,9 @@ export const useV2ChatStore = defineStore(
     const pendingReplyByRoom = ref<Record<string, V2TimelineItem | null>>({})
     const inFlightUploads = ref<Record<string, V2InFlightUpload>>({})
     const lastIncomingAlert = ref<V2IncomingAlert | null>(null)
+    // 视图层隐藏投影（如对端拉黑我导致的对称不可见）：绝不删除本地 T03 持久化历史
+    const serverHiddenSendersByRoom = ref<Record<string, string[]>>({})
+    const serverHiddenMessageIdsByRoom = ref<Record<string, string[]>>({})
 
     let selectRoomGen = 0
     let syncRoomsGen = 0
@@ -127,6 +131,178 @@ export const useV2ChatStore = defineStore(
 
     const getCurrentUserId = (): string => {
       return getV2CoreContext().platform.auth.getSession()?.account.id ?? ''
+    }
+
+    const getBlockedSetForRoom = (roomId: string): Set<string> => {
+      const contactsStore = useV2ContactsStore()
+      const set = new Set<string>(contactsStore.blockedUserIds)
+      const roomHidden = serverHiddenSendersByRoom.value[roomId]
+      if (roomHidden) {
+        for (const uid of roomHidden) {
+          set.add(uid)
+        }
+      }
+      return set
+    }
+
+    const getEffectiveBlockedUserIds = (roomId: string | null): string[] => {
+      if (!roomId) {
+        return [...useV2ContactsStore().blockedUserIds]
+      }
+      return Array.from(getBlockedSetForRoom(roomId))
+    }
+
+    const clearRoomHiddenFilter = (roomId?: string): void => {
+      if (!roomId) {
+        serverHiddenSendersByRoom.value = {}
+        serverHiddenMessageIdsByRoom.value = {}
+        return
+      }
+      if (serverHiddenSendersByRoom.value[roomId]) {
+        const next = { ...serverHiddenSendersByRoom.value }
+        delete next[roomId]
+        serverHiddenSendersByRoom.value = next
+      }
+      if (serverHiddenMessageIdsByRoom.value[roomId]) {
+        const next = { ...serverHiddenMessageIdsByRoom.value }
+        delete next[roomId]
+        serverHiddenMessageIdsByRoom.value = next
+      }
+    }
+
+    const reconcileServerVisibilityWindow = (
+      roomId: string,
+      merged: LocalMessageRecord[],
+      incoming: LocalMessageRecord[],
+      options: { beforeSeq?: string; roomLastSeq: string; hasMore: boolean }
+    ): void => {
+      const currentUserId = getCurrentUserId()
+      const incomingIds = new Set(incoming.map((m) => m.messageId))
+      const incomingSenders = new Set(incoming.map((m) => m.senderId))
+
+      const nextHiddenMsgs = new Set(serverHiddenMessageIdsByRoom.value[roomId] ?? [])
+      const nextHiddenSenders = new Set(serverHiddenSendersByRoom.value[roomId] ?? [])
+
+      // 任何服务端重新返回的消息/发送者立即可见（如解拉黑恢复）
+      for (const id of incomingIds) {
+        nextHiddenMsgs.delete(id)
+      }
+      for (const sid of incomingSenders) {
+        nextHiddenSenders.delete(sid)
+      }
+
+      if (incoming.length > 0) {
+        const lowerStr = minSeq(incoming)
+        const latestIncomingSeq = incoming[incoming.length - 1]?.seq ?? '0'
+        const upperStr = options.beforeSeq ? null : maxSeq(options.roomLastSeq || '0', latestIncomingSeq)
+        if (lowerStr) {
+          const lower = parseSeqBigInt(lowerStr)
+          const beforeBound = options.beforeSeq ? parseSeqBigInt(options.beforeSeq) : null
+          const upperBound = upperStr ? parseSeqBigInt(upperStr) : null
+          for (const msg of merged) {
+            const seq = parseSeqBigInt(msg.seq)
+            const inWindow =
+              beforeBound !== null
+                ? seq >= lower && seq < beforeBound
+                : upperBound !== null && seq >= lower && seq <= upperBound
+            if (inWindow && !incomingIds.has(msg.messageId)) {
+              nextHiddenMsgs.add(msg.messageId)
+              if (msg.senderId && msg.senderId !== currentUserId) {
+                nextHiddenSenders.add(msg.senderId)
+              }
+            }
+          }
+        }
+      } else if (!options.beforeSeq && !options.hasMore && parseSeqBigInt(options.roomLastSeq || '0') > 0n) {
+        // 仅针对最新页（未传 beforeSeq）且服务端返回空列表：该窗口内缓存消息均被对称屏蔽过滤；
+        // 注意：向上翻页（传了 beforeSeq）返回空列表属于 T03 软裁剪边界，严禁隐藏本地历史！
+        const upperBound = parseSeqBigInt(options.roomLastSeq)
+        for (const msg of merged) {
+          if (parseSeqBigInt(msg.seq) <= upperBound) {
+            nextHiddenMsgs.add(msg.messageId)
+            if (msg.senderId && msg.senderId !== currentUserId) {
+              nextHiddenSenders.add(msg.senderId)
+            }
+          }
+        }
+      }
+
+      if (nextHiddenMsgs.size > 0) {
+        serverHiddenMessageIdsByRoom.value = {
+          ...serverHiddenMessageIdsByRoom.value,
+          [roomId]: Array.from(nextHiddenMsgs)
+        }
+      } else if (serverHiddenMessageIdsByRoom.value[roomId]) {
+        const copy = { ...serverHiddenMessageIdsByRoom.value }
+        delete copy[roomId]
+        serverHiddenMessageIdsByRoom.value = copy
+      }
+
+      if (nextHiddenSenders.size > 0) {
+        serverHiddenSendersByRoom.value = {
+          ...serverHiddenSendersByRoom.value,
+          [roomId]: Array.from(nextHiddenSenders)
+        }
+      } else if (serverHiddenSendersByRoom.value[roomId]) {
+        const copy = { ...serverHiddenSendersByRoom.value }
+        delete copy[roomId]
+        serverHiddenSendersByRoom.value = copy
+      }
+    }
+
+    const onBlockStateChanged = (userId: string, blocked: boolean): void => {
+      if (blocked) {
+        // 若正在引用已屏蔽用户的消息，立即清空待回复条
+        let replyChanged = false
+        const nextPending = { ...pendingReplyByRoom.value }
+        for (const [roomId, item] of Object.entries(nextPending)) {
+          if (item?.senderId === userId) {
+            delete nextPending[roomId]
+            replyChanged = true
+          }
+        }
+        if (replyChanged) {
+          pendingReplyByRoom.value = nextPending
+        }
+        return
+      }
+
+      // 解除屏蔽：同步清除可能残留的房间级隐藏投影，立即恢复本地缓存 T03 历史
+      const nextSenders = { ...serverHiddenSendersByRoom.value }
+      let sendersChanged = false
+      for (const [roomId, list] of Object.entries(nextSenders)) {
+        const filtered = list.filter((id) => id !== userId)
+        if (filtered.length !== list.length) {
+          sendersChanged = true
+          if (filtered.length > 0) {
+            nextSenders[roomId] = filtered
+          } else {
+            delete nextSenders[roomId]
+          }
+        }
+      }
+      if (sendersChanged) {
+        serverHiddenSendersByRoom.value = nextSenders
+      }
+
+      const nextHiddenMsgs = { ...serverHiddenMessageIdsByRoom.value }
+      let msgsChanged = false
+      for (const [roomId, hiddenIds] of Object.entries(nextHiddenMsgs)) {
+        const roomMsgs = messagesByRoom.value[roomId] ?? []
+        const byId = new Map(roomMsgs.map((m) => [m.messageId, m]))
+        const filtered = hiddenIds.filter((msgId) => byId.get(msgId)?.senderId !== userId)
+        if (filtered.length !== hiddenIds.length) {
+          msgsChanged = true
+          if (filtered.length > 0) {
+            nextHiddenMsgs[roomId] = filtered
+          } else {
+            delete nextHiddenMsgs[roomId]
+          }
+        }
+      }
+      if (msgsChanged) {
+        serverHiddenMessageIdsByRoom.value = nextHiddenMsgs
+      }
     }
 
     const sortedRooms = computed<V2RoomView[]>(() => {
@@ -145,6 +321,8 @@ export const useV2ChatStore = defineStore(
         const remark = contactRemark ?? previewMeta.remark ?? null
 
         const messages = messagesByRoom.value[room.roomId] ?? []
+        const blockedSet = getBlockedSetForRoom(room.roomId)
+        const hiddenMsgIds = serverHiddenMessageIdsByRoom.value[room.roomId] ?? []
         const readPos = readPositionsByRoom.value[room.roomId]
         const readSeq = readPos?.readSeq ?? '0'
         const unreadCount = computeRoomUnreadCount({
@@ -153,20 +331,18 @@ export const useV2ChatStore = defineStore(
           roomLastSeq: room.roomLastSeq,
           currentUserId,
           serverUnreadCount: room.serverUnreadCount,
-          hasMoreHistory: reachedHistoryStartByRoom.value[room.roomId] ? false : hasMoreByRoom.value[room.roomId]
+          hasMoreHistory: reachedHistoryStartByRoom.value[room.roomId] ? false : hasMoreByRoom.value[room.roomId],
+          blockedUserIds: blockedSet,
+          hiddenMessageIds: hiddenMsgIds,
+          directPeerUserId: room.roomType === 'DIRECT' ? room.peerUserId : null
         })
 
-        let previewText = ''
-        if (messages.length > 0) {
-          const latest = messages[messages.length - 1]
-          try {
-            previewText = formatMessagePreviewText(latest.kind, JSON.parse(latest.bodyJson))
-          } catch {
-            previewText = ''
-          }
-        } else if (previewMeta.previewMessage) {
-          previewText = formatMessagePreviewText(previewMeta.previewMessage.kind, previewMeta.previewMessage.body)
-        }
+        const previewText = resolveVisibleRoomPreviewText({
+          messages,
+          previewMessage: previewMeta.previewMessage ?? null,
+          blockedUserIds: blockedSet,
+          hiddenMessageIds: hiddenMsgIds
+        })
 
         const displayName =
           room.roomType === 'DIRECT'
@@ -197,7 +373,15 @@ export const useV2ChatStore = defineStore(
     const activeTimeline = computed<V2TimelineItem[]>(() => {
       if (!activeRoomId.value) return []
       const roomId = activeRoomId.value
-      return buildRoomTimeline(messagesByRoom.value[roomId] ?? [], outboxByRoom.value[roomId] ?? [], getCurrentUserId())
+      return buildRoomTimeline(
+        messagesByRoom.value[roomId] ?? [],
+        outboxByRoom.value[roomId] ?? [],
+        getCurrentUserId(),
+        {
+          blockedUserIds: getBlockedSetForRoom(roomId),
+          hiddenMessageIds: serverHiddenMessageIdsByRoom.value[roomId] ?? []
+        }
+      )
     })
 
     const mergeRoomOutboxRecords = (
@@ -443,6 +627,8 @@ export const useV2ChatStore = defineStore(
       delete nextPendingReply[roomId]
       pendingReplyByRoom.value = nextPendingReply
 
+      clearRoomHiddenFilter(roomId)
+
       if (activeRoomId.value === roomId) {
         activeRoomId.value = null
       }
@@ -600,6 +786,11 @@ export const useV2ChatStore = defineStore(
           if (!ctx.platform.sessionEpoch.isCurrent(epoch)) {
             return { messages: [], hasMore: false }
           }
+          reconcileServerVisibilityWindow(roomId, merged, incoming, {
+            beforeSeq: options.beforeSeq,
+            roomLastSeq: resp.data.roomLastSeq || '0',
+            hasMore: Boolean(resp.data.hasMore)
+          })
 
           const effectiveReadSeq = await applyReadPositionMonotonic(
             roomId,
@@ -1285,11 +1476,13 @@ export const useV2ChatStore = defineStore(
 
       const previewMeta = decodeRoomPreview(existingRoom.previewJson)
       const isSelf = payload.message.senderId === getCurrentUserId()
+      const isBlockedSender = getBlockedSetForRoom(payload.roomId).has(localMsg.senderId)
       const nextLastSeq = maxSeq(existingRoom.roomLastSeq || '0', localMsg.seq)
 
-      // Must-fix 4：仅当该 WS 消息是真正新增的非本人未读消息（未重投、seq > prevRoomLastSeq 且 seq > readSeq）时才递增未读
+      // Must-fix 4：仅当该 WS 消息是真正新增的非本人未读且未被屏蔽的消息（未重投、seq > prevRoomLastSeq 且 seq > readSeq）时才递增未读
       const isFreshUnread =
         !isSelf &&
+        !isBlockedSender &&
         !alreadyKnown &&
         compareSeq(localMsg.seq, prevRoomLastSeq) > 0 &&
         compareSeq(localMsg.seq, currentReadSeq) > 0
@@ -1299,7 +1492,7 @@ export const useV2ChatStore = defineStore(
         nextLastSeq
       )
 
-      const isNewerPreview = !alreadyKnown && compareSeq(localMsg.seq, prevRoomLastSeq) >= 0
+      const isNewerPreview = !isBlockedSender && !alreadyKnown && compareSeq(localMsg.seq, prevRoomLastSeq) >= 0
       const updatedRoom: LocalRoomRecord = {
         ...existingRoom,
         memberEpoch: payload.memberEpoch || existingRoom.memberEpoch,
@@ -1417,13 +1610,30 @@ export const useV2ChatStore = defineStore(
       const reason = payload.reason
       if (reason === 'USER_BLOCKED' || reason === 'USER_UNBLOCKED') {
         const contactsStore = useV2ContactsStore()
+        if (reason === 'USER_UNBLOCKED') {
+          clearRoomHiddenFilter(payload.roomId || undefined)
+        } else if (payload.roomId) {
+          const directRoom = roomsById.value[payload.roomId]
+          if (directRoom?.roomType === 'DIRECT' && directRoom.peerUserId) {
+            const nextHidden = new Set(serverHiddenSendersByRoom.value[payload.roomId] ?? [])
+            nextHidden.add(directRoom.peerUserId)
+            serverHiddenSendersByRoom.value = {
+              ...serverHiddenSendersByRoom.value,
+              [payload.roomId]: Array.from(nextHidden)
+            }
+          }
+        }
         await Promise.allSettled([
           contactsStore.syncBlocks(epoch),
           contactsStore.refreshNotifications(epoch),
           syncRooms(epoch)
         ])
         if (!ctx.platform.sessionEpoch.isCurrent(epoch)) return
-        if (payload.roomId && activeRoomId.value === payload.roomId && roomsById.value[payload.roomId]) {
+        if (
+          payload.roomId &&
+          roomsById.value[payload.roomId] &&
+          (activeRoomId.value === payload.roomId || (messagesByRoom.value[payload.roomId]?.length ?? 0) > 0)
+        ) {
           await loadRoomMessagesPage(payload.roomId, { limit: 50, expectedEpoch: epoch }).catch(() => {})
         }
         return
@@ -1521,6 +1731,8 @@ export const useV2ChatStore = defineStore(
       pendingReplyByRoom.value = {}
       inFlightUploads.value = {}
       lastIncomingAlert.value = null
+      serverHiddenSendersByRoom.value = {}
+      serverHiddenMessageIdsByRoom.value = {}
     }
 
     registerV2EpochResetHandler(reset)
@@ -1563,6 +1775,8 @@ export const useV2ChatStore = defineStore(
       cancelUpload,
       cancelRoomUploads,
       setPendingReply,
+      getEffectiveBlockedUserIds,
+      onBlockStateChanged,
       evictRoomLocalState,
       retryOutboxMessage,
       discardFailedOutboxMessage,

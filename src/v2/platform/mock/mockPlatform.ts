@@ -211,7 +211,8 @@ export function createMockPlatform(options: MockPlatformOptions = {}): MockPlatf
         .sort((a, b) => {
           if (a.pinned !== b.pinned) return a.pinned ? -1 : 1
           if (a.updatedAt !== b.updatedAt) return a.updatedAt > b.updatedAt ? -1 : 1
-          return a.roomId.localeCompare(b.roomId)
+          if (a.roomId === b.roomId) return 0
+          return a.roomId < b.roomId ? -1 : 1
         })
     },
 

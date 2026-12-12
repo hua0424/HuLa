@@ -525,4 +525,70 @@ describe('v2/platform/native ports bridge', () => {
     await expect(uploadPromise).rejects.toMatchObject({ name: 'AbortError' })
     expect(invoke.mock.calls.some(([cmd]) => cmd === 'v2_cancel_transfer')).toBe(true)
   })
+
+  it('P1-3 TS: aborting during await bridge.listen prevents v2_upload_multipart invoke and cleanly throws AbortError', async () => {
+    const invoke = vi.fn(async (_cmd: string, _args?: Record<string, unknown>) => null)
+    let resolveListen!: (unlisten: () => void) => void
+    const unlistenSpy = vi.fn()
+    const bridge: NativeBridge = {
+      invoke: invoke as NativeBridge['invoke'],
+      listen: vi.fn(
+        () =>
+          new Promise<() => void>((resolve) => {
+            resolveListen = resolve
+          })
+      ) as NativeBridge['listen']
+    }
+
+    const sessionEpoch = new SessionEpochController()
+    const epoch1 = sessionEpoch.bump('login')
+    const storage = createTauriStoragePort({ sessionEpoch, bridge })
+    const filePort = createTauriFilePort({
+      apiBaseUrl: 'http://192.168.8.83:8088/api/v2',
+      runtime: createPlatformContext('tauri-windows'),
+      sessionEpoch,
+      storage,
+      bridge
+    })
+
+    const ctrl = new AbortController()
+    const uploadPromise = filePort.uploadRoomAttachment({
+      roomId: 'r1',
+      file: {
+        id: 'f_race',
+        name: 'race.bin',
+        mimeType: 'application/octet-stream',
+        byteSize: 2048,
+        nativePath: 'C:/race.bin'
+      },
+      sessionEpoch: epoch1,
+      signal: ctrl.signal,
+      onProgress: () => {}
+    })
+
+    // 等待 stageAndroidContentUriIfNeeded 微任务进入 await bridge.listen 后触发 abort
+    await Promise.resolve()
+    ctrl.abort()
+    resolveListen(unlistenSpy)
+
+    await expect(uploadPromise).rejects.toMatchObject({ name: 'AbortError' })
+    expect(invoke.mock.calls.some(([cmd]) => cmd === 'v2_upload_multipart')).toBe(false)
+    expect(invoke.mock.calls.some(([cmd]) => cmd === 'v2_cancel_transfer')).toBe(true)
+    expect(unlistenSpy).toHaveBeenCalledTimes(1)
+
+    // 预取消信号触发 resolveAttachmentPreviewUrl 同样不发出 v2_download_attachment
+    const preAborted = new AbortController()
+    preAborted.abort()
+    await expect(
+      filePort.resolveAttachmentPreviewUrl({
+        attachmentId: 'att_pre',
+        roomId: 'r1',
+        fileName: 'a.bin',
+        contentType: 'application/octet-stream',
+        sessionEpoch: epoch1,
+        signal: preAborted.signal
+      })
+    ).rejects.toMatchObject({ name: 'AbortError' })
+    expect(invoke.mock.calls.some(([cmd]) => cmd === 'v2_download_attachment')).toBe(false)
+  })
 })

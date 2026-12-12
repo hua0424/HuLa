@@ -465,7 +465,8 @@ export function createWebStoragePort(options: CreateWebStoragePortOptions): WebS
         .sort((a, b) => {
           if (a.pinned !== b.pinned) return a.pinned ? -1 : 1
           if (a.updatedAt !== b.updatedAt) return a.updatedAt > b.updatedAt ? -1 : 1
-          return a.roomId.localeCompare(b.roomId)
+          if (a.roomId === b.roomId) return 0
+          return a.roomId < b.roomId ? -1 : 1
         })
     },
 
@@ -697,10 +698,9 @@ export function createWebStoragePort(options: CreateWebStoragePortOptions): WebS
         const statsStore = tx.objectStore('blob_stats')
         const existing = (await idbRequest(blobStore.get(record.attachmentId))) as CachedBlobRecord | undefined
         assertStillCurrent(epoch, 'webStorage.putBlob.inWrite')
-        const stats = ((await idbRequest(statsStore.get('stats'))) as BlobStatsRow | undefined) ?? {
-          id: 'stats',
-          totalBytes: 0,
-          itemCount: 0
+        let stats = (await idbRequest(statsStore.get('stats'))) as BlobStatsRow | undefined
+        if (!stats) {
+          stats = await computeStatsViaCursor(blobStore)
         }
         const now = Date.now()
         const nextRow: CachedBlobRecord = {

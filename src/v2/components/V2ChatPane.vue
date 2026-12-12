@@ -82,7 +82,7 @@
         </div>
 
         <div
-          v-for="item in timeline"
+          v-for="item in visibleTimeline"
           :key="item.key"
           class="flex flex-col"
           :class="item.isSelf ? 'items-end' : 'items-start'"
@@ -156,18 +156,29 @@
                     class="max-w-240px max-h-240px rounded-8px object-contain cursor-pointer"
                     :data-testid="`v2-attachment-img-${getAttachmentBody(item)!.attachmentId}`"
                     @click="openAttachment(getAttachmentBody(item)!)" />
-                  <button
-                    v-else
-                    type="button"
-                    class="px-10px py-6px rounded-6px border border-solid border-current bg-transparent text-12px cursor-pointer"
-                    :data-testid="`v2-attachment-load-${getAttachmentBody(item)!.attachmentId}`"
-                    @click="loadAttachmentPreview(getAttachmentBody(item)!)">
-                    {{
-                      loadingAttachments[getAttachmentBody(item)!.attachmentId]
-                        ? '正在加载图片...'
-                        : `查看图片：${getAttachmentBody(item)!.fileName}`
-                    }}
-                  </button>
+                  <div v-else class="flex items-center gap-6px">
+                    <button
+                      type="button"
+                      class="px-10px py-6px rounded-6px border border-solid border-current bg-transparent text-12px cursor-pointer"
+                      :data-testid="`v2-attachment-load-${getAttachmentBody(item)!.attachmentId}`"
+                      :disabled="loadingAttachments[getAttachmentBody(item)!.attachmentId]"
+                      @click="loadAttachmentPreview(getAttachmentBody(item)!)">
+                      {{
+                        loadingAttachments[getAttachmentBody(item)!.attachmentId]
+                          ? '正在加载图片...'
+                          : `查看图片：${getAttachmentBody(item)!.fileName}`
+                      }}
+                    </button>
+                    <button
+                      v-if="loadingAttachments[getAttachmentBody(item)!.attachmentId]"
+                      type="button"
+                      class="px-8px py-4px rounded-6px border border-solid border-current bg-transparent text-11px cursor-pointer"
+                      :data-testid="`v2-attachment-cancel-${getAttachmentBody(item)!.attachmentId}`"
+                      aria-label="取消下载附件"
+                      @click="cancelAttachmentDownload(getAttachmentBody(item)!.attachmentId)">
+                      取消
+                    </button>
+                  </div>
                   <div class="flex items-center justify-between gap-8px text-11px opacity-85">
                     <span class="truncate">{{ getAttachmentBody(item)!.fileName }}</span>
                     <span>{{ formatByteSize(getAttachmentBody(item)!.byteSize) }}</span>
@@ -196,9 +207,12 @@
                   <div class="flex items-center gap-6px">
                     <button
                       type="button"
-                      class="px-8px py-3px rounded-4px border border-solid border-current bg-transparent text-11px cursor-pointer"
+                      class="px-8px py-3px rounded-4px border border-solid border-current bg-transparent text-11px cursor-pointer disabled:opacity-50"
                       :data-testid="`v2-attachment-open-${getAttachmentBody(item)!.attachmentId}`"
-                      :disabled="loadingAttachments[getAttachmentBody(item)!.attachmentId]"
+                      :disabled="
+                        loadingAttachments[getAttachmentBody(item)!.attachmentId] ||
+                        attachmentErrorById[getAttachmentBody(item)!.attachmentId]?.retryable === false
+                      "
                       @click="openAttachment(getAttachmentBody(item)!)">
                       {{
                         loadingAttachments[getAttachmentBody(item)!.attachmentId]
@@ -207,6 +221,15 @@
                             ? '离线打开 / 保存'
                             : '下载 / 打开'
                       }}
+                    </button>
+                    <button
+                      v-if="loadingAttachments[getAttachmentBody(item)!.attachmentId]"
+                      type="button"
+                      class="px-8px py-3px rounded-4px border border-solid border-current bg-transparent text-11px cursor-pointer"
+                      :data-testid="`v2-attachment-cancel-${getAttachmentBody(item)!.attachmentId}`"
+                      aria-label="取消下载附件"
+                      @click="cancelAttachmentDownload(getAttachmentBody(item)!.attachmentId)">
+                      取消
                     </button>
                   </div>
                 </template>
@@ -392,9 +415,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { getV2CoreContext } from '@/v2/core/context'
 import { createImeComposerGuard } from '@/v2/core/ime'
+import { resolveQuotedMessagePreview } from '@/v2/core/seq'
 import type { V2InFlightUpload } from '@/v2/core/stores/chat'
 import {
   type AttachmentMessageBody,
@@ -451,9 +475,20 @@ const imeGuard = createImeComposerGuard()
 const attachmentPreviewById = ref<Record<string, { url: string; localCached: boolean }>>({})
 const attachmentErrorById = ref<Record<string, { code: string; message: string; retryable: boolean }>>({})
 const loadingAttachments = ref<Record<string, boolean>>({})
-let previewAbortController: AbortController | null = null
+const attachmentAbortControllers = new Map<string, AbortController>()
+const inFlightPreviewPromises = new Map<string, Promise<void>>()
+let unsubEpochChange: (() => void) | null = null
 
-const lastTailKey = computed(() => (props.timeline.length > 0 ? props.timeline[props.timeline.length - 1].key : null))
+const blockedSet = computed(() => new Set(props.blockedUserIds ?? []))
+
+const visibleTimeline = computed<V2TimelineItem[]>(() => {
+  if (blockedSet.value.size === 0) return props.timeline
+  return props.timeline.filter((item) => !blockedSet.value.has(item.senderId))
+})
+
+const lastTailKey = computed(() =>
+  visibleTimeline.value.length > 0 ? visibleTimeline.value[visibleTimeline.value.length - 1].key : null
+)
 
 const roomUploads = computed(() => {
   if (!props.room || !props.inFlightUploads) return []
@@ -469,13 +504,12 @@ const membersByUserId = computed<Record<string, RoomMemberDto>>(() => {
 })
 
 const mentionableMembers = computed(() => {
-  const blocked = new Set(props.blockedUserIds ?? [])
-  return (props.members ?? []).filter((m) => m.userId !== props.currentUserId && !blocked.has(m.userId))
+  return (props.members ?? []).filter((m) => m.userId !== props.currentUserId && !blockedSet.value.has(m.userId))
 })
 
 const timelineByMessageId = computed<Record<string, V2TimelineItem>>(() => {
   const map: Record<string, V2TimelineItem> = {}
-  for (const item of props.timeline) {
+  for (const item of visibleTimeline.value) {
     if (item.messageId) {
       map[item.messageId] = item
     }
@@ -493,13 +527,12 @@ const resolveSenderLabel = (userId: string): string => {
 }
 
 const formatQuotedMessage = (replyToId: string): string => {
-  const target = timelineByMessageId.value[replyToId]
-  if (!target) {
-    return '引用消息不可见或已裁剪'
-  }
-  const sender = resolveSenderLabel(target.senderId)
-  const snippet = target.text.length > 80 ? `${target.text.slice(0, 80)}...` : target.text
-  return `回复 ${sender}: ${snippet}`
+  return resolveQuotedMessagePreview({
+    replyToMessageId: replyToId,
+    visibleTimelineById: timelineByMessageId.value,
+    blockedUserIds: blockedSet.value,
+    resolveSenderLabel
+  })
 }
 
 const getAttachmentBody = (item: V2TimelineItem): AttachmentMessageBody | null => {
@@ -554,9 +587,37 @@ const classifyAttachmentLoadError = (error: unknown): { code: string; message: s
   }
 }
 
-const loadAttachmentPreview = async (body: AttachmentMessageBody) => {
+const ensureAttachmentAbortController = (attachmentId: string): AbortController => {
+  const existing = attachmentAbortControllers.get(attachmentId)
+  if (existing && !existing.signal.aborted) {
+    return existing
+  }
+  const next = new AbortController()
+  attachmentAbortControllers.set(attachmentId, next)
+  return next
+}
+
+const cancelAttachmentDownload = (attachmentId: string) => {
+  const ctrl = attachmentAbortControllers.get(attachmentId)
+  if (ctrl) {
+    attachmentAbortControllers.delete(attachmentId)
+    ctrl.abort()
+  }
+  inFlightPreviewPromises.delete(attachmentId)
+  if (loadingAttachments.value[attachmentId]) {
+    const nextLoading = { ...loadingAttachments.value }
+    delete nextLoading[attachmentId]
+    loadingAttachments.value = nextLoading
+  }
+}
+
+const loadAttachmentPreview = async (body: AttachmentMessageBody): Promise<void> => {
   if (!props.room) return
-  if (loadingAttachments.value[body.attachmentId]) return
+  const existingPromise = inFlightPreviewPromises.get(body.attachmentId)
+  if (existingPromise) {
+    await existingPromise
+    return
+  }
 
   let ctx: ReturnType<typeof getV2CoreContext>
   try {
@@ -566,10 +627,8 @@ const loadAttachmentPreview = async (body: AttachmentMessageBody) => {
   }
   const epoch = ctx.platform.sessionEpoch.current
   const roomId = props.room.roomId
-  if (!previewAbortController) {
-    previewAbortController = new AbortController()
-  }
-  const signal = previewAbortController.signal
+  const ctrl = ensureAttachmentAbortController(body.attachmentId)
+  const signal = ctrl.signal
 
   loadingAttachments.value = { ...loadingAttachments.value, [body.attachmentId]: true }
   if (attachmentErrorById.value[body.attachmentId]) {
@@ -578,36 +637,52 @@ const loadAttachmentPreview = async (body: AttachmentMessageBody) => {
     attachmentErrorById.value = nextErr
   }
 
-  try {
-    const res = await ctx.platform.file.resolveAttachmentPreviewUrl({
-      attachmentId: body.attachmentId,
-      roomId,
-      fileName: body.fileName,
-      contentType: body.contentType,
-      expiresAt: body.expiresAt,
-      expectedSha256: body.sha256,
-      sessionEpoch: epoch,
-      signal
-    })
-    if (!ctx.platform.sessionEpoch.isCurrent(epoch) || props.room?.roomId !== roomId) return
-    attachmentPreviewById.value = {
-      ...attachmentPreviewById.value,
-      [body.attachmentId]: res
+  let run!: Promise<void>
+  run = (async () => {
+    try {
+      const res = await ctx.platform.file.resolveAttachmentPreviewUrl({
+        attachmentId: body.attachmentId,
+        roomId,
+        fileName: body.fileName,
+        contentType: body.contentType,
+        expiresAt: body.expiresAt,
+        expectedSha256: body.sha256,
+        sessionEpoch: epoch,
+        signal
+      })
+      if (signal.aborted || !ctx.platform.sessionEpoch.isCurrent(epoch) || props.room?.roomId !== roomId) return
+      attachmentPreviewById.value = {
+        ...attachmentPreviewById.value,
+        [body.attachmentId]: res
+      }
+    } catch (error) {
+      if (
+        signal.aborted ||
+        error instanceof SessionEpochStaleError ||
+        (error instanceof Error && error.name === 'AbortError')
+      ) {
+        return
+      }
+      if (!ctx.platform.sessionEpoch.isCurrent(epoch) || props.room?.roomId !== roomId) return
+      attachmentErrorById.value = {
+        ...attachmentErrorById.value,
+        [body.attachmentId]: classifyAttachmentLoadError(error)
+      }
+    } finally {
+      if (inFlightPreviewPromises.get(body.attachmentId) === run) {
+        inFlightPreviewPromises.delete(body.attachmentId)
+      }
+      if (attachmentAbortControllers.get(body.attachmentId) === ctrl) {
+        attachmentAbortControllers.delete(body.attachmentId)
+      }
+      const nextLoading = { ...loadingAttachments.value }
+      delete nextLoading[body.attachmentId]
+      loadingAttachments.value = nextLoading
     }
-  } catch (error) {
-    if (error instanceof SessionEpochStaleError || (error instanceof Error && error.name === 'AbortError')) {
-      return
-    }
-    if (!ctx.platform.sessionEpoch.isCurrent(epoch) || props.room?.roomId !== roomId) return
-    attachmentErrorById.value = {
-      ...attachmentErrorById.value,
-      [body.attachmentId]: classifyAttachmentLoadError(error)
-    }
-  } finally {
-    const nextLoading = { ...loadingAttachments.value }
-    delete nextLoading[body.attachmentId]
-    loadingAttachments.value = nextLoading
-  }
+  })()
+
+  inFlightPreviewPromises.set(body.attachmentId, run)
+  await run
 }
 
 const openAttachment = async (body: AttachmentMessageBody) => {
@@ -619,31 +694,78 @@ const openAttachment = async (body: AttachmentMessageBody) => {
     return
   }
   const epoch = ctx.platform.sessionEpoch.current
+  const roomId = props.room.roomId
+  const ctrl = ensureAttachmentAbortController(body.attachmentId)
+  const signal = ctrl.signal
+
   if (!attachmentPreviewById.value[body.attachmentId]) {
     await loadAttachmentPreview(body)
   }
-  if (!ctx.platform.sessionEpoch.isCurrent(epoch) || !attachmentPreviewById.value[body.attachmentId]) return
+  if (
+    signal.aborted ||
+    !ctx.platform.sessionEpoch.isCurrent(epoch) ||
+    props.room?.roomId !== roomId ||
+    !attachmentPreviewById.value[body.attachmentId]
+  ) {
+    return
+  }
   try {
-    await ctx.platform.file.openOrSaveAttachment(body.attachmentId, epoch)
+    await ctx.platform.file.openOrSaveAttachment(body.attachmentId, epoch, signal)
   } catch (error) {
-    if (error instanceof SessionEpochStaleError) return
+    if (
+      signal.aborted ||
+      error instanceof SessionEpochStaleError ||
+      (error instanceof Error && error.name === 'AbortError')
+    ) {
+      return
+    }
+    if (!ctx.platform.sessionEpoch.isCurrent(epoch) || props.room?.roomId !== roomId) return
     attachmentErrorById.value = {
       ...attachmentErrorById.value,
       [body.attachmentId]: classifyAttachmentLoadError(error)
+    }
+  } finally {
+    if (attachmentAbortControllers.get(body.attachmentId) === ctrl) {
+      attachmentAbortControllers.delete(body.attachmentId)
     }
   }
 }
 
 const abortAndResetPreviews = () => {
-  previewAbortController?.abort()
-  previewAbortController = null
+  for (const ctrl of attachmentAbortControllers.values()) {
+    ctrl.abort()
+  }
+  attachmentAbortControllers.clear()
+  inFlightPreviewPromises.clear()
   attachmentPreviewById.value = {}
   attachmentErrorById.value = {}
   loadingAttachments.value = {}
 }
 
+onMounted(() => {
+  try {
+    const ctx = getV2CoreContext()
+    unsubEpochChange = ctx.platform.sessionEpoch.onChange(() => {
+      abortAndResetPreviews()
+    })
+  } catch {
+    // 组件在无 V2CoreContext 的纯展示单测中挂载时忽略
+  }
+})
+
 onBeforeUnmount(() => {
+  unsubEpochChange?.()
+  unsubEpochChange = null
   abortAndResetPreviews()
+})
+
+watch(blockedSet, (nextBlocked) => {
+  if (activeReplyTarget.value && nextBlocked.has(activeReplyTarget.value.senderId)) {
+    activeReplyTarget.value = null
+  }
+  if (selectedMentions.value.some((uid) => nextBlocked.has(uid))) {
+    selectedMentions.value = selectedMentions.value.filter((uid) => !nextBlocked.has(uid))
+  }
 })
 
 const scrollToBottom = async () => {
@@ -666,7 +788,7 @@ const preserveScrollAnchor = async (prevScrollHeight: number, prevScrollTop: num
 }
 
 watch(
-  () => [props.room?.roomId ?? null, lastTailKey.value, props.timeline.length] as const,
+  () => [props.room?.roomId ?? null, lastTailKey.value, visibleTimeline.value.length] as const,
   ([nextRoom, nextTailKey, nextLen], [prevRoom, prevTailKey, prevLen]) => {
     if (!nextRoom) {
       draft.value = ''

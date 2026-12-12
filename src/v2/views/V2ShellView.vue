@@ -86,6 +86,8 @@
           :rooms="chatStore.sortedRooms"
           :active-room-id="chatStore.activeRoomId"
           :loading="chatStore.loadingRooms"
+          :creating-group="creatingGroup"
+          :create-group-error="createGroupError"
           @select="handleSelectRoom"
           @refresh="chatStore.syncRooms()"
           @toggle-pin="handleTogglePin"
@@ -107,7 +109,7 @@
             :members="activeRoomMembers"
             :users-by-id="contactsStore.usersById"
             :current-user-id="sessionStore.currentAccount?.id"
-            :blocked-user-ids="contactsStore.blockedUserIds"
+            :blocked-user-ids="activeRoomBlockedUserIds"
             :in-flight-uploads="allInFlightUploads"
             @send="handleSend"
             @upload-file="handleUploadFile"
@@ -168,7 +170,7 @@
           :members="activeRoomMembers"
           :users-by-id="contactsStore.usersById"
           :current-user-id="sessionStore.currentAccount?.id"
-          :blocked-user-ids="contactsStore.blockedUserIds"
+          :blocked-user-ids="activeRoomBlockedUserIds"
           :in-flight-uploads="allInFlightUploads"
           @back="handleMobileBack"
           @send="handleSend"
@@ -184,6 +186,8 @@
           :rooms="chatStore.sortedRooms"
           :active-room-id="chatStore.activeRoomId"
           :loading="chatStore.loadingRooms"
+          :creating-group="creatingGroup"
+          :create-group-error="createGroupError"
           @select="handleSelectRoom"
           @refresh="chatStore.syncRooms()"
           @toggle-pin="handleTogglePin"
@@ -270,6 +274,8 @@ const runtimePlatform = platform.runtime.runtimePlatform
 const activeTab = ref<'chat' | 'contacts' | 'notifications' | 'profile'>('chat')
 const initializing = ref(!sessionStore.isAuthenticated)
 const sendError = ref<string | null>(null)
+const creatingGroup = ref(false)
+const createGroupError = ref<string | null>(null)
 const settingsOpen = ref(false)
 const quotaWarning = ref<string | null>(null)
 const incomingToast = ref<string | null>(null)
@@ -286,6 +292,7 @@ const activeRoomMembers = computed(() =>
   chatStore.activeRoomId ? (chatStore.membersByRoom[chatStore.activeRoomId] ?? []) : []
 )
 const allInFlightUploads = computed(() => Object.values(chatStore.inFlightUploads))
+const activeRoomBlockedUserIds = computed(() => chatStore.getEffectiveBlockedUserIds(chatStore.activeRoomId))
 
 // 401 失效 / SESSION_REVOKED 自动回退到登录页（Windows 桌面端由 tauriAuthPort 统一单飞切窗，不在 home 窗内路由跳转）
 watch(
@@ -301,6 +308,8 @@ watch(
   () => sessionStore.sessionEpoch,
   () => {
     sendError.value = null
+    creatingGroup.value = false
+    createGroupError.value = null
     settingsOpen.value = false
     quotaWarning.value = null
     incomingToast.value = null
@@ -391,12 +400,17 @@ const handleStartDirect = async (peerUserId: string) => {
   await chatStore.openDirectChat(peerUserId)
 }
 
-const handleCreateGroup = async (input: { name: string; avatarFile?: PickedFile | null }) => {
-  sendError.value = null
+const handleCreateGroup = async (input: { name: string; avatarFile?: PickedFile | null; onSuccess?: () => void }) => {
+  if (creatingGroup.value) return
+  creatingGroup.value = true
+  createGroupError.value = null
   try {
-    await chatStore.createGroup(input)
+    await chatStore.createGroup({ name: input.name, avatarFile: input.avatarFile })
+    input.onSuccess?.()
   } catch (error) {
-    sendError.value = error instanceof Error ? error.message : String(error)
+    createGroupError.value = error instanceof Error ? error.message : String(error)
+  } finally {
+    creatingGroup.value = false
   }
 }
 

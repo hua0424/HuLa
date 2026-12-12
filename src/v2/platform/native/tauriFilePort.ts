@@ -89,12 +89,17 @@ export function createTauriFilePort(options: CreateTauriFilePortOptions): FilePo
     if (!options.runtime.isAndroid || !rawPath.startsWith('content://')) {
       return { uploadPath: rawPath, cleanupTmpPath: null }
     }
-    // Android content:// URI 需先经 tauri-plugin-fs 流式复制到当前账号 tmp/，再交 Rust 流式上传
+    // Android content:// URI 需先经 tauri-plugin-fs 流式复制到当前账号 tmp/（.part 后缀便于启动清扫），再交 Rust 流式上传
     const tmpPath = await bridge.invoke<string>('v2_prepare_tmp_file_path', {
       fileName: file.name,
       sessionEpoch: epoch
     })
-    await copyFile(rawPath, tmpPath)
+    try {
+      await copyFile(rawPath, tmpPath)
+    } catch (error) {
+      await bridge.invoke('v2_cleanup_tmp_file', { tmpPath, sessionEpoch: epoch }).catch(() => {})
+      throw error
+    }
     return { uploadPath: tmpPath, cleanupTmpPath: tmpPath }
   }
 
@@ -165,35 +170,35 @@ export function createTauriFilePort(options: CreateTauriFilePortOptions): FilePo
         void bridge.invoke('v2_cancel_transfer', { transferId: uploadId }).catch(() => {})
       }
       params.signal?.addEventListener('abort', onAbort, { once: true })
-      const { uploadPath, cleanupTmpPath } = await stageAndroidContentUriIfNeeded(params.file, params.sessionEpoch)
-      if (params.signal?.aborted) {
-        if (cleanupTmpPath) {
-          await bridge
-            .invoke('v2_cleanup_tmp_file', { tmpPath: cleanupTmpPath, sessionEpoch: params.sessionEpoch })
-            .catch(() => {})
-        }
-        throw createAbortError('上传已取消')
-      }
-
+      let cleanupTmpPath: string | null = null
       let unlisten: (() => void) | null = null
-      if (params.onProgress) {
-        unlisten = await bridge.listen<NativeUploadProgressEvent>('v2-upload-progress', ({ payload }) => {
-          if (
-            !params.signal?.aborted &&
-            payload.uploadId === uploadId &&
-            payload.sessionEpoch === params.sessionEpoch
-          ) {
-            params.onProgress?.(payload.loaded, payload.total)
-          }
-        })
-      }
-
       try {
+        const staged = await stageAndroidContentUriIfNeeded(params.file, params.sessionEpoch)
+        cleanupTmpPath = staged.cleanupTmpPath
+        if (params.signal?.aborted) {
+          throw createAbortError('上传已取消')
+        }
+
+        if (params.onProgress) {
+          unlisten = await bridge.listen<NativeUploadProgressEvent>('v2-upload-progress', ({ payload }) => {
+            if (
+              !params.signal?.aborted &&
+              payload.uploadId === uploadId &&
+              payload.sessionEpoch === params.sessionEpoch
+            ) {
+              params.onProgress?.(payload.loaded, payload.total)
+            }
+          })
+        }
+        if (params.signal?.aborted) {
+          throw createAbortError('上传已取消')
+        }
+
         const out = await bridge.invoke<NativeUploadOutput>('v2_upload_multipart', {
           input: {
             uploadId,
             url: resolveV2ApiUrl(resolveBase(), `/api/v2/rooms/${encodeURIComponent(params.roomId)}/attachments`),
-            filePath: uploadPath,
+            filePath: staged.uploadPath,
             fileName: params.file.name,
             contentType: params.file.mimeType || 'application/octet-stream',
             fieldName: 'file',
@@ -241,22 +246,18 @@ export function createTauriFilePort(options: CreateTauriFilePortOptions): FilePo
         void bridge.invoke('v2_cancel_transfer', { transferId: uploadId }).catch(() => {})
       }
       params.signal?.addEventListener('abort', onAbort, { once: true })
-      const { uploadPath, cleanupTmpPath } = await stageAndroidContentUriIfNeeded(params.file, params.sessionEpoch)
-      if (params.signal?.aborted) {
-        params.signal?.removeEventListener('abort', onAbort)
-        if (cleanupTmpPath) {
-          await bridge
-            .invoke('v2_cleanup_tmp_file', { tmpPath: cleanupTmpPath, sessionEpoch: params.sessionEpoch })
-            .catch(() => {})
-        }
-        throw createAbortError('上传已取消')
-      }
+      let cleanupTmpPath: string | null = null
       try {
+        const staged = await stageAndroidContentUriIfNeeded(params.file, params.sessionEpoch)
+        cleanupTmpPath = staged.cleanupTmpPath
+        if (params.signal?.aborted) {
+          throw createAbortError('上传已取消')
+        }
         const out = await bridge.invoke<NativeUploadOutput>('v2_upload_multipart', {
           input: {
             uploadId,
             url: resolveV2ApiUrl(resolveBase(), '/api/v2/assets/avatars'),
-            filePath: uploadPath,
+            filePath: staged.uploadPath,
             fileName: params.file.name,
             contentType: params.file.mimeType || 'image/png',
             fieldName: 'file',

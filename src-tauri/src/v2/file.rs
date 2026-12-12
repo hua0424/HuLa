@@ -18,6 +18,8 @@ pub const MIN_ATTACHMENT_BYTES: u64 = 1;
 pub const MAX_ATTACHMENT_BYTES: u64 = 52_428_800; // 50 * 1024 * 1024 inclusive
 pub const MAX_AVATAR_BYTES: u64 = 2 * 1024 * 1024;
 const STREAM_CHUNK_SIZE: usize = 64 * 1024;
+pub const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
+const MAX_UPLOAD_RESPONSE_BYTES: usize = 256 * 1024;
 pub const DEFAULT_STREAM_CHUNK_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// RAII 临时 `.part` 文件守卫：任何错误、取消、Future drop 或切号中断均自动安全清理 `tmp/` 中的 `.part` 文件；
@@ -244,13 +246,94 @@ fn sanitize_attachment_id(attachment_id: &str) -> String {
     }
 }
 
+/// 受有界字节上限 + 传输取消 + sessionEpoch 变更 + 单块空闲超时保护的 HTTP 响应体读取器，
+/// 统一用于上传与下载的非 2xx 错误体及受限元数据响应体，杜绝慢速/卡死服务端或超大错误体挂起/OOM。
+#[allow(clippy::too_many_arguments)]
+async fn read_bounded_response_text(
+    response: reqwest::Response,
+    manager: &Arc<V2SessionManager>,
+    epoch: u64,
+    epoch_cancel_rx: &mut tokio::sync::watch::Receiver<u64>,
+    transfer_cancel_rx: &mut tokio::sync::watch::Receiver<bool>,
+    idle_timeout: Duration,
+    max_bytes: usize,
+    timeout_err_prefix: &str,
+    body_err_prefix: &str,
+) -> Result<String, String> {
+    let mut stream = response.bytes_stream();
+    let mut buf: Vec<u8> = Vec::new();
+    loop {
+        if manager.current_epoch() != epoch {
+            return Err(format!(
+                "SESSION_EPOCH_STALE: response body aborted epoch={epoch}"
+            ));
+        }
+        if *transfer_cancel_rx.borrow() {
+            return Err("TRANSFER_CANCELLED: 传输已取消".into());
+        }
+
+        let next_chunk = tokio::select! {
+            biased;
+            _ = V2SessionManager::wait_epoch_cancelled(epoch_cancel_rx, epoch) => {
+                return Err(format!("SESSION_EPOCH_STALE: response body aborted epoch={epoch}"));
+            }
+            _ = V2SessionManager::wait_transfer_cancelled(transfer_cancel_rx) => {
+                if manager.current_epoch() != epoch {
+                    return Err(format!("SESSION_EPOCH_STALE: response body aborted epoch={epoch}"));
+                }
+                return Err("TRANSFER_CANCELLED: 传输已取消".into());
+            }
+            res = tokio::time::timeout(idle_timeout, stream.next()) => {
+                match res {
+                    Ok(item) => item,
+                    Err(_) => return Err(format!("{timeout_err_prefix}: 读取响应体超时")),
+                }
+            }
+        };
+
+        let Some(chunk_res) = next_chunk else {
+            break;
+        };
+        if manager.current_epoch() != epoch {
+            return Err(format!(
+                "SESSION_EPOCH_STALE: response body aborted epoch={epoch}"
+            ));
+        }
+        if *transfer_cancel_rx.borrow() {
+            return Err("TRANSFER_CANCELLED: 传输已取消".into());
+        }
+        let chunk = chunk_res.map_err(|e| format!("{body_err_prefix}: {e}"))?;
+        let remaining = max_bytes.saturating_sub(buf.len());
+        if remaining == 0 {
+            break;
+        }
+        if chunk.len() >= remaining {
+            buf.extend_from_slice(&chunk[..remaining]);
+            break;
+        }
+        buf.extend_from_slice(&chunk);
+    }
+
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
 pub async fn upload_multipart_core(
     manager: &Arc<V2SessionManager>,
     input: V2UploadMultipartInput,
     chunk_idle_timeout: Duration,
     on_progress: Option<Arc<dyn Fn(V2UploadProgressPayload) + Send + Sync>>,
 ) -> Result<V2UploadMultipartOutput, String> {
+    // 提前至首个 await 之前注册传输句柄并消费可能先到达的预取消标记
+    let mut transfer_cancel_rx = manager.register_transfer(&input.upload_id);
+    let _transfer_guard = TransferRegistryGuard::new(manager, input.upload_id.clone());
+    if *transfer_cancel_rx.borrow() {
+        return Err("TRANSFER_CANCELLED: 上传已取消".into());
+    }
+
     let binding = manager.get_binding_for_epoch(input.session_epoch).await?;
+    if *transfer_cancel_rx.borrow() {
+        return Err("TRANSFER_CANCELLED: 上传已取消".into());
+    }
 
     let path = PathBuf::from(&input.file_path);
     let metadata = tokio::fs::metadata(&path)
@@ -277,9 +360,9 @@ pub async fn upload_multipart_core(
     let file = tokio::fs::File::open(&path)
         .await
         .map_err(|e| format!("打开本地文件失败 ({}): {e}", input.file_path))?;
-
-    let mut transfer_cancel_rx = manager.register_transfer(&input.upload_id);
-    let _transfer_guard = TransferRegistryGuard::new(manager, input.upload_id.clone());
+    if *transfer_cancel_rx.borrow() {
+        return Err("TRANSFER_CANCELLED: 上传已取消".into());
+    }
 
     let loaded = Arc::new(AtomicU64::new(0));
     let last_activity_ms = Arc::new(AtomicU64::new(now_epoch_ms()));
@@ -418,25 +501,23 @@ pub async fn upload_multipart_core(
         .map(|s| s.to_string())
         .unwrap_or(request_id);
 
-    let raw_body_text = tokio::select! {
-        biased;
-        _ = V2SessionManager::wait_epoch_cancelled(&mut cancel_rx, epoch) => {
-            return Err(format!("SESSION_EPOCH_STALE: upload response aborted epoch={epoch}"));
-        }
-        _ = V2SessionManager::wait_transfer_cancelled(&mut transfer_cancel_rx) => {
-            if manager.current_epoch() != epoch {
-                return Err(format!("SESSION_EPOCH_STALE: upload response aborted epoch={epoch}"));
-            }
-            return Err("TRANSFER_CANCELLED: 上传已取消".into());
-        }
-        res = tokio::time::timeout(chunk_idle_timeout, response.text()) => {
-            match res {
-                Ok(Ok(text)) => text,
-                Ok(Err(e)) => return Err(format!("UPLOAD_BODY_ERROR: {e}")),
-                Err(_) => return Err("UPLOAD_IDLE_TIMEOUT: 读取上传响应超时".into()),
-            }
-        }
+    let body_cap = if status >= 400 {
+        MAX_ERROR_BODY_BYTES
+    } else {
+        MAX_UPLOAD_RESPONSE_BYTES
     };
+    let raw_body_text = read_bounded_response_text(
+        response,
+        manager,
+        epoch,
+        &mut cancel_rx,
+        &mut transfer_cancel_rx,
+        chunk_idle_timeout,
+        body_cap,
+        "UPLOAD_IDLE_TIMEOUT",
+        "UPLOAD_BODY_ERROR",
+    )
+    .await?;
 
     let body_text = if status >= 400 {
         fallback_http_error_body(status, &resp_request_id, &raw_body_text)
@@ -471,12 +552,30 @@ pub async fn download_attachment_core(
     input: V2DownloadAttachmentInput,
     chunk_idle_timeout: Duration,
 ) -> Result<V2DownloadAttachmentOutput, String> {
+    let transfer_id = input
+        .transfer_id
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| format!("dl_{}", uuid::Uuid::new_v4()));
+    // 提前至首个 await 之前注册传输句柄并消费可能先到达的预取消标记
+    let mut transfer_cancel_rx = manager.register_transfer(&transfer_id);
+    let _transfer_guard = TransferRegistryGuard::new(manager, transfer_id);
+    if *transfer_cancel_rx.borrow() {
+        return Err("TRANSFER_CANCELLED: 下载已取消".into());
+    }
+
     let epoch = input.session_epoch;
     let binding = manager.get_binding_for_epoch(epoch).await?;
+    if *transfer_cancel_rx.borrow() {
+        return Err("TRANSFER_CANCELLED: 下载已取消".into());
+    }
     let expected_sha256 = normalize_sha256_hex(input.expected_sha256.as_deref());
 
     // 先检查本地附件索引是否已存在、物理文件严格位于当前账号 attachments/ 内、字节在有效区间且 SHA-256 一致
     if let Some(meta) = storage::get_attachment_meta_db(&binding.db, &input.attachment_id).await? {
+        if *transfer_cancel_rx.borrow() {
+            return Err("TRANSFER_CANCELLED: 下载已取消".into());
+        }
         if let Some(rel) = meta.local_path_or_key.as_ref() {
             let abs = binding.paths.root.join(rel);
             if let Ok(canonical) = validate_path_within_dir(&abs, &binding.paths.attachments_dir) {
@@ -501,13 +600,9 @@ pub async fn download_attachment_core(
         }
     }
 
-    let transfer_id = input
-        .transfer_id
-        .clone()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| format!("dl_{}", uuid::Uuid::new_v4()));
-    let mut transfer_cancel_rx = manager.register_transfer(&transfer_id);
-    let _transfer_guard = TransferRegistryGuard::new(manager, transfer_id);
+    if *transfer_cancel_rx.borrow() {
+        return Err("TRANSFER_CANCELLED: 下载已取消".into());
+    }
 
     let request_id = uuid::Uuid::new_v4().to_string();
     let mut req = manager
@@ -554,7 +649,22 @@ pub async fn download_attachment_core(
         .unwrap_or(request_id);
 
     if status != 200 {
-        let raw_error_body = response.text().await.unwrap_or_default();
+        let raw_error_body = read_bounded_response_text(
+            response,
+            manager,
+            epoch,
+            &mut cancel_rx,
+            &mut transfer_cancel_rx,
+            chunk_idle_timeout,
+            MAX_ERROR_BODY_BYTES,
+            "DOWNLOAD_IDLE_TIMEOUT",
+            "DOWNLOAD_BODY_ERROR",
+        )
+        .await?;
+        manager.require_epoch(epoch)?;
+        if *transfer_cancel_rx.borrow() {
+            return Err("TRANSFER_CANCELLED: 下载已取消".into());
+        }
         return Ok(V2DownloadAttachmentOutput {
             status,
             request_id: resp_request_id.clone(),
@@ -768,7 +878,7 @@ pub async fn v2_prepare_tmp_file_path(
     let tmp_path = binding
         .paths
         .tmp_dir
-        .join(format!("up_{}.{ext}", uuid::Uuid::new_v4()));
+        .join(format!("up_{}.{ext}.part", uuid::Uuid::new_v4()));
     Ok(tmp_path.to_string_lossy().to_string())
 }
 
@@ -1419,6 +1529,228 @@ mod tests {
         assert!(
             leftovers.is_empty(),
             "tmp/ must have zero .part leftovers after all failure/abort paths, found: {leftovers:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn pre_cancel_before_register_aborts_upload_and_download_without_network_or_part_files() {
+        let root = unique_temp_root("hula_v2_file_precancel");
+        let mgr = Arc::new(V2SessionManager::new().unwrap());
+        let dep = "http://127.0.0.1:8088";
+        let snap = mgr
+            .activate_with_root(
+                &root,
+                dep,
+                "usr_precancel",
+                "sess_pc1",
+                Some("tok".into()),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        let binding = mgr.get_binding_for_epoch(snap.session_epoch).await.unwrap();
+
+        let accept_count = Arc::new(AtomicU64::new(0));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let accept_clone = Arc::clone(&accept_count);
+        let server_task = tokio::spawn(async move {
+            while let Ok((_sock, _)) = listener.accept().await {
+                accept_clone.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+
+        // 1) cancel_transfer 早于 download_attachment_core 到达 -> 零网络 I/O、零 .part 残留
+        assert!(mgr.cancel_transfer("pre_dl_1"));
+        let dl_err = download_attachment_core(
+            &mgr,
+            V2DownloadAttachmentInput {
+                url: format!("http://{addr}/never_called"),
+                attachment_id: "att_pre_dl".into(),
+                room_id: "r1".into(),
+                file_name: "a.bin".into(),
+                content_type: "application/octet-stream".into(),
+                expires_at: None,
+                expected_sha256: None,
+                transfer_id: Some("pre_dl_1".into()),
+                session_epoch: snap.session_epoch,
+            },
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            dl_err.starts_with("TRANSFER_CANCELLED"),
+            "expected TRANSFER_CANCELLED, got: {dl_err}"
+        );
+
+        // 2) cancel_transfer 早于 upload_multipart_core 到达 -> 零网络 I/O
+        let up_file = root.join("up.bin");
+        std::fs::write(&up_file, b"hello").unwrap();
+        assert!(mgr.cancel_transfer("pre_up_1"));
+        let up_err = upload_multipart_core(
+            &mgr,
+            V2UploadMultipartInput {
+                upload_id: "pre_up_1".into(),
+                url: format!("http://{addr}/never_called"),
+                file_path: up_file.to_string_lossy().to_string(),
+                file_name: "up.bin".into(),
+                content_type: Some("application/octet-stream".into()),
+                field_name: None,
+                is_avatar: false,
+                session_epoch: snap.session_epoch,
+            },
+            Duration::from_secs(5),
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            up_err.starts_with("TRANSFER_CANCELLED"),
+            "expected TRANSFER_CANCELLED, got: {up_err}"
+        );
+
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert_eq!(
+            accept_count.load(Ordering::SeqCst),
+            0,
+            "pre-canceled transfers must perform zero network I/O"
+        );
+        let leftovers: Vec<_> = std::fs::read_dir(&binding.paths.tmp_dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .collect();
+        assert!(leftovers.is_empty(), "tmp/ must contain zero .part files");
+
+        server_task.abort();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn stalled_http_error_body_aborts_on_cancel_epoch_switch_and_timeout() {
+        let root = unique_temp_root("hula_v2_file_errbody");
+        let mgr = Arc::new(V2SessionManager::new().unwrap());
+        let dep = "http://127.0.0.1:8088";
+        let snap1 = mgr
+            .activate_with_root(
+                &root,
+                dep,
+                "usr_errbody",
+                "sess_eb1",
+                Some("tok".into()),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+
+        async fn spawn_stalled_error_server(
+            status: u16,
+        ) -> (std::net::SocketAddr, tokio::sync::oneshot::Receiver<()>) {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let (sent_tx, sent_rx) = tokio::sync::oneshot::channel::<()>();
+            tokio::spawn(async move {
+                if let Ok((mut sock, _)) = listener.accept().await {
+                    let mut req_buf = [0_u8; 2048];
+                    let _ = sock.read(&mut req_buf).await;
+                    let header = format!(
+                        "HTTP/1.1 {status} Err\r\nContent-Length: 4096\r\nConnection: close\r\n\r\npartial"
+                    );
+                    let _ = sock.write_all(header.as_bytes()).await;
+                    let _ = sock.flush().await;
+                    let _ = sent_tx.send(());
+                    tokio::time::sleep(Duration::from_secs(10)).await;
+                }
+            });
+            (addr, sent_rx)
+        }
+
+        // 1) 下载 503 慢错误体：显式 cancel_transfer 立即中止
+        let (addr_503, sent_503) = spawn_stalled_error_server(503).await;
+        let mgr_c = Arc::clone(&mgr);
+        let h_cancel = tokio::spawn(async move {
+            download_attachment_core(
+                &mgr_c,
+                V2DownloadAttachmentInput {
+                    url: format!("http://{addr_503}/stalled_503"),
+                    attachment_id: "att_s503".into(),
+                    room_id: "r1".into(),
+                    file_name: "a.bin".into(),
+                    content_type: "application/octet-stream".into(),
+                    expires_at: None,
+                    expected_sha256: None,
+                    transfer_id: Some("dl_stalled_503".into()),
+                    session_epoch: snap1.session_epoch,
+                },
+                Duration::from_secs(5),
+            )
+            .await
+        });
+        sent_503.await.unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(mgr.cancel_transfer("dl_stalled_503"));
+        let err_cancel = h_cancel.await.unwrap().unwrap_err();
+        assert!(
+            err_cancel.starts_with("TRANSFER_CANCELLED"),
+            "expected TRANSFER_CANCELLED, got: {err_cancel}"
+        );
+
+        // 2) 下载 413 慢错误体：超时中止返回 DOWNLOAD_IDLE_TIMEOUT
+        let (addr_413, _sent_413) = spawn_stalled_error_server(413).await;
+        let err_timeout = download_attachment_core(
+            &mgr,
+            V2DownloadAttachmentInput {
+                url: format!("http://{addr_413}/stalled_413"),
+                attachment_id: "att_s413".into(),
+                room_id: "r1".into(),
+                file_name: "a.bin".into(),
+                content_type: "application/octet-stream".into(),
+                expires_at: None,
+                expected_sha256: None,
+                transfer_id: Some("dl_stalled_413".into()),
+                session_epoch: snap1.session_epoch,
+            },
+            Duration::from_millis(120),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            err_timeout.starts_with("DOWNLOAD_IDLE_TIMEOUT"),
+            "expected DOWNLOAD_IDLE_TIMEOUT, got: {err_timeout}"
+        );
+
+        // 3) 下载 410 慢错误体：切号 invalidate 立即中止返回 SESSION_EPOCH_STALE
+        let (addr_410, sent_410) = spawn_stalled_error_server(410).await;
+        let mgr_e = Arc::clone(&mgr);
+        let h_epoch = tokio::spawn(async move {
+            download_attachment_core(
+                &mgr_e,
+                V2DownloadAttachmentInput {
+                    url: format!("http://{addr_410}/stalled_410"),
+                    attachment_id: "att_s410".into(),
+                    room_id: "r1".into(),
+                    file_name: "a.bin".into(),
+                    content_type: "application/octet-stream".into(),
+                    expires_at: None,
+                    expected_sha256: None,
+                    transfer_id: Some("dl_stalled_410".into()),
+                    session_epoch: snap1.session_epoch,
+                },
+                Duration::from_secs(5),
+            )
+            .await
+        });
+        sent_410.await.unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        mgr.invalidate(None).await;
+        let err_epoch = h_epoch.await.unwrap().unwrap_err();
+        assert!(
+            err_epoch.starts_with("SESSION_EPOCH_STALE"),
+            "expected SESSION_EPOCH_STALE, got: {err_epoch}"
         );
 
         let _ = std::fs::remove_dir_all(&root);
