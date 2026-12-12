@@ -659,6 +659,7 @@ fn get_invoke_handlers() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Se
         v2::file::v2_prepare_tmp_file_path,
         v2::file::v2_cleanup_tmp_file,
         v2::file::v2_resolve_local_attachment_path,
+        v2::file::v2_open_local_attachment,
         v2::file::v2_get_account_paths,
         #[cfg(debug_assertions)]
         v2::diagnostics::v2_diagnostics_run_isolation_smoke,

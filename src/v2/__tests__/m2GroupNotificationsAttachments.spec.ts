@@ -1107,6 +1107,148 @@ describe('v2 #541 M2 Group Chat, Preferences, Notifications, Attachments & Soft-
     wrapper.unmount()
   })
 
+  it('T08 P1 UI: V2ChatPane renders 离线打开 on cached native attachments, keeps 离线打开 / 保存 on Web/H5, and preserves inline pixel.png preview', async () => {
+    const room: V2RoomView = {
+      roomId: 'grp_t08_ui',
+      roomType: 'GROUP',
+      name: 'T08 文件群',
+      avatarUrl: null,
+      peerUserId: null,
+      ownerId: 'usr_alice_01',
+      memberEpoch: '1',
+      membershipVersion: '1',
+      pinned: false,
+      muted: false,
+      roomLastSeq: '2',
+      serverUnreadCount: 0,
+      previewJson: null,
+      updatedAt: '2026-12-12T10:00:00.000Z',
+      readSeq: '2',
+      remark: null,
+      peerUser: null,
+      displayName: 'T08 文件群',
+      displayAvatarUrl: null,
+      previewText: '',
+      unreadCount: 0
+    }
+
+    const timeline: V2TimelineItem[] = [
+      {
+        key: 'msg:m_t08_file',
+        roomId: 'grp_t08_ui',
+        messageId: 'm_t08_file',
+        clientMessageId: null,
+        seq: '1',
+        senderId: 'usr_bob_02',
+        senderType: 'HUMAN',
+        kind: 'FILE',
+        body: {
+          attachmentId: 'att_t08_doc',
+          fileName: 'report.txt',
+          contentType: 'text/plain',
+          byteSize: 128,
+          sha256: 'a'.repeat(64),
+          expiresAt: '2026-12-15T00:00:00.000Z'
+        },
+        text: '[文件] report.txt',
+        mentions: [],
+        inReplyTo: null,
+        committedAt: '2026-12-12T10:00:00.000Z',
+        createdAtMs: 1,
+        isSelf: false,
+        status: 'SENT',
+        errorCode: null
+      },
+      {
+        key: 'msg:m_t08_img',
+        roomId: 'grp_t08_ui',
+        messageId: 'm_t08_img',
+        clientMessageId: null,
+        seq: '2',
+        senderId: 'usr_bob_02',
+        senderType: 'HUMAN',
+        kind: 'IMAGE',
+        body: {
+          attachmentId: 'att_t08_pixel',
+          fileName: 'pixel.png',
+          contentType: 'image/png',
+          byteSize: 68,
+          sha256: 'b'.repeat(64),
+          expiresAt: '2026-12-15T00:00:00.000Z'
+        },
+        text: '[图片] pixel.png',
+        mentions: [],
+        inReplyTo: null,
+        committedAt: '2026-12-12T10:01:00.000Z',
+        createdAtMs: 2,
+        isSelf: false,
+        status: 'SENT',
+        errorCode: null
+      }
+    ]
+
+    // 1) Windows 原生端：已缓存附件按钮精确展示 "离线打开"，内联 pixel.png 预览与点击离线打开均正常
+    const nativePlatform = createPlatformContainer({ mode: 'mock', runtimePlatform: 'tauri-windows' })
+    const sessionStore = useV2SessionStore()
+    sessionStore.bindPlatform(nativePlatform)
+    nativePlatform.mockControls!.setHttpHandler(() => ({ items: [], nextCursor: null }))
+    await sessionStore.login({ username: 'alice', password: 'password123' })
+
+    const nativeOpenSpy = vi.spyOn(nativePlatform.file, 'openOrSaveAttachment')
+    const nativeWrapper = mount(V2ChatPane, {
+      props: {
+        room,
+        timeline,
+        hasMore: false,
+        loadingHistory: false,
+        currentUserId: 'usr_alice_01'
+      }
+    })
+    expect(nativeWrapper.get('[data-testid="v2-attachment-open-att_t08_doc"]').text().trim()).toBe('下载 / 打开')
+    await nativeWrapper.get('[data-testid="v2-attachment-open-att_t08_doc"]').trigger('click')
+    await flushPromises()
+    expect(nativeWrapper.get('[data-testid="v2-attachment-open-att_t08_doc"]').text().trim()).toBe('离线打开')
+    expect(nativeOpenSpy).toHaveBeenCalledWith(
+      'att_t08_doc',
+      nativePlatform.sessionEpoch.current,
+      expect.any(AbortSignal)
+    )
+
+    // 内联图片预览 pixel.png 保持 asset:// 且点击可离线打开
+    await nativeWrapper.get('[data-testid="v2-attachment-load-att_t08_pixel"]').trigger('click')
+    await flushPromises()
+    const imgEl = nativeWrapper.get('[data-testid="v2-attachment-img-att_t08_pixel"]')
+    expect(imgEl.attributes('src')).toContain('asset://')
+    await imgEl.trigger('click')
+    await flushPromises()
+    expect(nativeOpenSpy).toHaveBeenCalledWith(
+      'att_t08_pixel',
+      nativePlatform.sessionEpoch.current,
+      expect.any(AbortSignal)
+    )
+    nativeWrapper.unmount()
+
+    // 2) Web/H5 端：已缓存附件保持 "离线打开 / 保存" 文案与行为不变
+    const webPlatform = createPlatformContainer({ mode: 'mock', runtimePlatform: 'web' })
+    sessionStore.bindPlatform(webPlatform)
+    webPlatform.mockControls!.setHttpHandler(() => ({ items: [], nextCursor: null }))
+    await sessionStore.login({ username: 'alice', password: 'password123' })
+
+    const webWrapper = mount(V2ChatPane, {
+      props: {
+        room,
+        timeline,
+        hasMore: false,
+        loadingHistory: false,
+        currentUserId: 'usr_alice_01'
+      }
+    })
+    await webWrapper.get('[data-testid="v2-attachment-open-att_t08_doc"]').trigger('click')
+    await flushPromises()
+    expect(webWrapper.get('[data-testid="v2-attachment-open-att_t08_doc"]').text().trim()).toBe('离线打开 / 保存')
+    webWrapper.unmount()
+  })
+
   it('P2-2 & P2-4: V2RoomList keeps create-group form open on failure with error shown, and notification decision skips optimistic version bump when status is unchanged', async () => {
     const roomListWrapper = mount(V2RoomList, {
       props: {

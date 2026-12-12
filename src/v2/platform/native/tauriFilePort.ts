@@ -1,7 +1,6 @@
 import { convertFileSrc } from '@tauri-apps/api/core'
 import { open as openFileDialog } from '@tauri-apps/plugin-dialog'
 import { copyFile, stat } from '@tauri-apps/plugin-fs'
-import { openPath } from '@tauri-apps/plugin-opener'
 import { resolveV2ApiUrl } from '@/v2/config/deployment'
 import {
   type AttachmentPreviewResult,
@@ -340,15 +339,14 @@ export function createTauriFilePort(options: CreateTauriFilePortOptions): FilePo
         throw createAbortError('打开已取消')
       }
       try {
-        const fullPath = await bridge.invoke<string>('v2_resolve_local_attachment_path', {
+        await bridge.invoke<void>('v2_open_local_attachment', {
           attachmentId,
           sessionEpoch
         })
-        options.sessionEpoch.assertCurrent(sessionEpoch, 'tauriFile.openOrSaveAttachment.afterResolve')
+        options.sessionEpoch.assertCurrent(sessionEpoch, 'tauriFile.openOrSaveAttachment.afterOpen')
         if (signal?.aborted) {
           throw createAbortError('打开已取消')
         }
-        await openPath(fullPath)
       } catch (error) {
         if (signal?.aborted) {
           throw createAbortError('打开已取消')

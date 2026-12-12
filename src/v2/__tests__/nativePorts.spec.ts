@@ -1,4 +1,18 @@
 import { describe, expect, it, vi } from 'vitest'
+
+const { pluginOpenPathSpy, convertFileSrcSpy } = vi.hoisted(() => ({
+  pluginOpenPathSpy: vi.fn(),
+  convertFileSrcSpy: vi.fn((filePath: string) => `asset://localhost/${encodeURIComponent(filePath)}`)
+}))
+
+vi.mock('@tauri-apps/api/core', () => ({
+  convertFileSrc: convertFileSrcSpy
+}))
+
+vi.mock('@tauri-apps/plugin-opener', () => ({
+  openPath: pluginOpenPathSpy
+}))
+
 import { SessionEpochStaleError, V2HttpError } from '@/v2/platform/contracts/http'
 import { createTauriAuthPort } from '@/v2/platform/native/tauriAuthPort'
 import { createTauriFilePort } from '@/v2/platform/native/tauriFilePort'
@@ -590,5 +604,66 @@ describe('v2/platform/native ports bridge', () => {
       })
     ).rejects.toMatchObject({ name: 'AbortError' })
     expect(invoke.mock.calls.some(([cmd]) => cmd === 'v2_download_attachment')).toBe(false)
+  })
+
+  it('T08 P1: tauriFilePort.openOrSaveAttachment invokes controlled v2_open_local_attachment and never calls plugin-opener openPath', async () => {
+    pluginOpenPathSpy.mockClear()
+    const { bridge, invoke } = createFakeBridge()
+    const sessionEpoch = new SessionEpochController()
+    const epoch1 = sessionEpoch.bump('login')
+    const storage = createTauriStoragePort({ sessionEpoch, bridge })
+
+    const filePort = createTauriFilePort({
+      apiBaseUrl: 'http://192.168.8.83:15400/api/v2',
+      runtime: createPlatformContext('tauri-windows'),
+      sessionEpoch,
+      storage,
+      bridge
+    })
+
+    // 1) 正常离线打开直接调用受控 Rust 命令 v2_open_local_attachment，绝不调用 plugin-opener openPath 或 v2_resolve_local_attachment_path
+    invoke.mockResolvedValueOnce(undefined)
+    await filePort.openOrSaveAttachment('att_cached_1', epoch1)
+    expect(invoke).toHaveBeenCalledWith('v2_open_local_attachment', {
+      attachmentId: 'att_cached_1',
+      sessionEpoch: epoch1
+    })
+    expect(invoke.mock.calls.some(([cmd]) => cmd === 'v2_resolve_local_attachment_path')).toBe(false)
+    expect(pluginOpenPathSpy).not.toHaveBeenCalled()
+
+    // 2) 预取消 AbortSignal 不发出原生调用
+    invoke.mockClear()
+    const preAborted = new AbortController()
+    preAborted.abort()
+    await expect(filePort.openOrSaveAttachment('att_cached_1', epoch1, preAborted.signal)).rejects.toMatchObject({
+      name: 'AbortError'
+    })
+    expect(invoke).not.toHaveBeenCalled()
+
+    // 3) Rust 返回 SESSION_EPOCH_STALE 时映射为 SessionEpochStaleError
+    invoke.mockRejectedValueOnce(new Error('SESSION_EPOCH_STALE: expected=1, current=2'))
+    await expect(filePort.openOrSaveAttachment('att_cached_1', epoch1)).rejects.toBeInstanceOf(SessionEpochStaleError)
+    expect(pluginOpenPathSpy).not.toHaveBeenCalled()
+
+    // 4) 内联图片预览仍走 v2_download_attachment + convertFileSrc（pixel.png 零回归）
+    invoke.mockResolvedValueOnce({
+      status: 200,
+      requestId: 'local-cache',
+      localPath: 'C:\\Users\\alice\\AppData\\Roaming\\HuLa\\aichat_v2\\accounts\\dep_u\\attachments\\pixel.png',
+      relPath: 'attachments/pixel.png',
+      byteSize: 68,
+      sha256: 'a'.repeat(64),
+      errorBody: null
+    })
+    const preview = await filePort.resolveAttachmentPreviewUrl({
+      attachmentId: 'att_pixel',
+      roomId: 'r1',
+      fileName: 'pixel.png',
+      contentType: 'image/png',
+      sessionEpoch: epoch1
+    })
+    expect(preview.localCached).toBe(true)
+    expect(preview.url).toContain('pixel.png')
+    expect(pluginOpenPathSpy).not.toHaveBeenCalled()
   })
 })

@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, State};
+use tauri_plugin_opener::OpenerExt;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 pub const V2_UPLOAD_PROGRESS_EVENT: &str = "v2-upload-progress";
@@ -898,26 +899,173 @@ pub async fn v2_cleanup_tmp_file(
     safe_remove_temp_file(&target, &binding.paths.tmp_dir)
 }
 
-/// 解析并强校验当前账号 `attachments/` 内真实常规附件路径，供原生 opener 打开。
+fn is_temp_part_filename(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .map(|n| n.to_ascii_lowercase().ends_with(".part"))
+        .unwrap_or(false)
+}
+
+fn is_windows_local_drive_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.len() > 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && bytes[2] == b'\\'
+        && !path[3..].is_empty()
+        && !path.contains('\0')
+        && !path.contains('/')
+        && !path.split('\\').any(|seg| seg == "..")
+}
+
+/// 严格校验并规范化 Windows 本机盘符路径，供受控原生离线打开使用：
+/// - 仅在路径为扩展前缀的本机盘符路径 (`\\?\<ASCII-letter>:\...`) 时剥离 `\\?\`；
+/// - 显式拒绝 UNC 路径 (`\\?\UNC\...`、`\\server\share`)、Win32 设备路径 (`\\.\...`)、
+///   卷 GUID / 非盘符扩展路径 (`\\?\Volume{...}`、`\\?\GlobalRoot\...`) 及非本机盘符路径。
+pub fn normalize_windows_local_drive_path(raw: &str) -> Result<String, String> {
+    if raw.is_empty() || raw.contains('\0') {
+        return Err("PATH_INVALID: 空路径或包含非法空字节".into());
+    }
+    if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        if rest.len() >= 4 && rest[..4].eq_ignore_ascii_case(r"UNC\") {
+            return Err("PATH_UNC_REJECTED: 拒绝打开 UNC 网络路径".into());
+        }
+        if is_windows_local_drive_path(rest) {
+            return Ok(rest.to_string());
+        }
+        return Err(
+            "PATH_VERBATIM_REJECTED: 拒绝非本机盘符的 Windows 扩展路径（如 Volume/GlobalRoot）"
+                .into(),
+        );
+    }
+    if raw.starts_with(r"\\.\") {
+        return Err("PATH_DEVICE_REJECTED: 拒绝 Win32 设备路径".into());
+    }
+    if raw.starts_with(r"\\") || raw.starts_with("//") {
+        return Err("PATH_UNC_REJECTED: 拒绝 UNC 网络路径".into());
+    }
+    if is_windows_local_drive_path(raw) {
+        return Ok(raw.to_string());
+    }
+    Err("PATH_NON_LOCAL_DRIVE_REJECTED: 仅允许已校验的本机盘符绝对路径".into())
+}
+
+pub fn normalize_opener_path(canonical: &Path) -> Result<String, String> {
+    let raw = canonical
+        .to_str()
+        .ok_or_else(|| "PATH_INVALID_UTF8: 本地附件路径包含无效 UTF-8 字符".to_string())?;
+    #[cfg(windows)]
+    {
+        normalize_windows_local_drive_path(raw)
+    }
+    #[cfg(not(windows))]
+    {
+        if raw.is_empty()
+            || raw.contains('\0')
+            || !raw.starts_with('/')
+            || raw.starts_with("//")
+            || raw.split('/').any(|seg| seg == "..")
+        {
+            return Err("PATH_INVALID: 本地附件路径不是有效绝对路径".into());
+        }
+        Ok(raw.to_string())
+    }
+}
+
+/// 解析并强校验当前活跃账号 `attachments/` 内的真实常规已缓存附件路径：
+/// 1. 校验活跃会话与 `session_epoch` 严格一致；
+/// 2. 查当前账号 SQLite `v2_attachments_local` 确认存在已缓存记录；
+/// 3. 拒绝绝对路径、`..`、`.part` 临时文件、目录、符号链接/重解析点及目录越界；
+/// 4. canonicalize 后严格校验 `canonical_file.starts_with(&canonical_attachments_root)`。
+pub async fn resolve_verified_local_attachment_canonical_path(
+    manager: &Arc<V2SessionManager>,
+    attachment_id: &str,
+    session_epoch: u64,
+) -> Result<PathBuf, String> {
+    let binding = manager.get_binding_for_epoch(session_epoch).await?;
+    let meta = storage::get_attachment_meta_db(&binding.db, attachment_id)
+        .await?
+        .ok_or_else(|| "ATTACHMENT_NOT_FOUND: 本地不存在该附件索引".to_string())?;
+    if !meta.cached_locally {
+        return Err("ATTACHMENT_NOT_CACHED: 附件尚未缓存到本地".to_string());
+    }
+    let rel = meta
+        .local_path_or_key
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| "ATTACHMENT_NOT_CACHED: 附件尚未下载到本地".to_string())?;
+    let rel_path = Path::new(&rel);
+    if rel_path.is_absolute()
+        || rel.starts_with(r"\\")
+        || rel.starts_with("//")
+        || rel_path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err("PATH_OUT_OF_BOUNDS: 附件索引路径非法".to_string());
+    }
+    let abs = binding.paths.root.join(rel_path);
+    if is_temp_part_filename(&abs) {
+        return Err("PATH_TEMP_PART_REJECTED: 拒绝访问未完成的 .part 临时文件".to_string());
+    }
+    let canonical = validate_path_within_dir(&abs, &binding.paths.attachments_dir)?;
+    if is_temp_part_filename(&canonical) {
+        return Err("PATH_TEMP_PART_REJECTED: 拒绝访问未完成的 .part 临时文件".to_string());
+    }
+    Ok(canonical)
+}
+
+/// 解析、强校验并规范化供受控原生离线打开使用的本地附件路径。
+pub async fn resolve_local_attachment_opener_path(
+    manager: &Arc<V2SessionManager>,
+    attachment_id: &str,
+    session_epoch: u64,
+) -> Result<String, String> {
+    let canonical =
+        resolve_verified_local_attachment_canonical_path(manager, attachment_id, session_epoch)
+            .await?;
+    normalize_opener_path(&canonical)
+}
+
+/// 解析并强校验当前账号 `attachments/` 内真实常规附件路径，供本地预览/调用方只读解析。
 #[tauri::command]
 pub async fn v2_resolve_local_attachment_path(
     state: State<'_, crate::AppData>,
     attachment_id: String,
     session_epoch: u64,
 ) -> Result<String, String> {
-    let binding = state
-        .v2_session
-        .get_binding_for_epoch(session_epoch)
-        .await?;
-    let meta = storage::get_attachment_meta_db(&binding.db, &attachment_id)
-        .await?
-        .ok_or_else(|| "ATTACHMENT_NOT_FOUND: 本地不存在该附件索引".to_string())?;
-    let rel = meta
-        .local_path_or_key
-        .ok_or_else(|| "ATTACHMENT_NOT_CACHED: 附件尚未下载到本地".to_string())?;
-    let abs = binding.paths.root.join(rel);
-    let canonical = validate_path_within_dir(&abs, &binding.paths.attachments_dir)?;
+    let canonical = resolve_verified_local_attachment_canonical_path(
+        &state.v2_session,
+        &attachment_id,
+        session_epoch,
+    )
+    .await?;
     Ok(canonical.to_string_lossy().to_string())
+}
+
+/// 受控原生离线打开当前活跃账号的已缓存本地附件：
+/// - 绝不接受 WebView 传入的任意文件系统路径，仅接受 `(attachment_id, session_epoch)`；
+/// - 严格执行活跃会话、session_epoch、SQLite 附件索引、账号 `attachments/` canonical containment、
+///   常规文件及 Windows 本机盘符路径规范化校验后，直接调用 Rust 侧 `OpenerExt::open_path` 打开（不放宽 WebView ACL）。
+#[tauri::command]
+pub async fn v2_open_local_attachment(
+    app_handle: AppHandle,
+    state: State<'_, crate::AppData>,
+    attachment_id: String,
+    session_epoch: u64,
+) -> Result<(), String> {
+    let normalized_path =
+        resolve_local_attachment_opener_path(&state.v2_session, &attachment_id, session_epoch)
+            .await?;
+    state.v2_session.require_epoch(session_epoch)?;
+    let app_for_open = app_handle.clone();
+    tokio::task::spawn_blocking(move || {
+        app_for_open
+            .opener()
+            .open_path(normalized_path, None::<&str>)
+            .map_err(|e| format!("ATTACHMENT_OPEN_FAILED: 打开本地附件失败: {e}"))
+    })
+    .await
+    .map_err(|e| format!("ATTACHMENT_OPEN_FAILED: 打开任务执行失败: {e}"))?
 }
 
 #[tauri::command]
@@ -1754,5 +1902,425 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn normalize_windows_local_drive_path_accepts_local_drives_and_rejects_unc_device_volume_paths()
+    {
+        // 合法本机盘符扩展前缀与标准本机盘符路径
+        assert_eq!(
+            normalize_windows_local_drive_path(
+                r"\\?\C:\Users\alice\AppData\Roaming\HuLa\aichat_v2\accounts\dep_usr\attachments\att_1.pdf"
+            )
+            .unwrap(),
+            r"C:\Users\alice\AppData\Roaming\HuLa\aichat_v2\accounts\dep_usr\attachments\att_1.pdf"
+        );
+        assert_eq!(
+            normalize_windows_local_drive_path(
+                r"\\?\D:\temp\hula-v2-isolated\accounts\dep_usr\attachments\doc..v2.txt"
+            )
+            .unwrap(),
+            r"D:\temp\hula-v2-isolated\accounts\dep_usr\attachments\doc..v2.txt"
+        );
+        assert_eq!(
+            normalize_windows_local_drive_path(r"\\?\c:\data\pixel.png").unwrap(),
+            r"c:\data\pixel.png"
+        );
+        assert_eq!(
+            normalize_windows_local_drive_path(r"C:\Users\alice\attachments\att_1.txt").unwrap(),
+            r"C:\Users\alice\attachments\att_1.txt"
+        );
+
+        // 显式拒绝 UNC 路径
+        for unc in [
+            r"\\?\UNC\server\share\file.txt",
+            r"\\?\unc\192.168.8.99\share\secret.txt",
+            r"\\server\share\file.txt",
+            "//server/share/file.txt",
+        ] {
+            let err = normalize_windows_local_drive_path(unc).unwrap_err();
+            assert!(
+                err.starts_with("PATH_UNC_REJECTED"),
+                "expected PATH_UNC_REJECTED for {unc}, got: {err}"
+            );
+        }
+
+        // 显式拒绝 Win32 设备路径
+        for device in [r"\\.\PhysicalDrive0", r"\\.\C:\Windows\win.ini"] {
+            let err = normalize_windows_local_drive_path(device).unwrap_err();
+            assert!(
+                err.starts_with("PATH_DEVICE_REJECTED"),
+                "expected PATH_DEVICE_REJECTED for {device}, got: {err}"
+            );
+        }
+
+        // 显式拒绝 Volume GUID / GlobalRoot / 非本机盘符扩展路径
+        for verbatim in [
+            r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\file.txt",
+            r"\\?\GlobalRoot\Device\HarddiskVolume1\file.txt",
+            r"\\?\UNC",
+            r"\\?\C:\",
+            r"\\?\C:\foo\..\bar.txt",
+        ] {
+            let err = normalize_windows_local_drive_path(verbatim).unwrap_err();
+            assert!(
+                err.starts_with("PATH_VERBATIM_REJECTED"),
+                "expected PATH_VERBATIM_REJECTED for {verbatim}, got: {err}"
+            );
+        }
+
+        // 显式拒绝非本机盘符、空串、含空字节或相对路径
+        for bad in [
+            "",
+            "C:\\",
+            r"attachments\att_1.txt",
+            "/tmp/att_1.txt",
+            "C:\\dir\\bad\0.txt",
+        ] {
+            assert!(
+                normalize_windows_local_drive_path(bad).is_err(),
+                "expected Err for {bad:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn resolve_local_attachment_opener_path_enforces_session_containment_and_security_gates()
+    {
+        let base_tmp = unique_temp_root("hula_v2_open_sec");
+        let default_root = base_tmp.join("default_app_data").join("aichat_v2");
+        let isolated_root = base_tmp.join("isolated_hula_v2_data_dir");
+        std::fs::create_dir_all(&default_root).unwrap();
+        std::fs::create_dir_all(&isolated_root).unwrap();
+
+        let mgr = Arc::new(V2SessionManager::new().unwrap());
+        let dep = "http://127.0.0.1:15400/api/v2";
+
+        // 1) 无活跃会话 -> 拒绝 SESSION_EPOCH_STALE
+        let no_sess_err = resolve_local_attachment_opener_path(&mgr, "att_ok", 0)
+            .await
+            .unwrap_err();
+        assert!(
+            no_sess_err.starts_with("SESSION_EPOCH_STALE"),
+            "got: {no_sess_err}"
+        );
+
+        // 2) 默认 app_data_dir/aichat_v2 与隔离 HULA_V2_DATA_DIR 均正常解析并规范化
+        for (idx, data_root) in [&default_root, &isolated_root].iter().enumerate() {
+            let account_id = format!("usr_open_{idx}");
+            let snap = mgr
+                .activate_with_root(
+                    data_root,
+                    dep,
+                    &account_id,
+                    &format!("sess_{idx}"),
+                    Some("tok".into()),
+                    None,
+                    None,
+                )
+                .await
+                .unwrap();
+            let binding = mgr.get_binding_for_epoch(snap.session_epoch).await.unwrap();
+            let att_file = binding.paths.attachments_dir.join("att_ok.txt");
+            std::fs::write(&att_file, format!("payload-{idx}")).unwrap();
+            storage::upsert_attachment_meta_db(
+                &binding.db,
+                &V2AttachmentRecord {
+                    attachment_id: "att_ok".into(),
+                    room_id: "room_1".into(),
+                    file_name: "notes.txt".into(),
+                    content_type: "text/plain".into(),
+                    byte_size: 9,
+                    sha256: None,
+                    local_path_or_key: Some("attachments/att_ok.txt".into()),
+                    cached_locally: true,
+                    expires_at: None,
+                    downloaded_at: 1,
+                },
+            )
+            .await
+            .unwrap();
+
+            let opened = resolve_local_attachment_opener_path(&mgr, "att_ok", snap.session_epoch)
+                .await
+                .unwrap();
+            assert_eq!(
+                std::fs::read_to_string(&opened).unwrap(),
+                format!("payload-{idx}")
+            );
+            #[cfg(windows)]
+            {
+                assert!(
+                    !opened.starts_with(r"\\?\"),
+                    "verbatim prefix must be stripped on Windows: {opened}"
+                );
+                assert!(
+                    is_windows_local_drive_path(&opened),
+                    "opened path must be a verified local drive path: {opened}"
+                );
+            }
+        }
+
+        // 3) 负向安全用例（基于当前激活的 isolated_root 账号）
+        let snap_a = mgr
+            .activate_with_root(
+                &isolated_root,
+                dep,
+                "usr_sec_a",
+                "sess_sec_a",
+                Some("tok_a".into()),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        let binding_a = mgr
+            .get_binding_for_epoch(snap_a.session_epoch)
+            .await
+            .unwrap();
+
+        // 准备另一账号 B 的真实文件用于越界/跨账号测试
+        let paths_b = AccountPaths::from_data_root(&isolated_root, dep, "usr_sec_b").unwrap();
+        paths_b.ensure_dirs().unwrap();
+        let other_acc_file = paths_b.attachments_dir.join("secret_b.txt");
+        std::fs::write(&other_acc_file, b"account-b-secret").unwrap();
+
+        // 3a) 错误/过期 session_epoch -> 拒绝
+        let stale_err =
+            resolve_local_attachment_opener_path(&mgr, "att_ok", snap_a.session_epoch + 1)
+                .await
+                .unwrap_err();
+        assert!(
+            stale_err.starts_with("SESSION_EPOCH_STALE"),
+            "got: {stale_err}"
+        );
+
+        // 3b) 未知 attachment_id -> 拒绝
+        let missing_err =
+            resolve_local_attachment_opener_path(&mgr, "att_unknown", snap_a.session_epoch)
+                .await
+                .unwrap_err();
+        assert!(
+            missing_err.starts_with("ATTACHMENT_NOT_FOUND"),
+            "got: {missing_err}"
+        );
+
+        // 3c) 未缓存记录 (local_path_or_key=None) 与物理文件缺失 -> 拒绝
+        storage::upsert_attachment_meta_db(
+            &binding_a.db,
+            &V2AttachmentRecord {
+                attachment_id: "att_uncached_none".into(),
+                room_id: "r1".into(),
+                file_name: "u.txt".into(),
+                content_type: "text/plain".into(),
+                byte_size: 4,
+                sha256: None,
+                local_path_or_key: None,
+                cached_locally: false,
+                expires_at: None,
+                downloaded_at: 1,
+            },
+        )
+        .await
+        .unwrap();
+        let uncached_err =
+            resolve_local_attachment_opener_path(&mgr, "att_uncached_none", snap_a.session_epoch)
+                .await
+                .unwrap_err();
+        assert!(
+            uncached_err.starts_with("ATTACHMENT_NOT_CACHED"),
+            "got: {uncached_err}"
+        );
+
+        storage::upsert_attachment_meta_db(
+            &binding_a.db,
+            &V2AttachmentRecord {
+                attachment_id: "att_missing_disk".into(),
+                room_id: "r1".into(),
+                file_name: "gone.txt".into(),
+                content_type: "text/plain".into(),
+                byte_size: 4,
+                sha256: None,
+                local_path_or_key: Some("attachments/does_not_exist.txt".into()),
+                cached_locally: true,
+                expires_at: None,
+                downloaded_at: 1,
+            },
+        )
+        .await
+        .unwrap();
+        let missing_disk_err =
+            resolve_local_attachment_opener_path(&mgr, "att_missing_disk", snap_a.session_epoch)
+                .await
+                .unwrap_err();
+        assert!(
+            missing_disk_err.starts_with("PATH_NOT_FOUND"),
+            "got: {missing_disk_err}"
+        );
+
+        // 3d) 路径穿越 (..) 指向主库 -> 拒绝
+        storage::upsert_attachment_meta_db(
+            &binding_a.db,
+            &V2AttachmentRecord {
+                attachment_id: "att_traversal".into(),
+                room_id: "r1".into(),
+                file_name: "evil.txt".into(),
+                content_type: "text/plain".into(),
+                byte_size: 4,
+                sha256: None,
+                local_path_or_key: Some("attachments/../aichat_v2.sqlite".into()),
+                cached_locally: true,
+                expires_at: None,
+                downloaded_at: 1,
+            },
+        )
+        .await
+        .unwrap();
+        let trav_err =
+            resolve_local_attachment_opener_path(&mgr, "att_traversal", snap_a.session_epoch)
+                .await
+                .unwrap_err();
+        assert!(
+            trav_err.starts_with("PATH_OUT_OF_BOUNDS"),
+            "got: {trav_err}"
+        );
+
+        // 3e) 跨账号绝对路径 -> 拒绝
+        storage::upsert_attachment_meta_db(
+            &binding_a.db,
+            &V2AttachmentRecord {
+                attachment_id: "att_other_account".into(),
+                room_id: "r1".into(),
+                file_name: "secret_b.txt".into(),
+                content_type: "text/plain".into(),
+                byte_size: 16,
+                sha256: None,
+                local_path_or_key: Some(other_acc_file.to_string_lossy().to_string()),
+                cached_locally: true,
+                expires_at: None,
+                downloaded_at: 1,
+            },
+        )
+        .await
+        .unwrap();
+        let other_err =
+            resolve_local_attachment_opener_path(&mgr, "att_other_account", snap_a.session_epoch)
+                .await
+                .unwrap_err();
+        assert!(
+            other_err.starts_with("PATH_OUT_OF_BOUNDS"),
+            "got: {other_err}"
+        );
+
+        // 3f) .part 临时文件（tmp/ 与 attachments/ 内均拒绝）
+        let tmp_part = binding_a.paths.tmp_dir.join("dl_1.part");
+        std::fs::write(&tmp_part, b"half").unwrap();
+        let att_part = binding_a.paths.attachments_dir.join("att_half.part");
+        std::fs::write(&att_part, b"half").unwrap();
+        for (id, rel) in [
+            ("att_tmp_part", "tmp/dl_1.part"),
+            ("att_in_att_part", "attachments/att_half.part"),
+        ] {
+            storage::upsert_attachment_meta_db(
+                &binding_a.db,
+                &V2AttachmentRecord {
+                    attachment_id: id.into(),
+                    room_id: "r1".into(),
+                    file_name: "half.part".into(),
+                    content_type: "application/octet-stream".into(),
+                    byte_size: 4,
+                    sha256: None,
+                    local_path_or_key: Some(rel.into()),
+                    cached_locally: true,
+                    expires_at: None,
+                    downloaded_at: 1,
+                },
+            )
+            .await
+            .unwrap();
+            let part_err = resolve_local_attachment_opener_path(&mgr, id, snap_a.session_epoch)
+                .await
+                .unwrap_err();
+            assert!(
+                part_err.starts_with("PATH_TEMP_PART_REJECTED"),
+                "expected PATH_TEMP_PART_REJECTED for {id}, got: {part_err}"
+            );
+        }
+
+        // 3g) 非常规文件（attachments/ 下目录）-> 拒绝
+        let subdir = binding_a.paths.attachments_dir.join("nested_dir");
+        std::fs::create_dir_all(&subdir).unwrap();
+        storage::upsert_attachment_meta_db(
+            &binding_a.db,
+            &V2AttachmentRecord {
+                attachment_id: "att_dir".into(),
+                room_id: "r1".into(),
+                file_name: "nested_dir".into(),
+                content_type: "application/octet-stream".into(),
+                byte_size: 1,
+                sha256: None,
+                local_path_or_key: Some("attachments/nested_dir".into()),
+                cached_locally: true,
+                expires_at: None,
+                downloaded_at: 1,
+            },
+        )
+        .await
+        .unwrap();
+        let dir_err = resolve_local_attachment_opener_path(&mgr, "att_dir", snap_a.session_epoch)
+            .await
+            .unwrap_err();
+        assert!(
+            dir_err.starts_with("PATH_NOT_REGULAR_FILE"),
+            "got: {dir_err}"
+        );
+
+        // 3h) attachments/ 内符号链接逃逸到账号外文件 -> 拒绝
+        let link_in_att = binding_a.paths.attachments_dir.join("escape_link.txt");
+        #[cfg(windows)]
+        let symlink_res = std::os::windows::fs::symlink_file(&other_acc_file, &link_in_att);
+        #[cfg(unix)]
+        let symlink_res = std::os::unix::fs::symlink(&other_acc_file, &link_in_att);
+        if symlink_res.is_ok() {
+            storage::upsert_attachment_meta_db(
+                &binding_a.db,
+                &V2AttachmentRecord {
+                    attachment_id: "att_symlink".into(),
+                    room_id: "r1".into(),
+                    file_name: "escape_link.txt".into(),
+                    content_type: "text/plain".into(),
+                    byte_size: 16,
+                    sha256: None,
+                    local_path_or_key: Some("attachments/escape_link.txt".into()),
+                    cached_locally: true,
+                    expires_at: None,
+                    downloaded_at: 1,
+                },
+            )
+            .await
+            .unwrap();
+            let link_err =
+                resolve_local_attachment_opener_path(&mgr, "att_symlink", snap_a.session_epoch)
+                    .await
+                    .unwrap_err();
+            assert!(
+                link_err.starts_with("PATH_SYMLINK_REJECTED"),
+                "got: {link_err}"
+            );
+            let _ = std::fs::remove_file(&link_in_att);
+        }
+
+        // 3i) 登出 invalidate 后原 epoch 立即失效 -> 拒绝
+        mgr.invalidate(None).await;
+        let post_logout_err =
+            resolve_local_attachment_opener_path(&mgr, "att_ok", snap_a.session_epoch)
+                .await
+                .unwrap_err();
+        assert!(
+            post_logout_err.starts_with("SESSION_EPOCH_STALE"),
+            "got: {post_logout_err}"
+        );
+
+        let _ = std::fs::remove_dir_all(&base_tmp);
     }
 }

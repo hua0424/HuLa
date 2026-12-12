@@ -218,7 +218,9 @@
                         loadingAttachments[getAttachmentBody(item)!.attachmentId]
                           ? '下载中...'
                           : attachmentPreviewById[getAttachmentBody(item)!.attachmentId]?.localCached
-                            ? '离线打开 / 保存'
+                            ? isNativePlatform
+                              ? '离线打开'
+                              : '离线打开 / 保存'
                             : '下载 / 打开'
                       }}
                     </button>
@@ -472,6 +474,7 @@ const activeReplyTarget = ref<V2TimelineItem | null>(null)
 const scrollContainerRef = ref<HTMLElement | null>(null)
 const imeGuard = createImeComposerGuard()
 
+const isNativePlatform = ref(false)
 const attachmentPreviewById = ref<Record<string, { url: string; localCached: boolean }>>({})
 const attachmentErrorById = ref<Record<string, { code: string; message: string; retryable: boolean }>>({})
 const loadingAttachments = ref<Record<string, boolean>>({})
@@ -745,6 +748,7 @@ const abortAndResetPreviews = () => {
 onMounted(() => {
   try {
     const ctx = getV2CoreContext()
+    isNativePlatform.value = ctx.platform.runtime.isNative
     unsubEpochChange = ctx.platform.sessionEpoch.onChange(() => {
       abortAndResetPreviews()
     })
