@@ -163,12 +163,14 @@
             class="flex-1 rounded-6px border border-solid border-#d1d5db px-8px py-5px text-12px"
             placeholder="留空保存即清空，回退个人昵称"
             data-testid="v2-group-my-nickname-input"
-            aria-label="我在本群的昵称" />
+            aria-label="我在本群的昵称"
+            @input="myNicknameDirty = true" />
           <button
             type="button"
             class="px-10px py-5px rounded-6px bg-#2563eb text-#ffffff border-0 text-11px cursor-pointer"
             data-testid="v2-group-my-nickname-save"
             aria-label="保存群昵称"
+            :disabled="savingNickname"
             @click="saveMyNickname">
             保存
           </button>
@@ -295,7 +297,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { getV2CoreContext } from '@/v2/core/context'
 import { useV2ChatStore } from '@/v2/core/stores/chat'
 import { useV2ContactsStore } from '@/v2/core/stores/contacts'
@@ -319,39 +321,40 @@ const contactsStore = useV2ContactsStore()
 
 const feedback = ref<string | null>(null)
 const groupNameInput = ref(props.room.name)
-const myNicknameInput = ref('')
 const inviteUserIdInput = ref('')
 const directRemarkInput = ref(props.room.remark ?? '')
 const avatarBusy = ref(false)
+const myNicknameDirty = ref(false)
+const savingNickname = ref(false)
+let nicknameSaveSeq = 0
+let isUnmounted = false
 
 const currentUserId = computed(() => sessionStore.currentAccount?.id ?? '')
 const isOwner = computed(() => props.room.roomType === 'GROUP' && props.room.ownerId === currentUserId.value)
 const members = computed(() => chatStore.membersByRoom[props.room.roomId] ?? [])
+const serverMyNickname = computed(
+  () => members.value.find((m) => m.userId === currentUserId.value)?.nicknameInRoom ?? ''
+)
+const myNicknameInput = ref(serverMyNickname.value)
 const membersNextCursor = computed(() => chatStore.membersNextCursorByRoom[props.room.roomId] ?? null)
 const loadingMembers = computed(() => Boolean(chatStore.loadingMembersByRoom[props.room.roomId]))
 const isPeerBlocked = computed(() =>
   props.room.peerUserId ? contactsStore.isUserBlocked(props.room.peerUserId) : false
 )
 
-const syncMyNicknameFromMembers = () => {
-  const self = members.value.find((m) => m.userId === currentUserId.value)
-  if (self) {
-    myNicknameInput.value = self.nicknameInRoom ?? ''
-  }
-}
-
 watch(
   () => props.room.roomId,
   () => {
+    nicknameSaveSeq += 1
+    savingNickname.value = false
+    myNicknameDirty.value = false
+    myNicknameInput.value = serverMyNickname.value
     feedback.value = null
     groupNameInput.value = props.room.name
     directRemarkInput.value = props.room.remark ?? ''
     inviteUserIdInput.value = ''
     if (props.room.roomType === 'GROUP') {
-      void chatStore
-        .loadRoomMembers(props.room.roomId, { reset: true })
-        .then(syncMyNicknameFromMembers)
-        .catch(() => {})
+      void chatStore.loadRoomMembers(props.room.roomId, { reset: true }).catch(() => {})
     }
   }
 )
@@ -370,15 +373,20 @@ watch(
   }
 )
 
-watch(members, syncMyNicknameFromMembers)
+watch(serverMyNickname, (nextVal) => {
+  if (!myNicknameDirty.value && !savingNickname.value) {
+    myNicknameInput.value = nextVal
+  }
+})
 
 onMounted(() => {
   if (props.room.roomType === 'GROUP') {
-    void chatStore
-      .loadRoomMembers(props.room.roomId, { reset: true })
-      .then(syncMyNicknameFromMembers)
-      .catch(() => {})
+    void chatStore.loadRoomMembers(props.room.roomId, { reset: true }).catch(() => {})
   }
+})
+
+onBeforeUnmount(() => {
+  isUnmounted = true
 })
 
 const formatError = (error: unknown): string => {
@@ -463,12 +471,28 @@ const clearGroupAvatar = async () => {
 }
 
 const saveMyNickname = async () => {
+  if (savingNickname.value) return
   feedback.value = null
+  const targetRoomId = props.room.roomId
+  const requestSeq = ++nicknameSaveSeq
+  const draftValue = myNicknameInput.value
+  savingNickname.value = true
+  const isLatestForRoom = () => !isUnmounted && requestSeq === nicknameSaveSeq && props.room.roomId === targetRoomId
   try {
-    await chatStore.updateMyRoomNickname(props.room.roomId, myNicknameInput.value)
-    feedback.value = myNicknameInput.value.trim() ? '群昵称已更新' : '群昵称已清空，恢复个人昵称展示'
+    const res = await chatStore.updateMyRoomNickname(targetRoomId, draftValue)
+    if (isLatestForRoom()) {
+      myNicknameDirty.value = false
+      myNicknameInput.value = res.nicknameInRoom ?? ''
+      feedback.value = res.nicknameInRoom ? '群昵称已更新' : '群昵称已清空，恢复个人昵称展示'
+    }
   } catch (error) {
-    feedback.value = formatError(error)
+    if (isLatestForRoom()) {
+      feedback.value = formatError(error)
+    }
+  } finally {
+    if (isLatestForRoom()) {
+      savingNickname.value = false
+    }
   }
 }
 
