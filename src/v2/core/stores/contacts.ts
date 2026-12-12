@@ -34,6 +34,7 @@ export const useV2ContactsStore = defineStore(
     const searchingUsers = ref(false)
 
     let contactsSyncGen = 0
+    let contactsMutationSeq = 0
     let searchGen = 0
     let notificationsGen = 0
     let notificationsLoadSeq = 0
@@ -77,12 +78,13 @@ export const useV2ContactsStore = defineStore(
       const ctx = getV2CoreContext()
       const epoch = expectedEpoch ?? ctx.platform.sessionEpoch.current
       if (!ctx.platform.sessionEpoch.isCurrent(epoch)) return
+      const startMutationSeq = contactsMutationSeq
       try {
         const [stored, rawBlocked] = await Promise.all([
           ctx.platform.storage.listContacts(epoch),
           ctx.platform.storage.getMeta(BLOCKED_USERS_META_KEY, epoch).catch(() => null)
         ])
-        if (!ctx.platform.sessionEpoch.isCurrent(epoch)) return
+        if (!ctx.platform.sessionEpoch.isCurrent(epoch) || contactsMutationSeq !== startMutationSeq) return
         const restored: ContactItemDto[] = stored.map((row) => ({
           user: {
             id: row.userId,
@@ -97,17 +99,19 @@ export const useV2ContactsStore = defineStore(
         cacheUsers(restored.map((item) => item.user))
 
         let restoredBlocked: string[] = []
-        if (rawBlocked) {
+        let hasValidBlockedMeta = false
+        if (rawBlocked !== null) {
           try {
             const parsed = JSON.parse(rawBlocked)
             if (Array.isArray(parsed)) {
               restoredBlocked = parsed.filter((id): id is string => typeof id === 'string' && id.length > 0)
+              hasValidBlockedMeta = true
             }
           } catch {
             // ignore corrupted meta and fall back to contact rows
           }
         }
-        if (restoredBlocked.length === 0) {
+        if (!hasValidBlockedMeta) {
           restoredBlocked = stored.filter((row) => row.blocked).map((row) => row.userId)
         }
         blockedUserIds.value = Array.from(new Set(restoredBlocked))
@@ -122,26 +126,41 @@ export const useV2ContactsStore = defineStore(
       const epoch = expectedEpoch ?? ctx.platform.sessionEpoch.current
       if (!ctx.platform.sessionEpoch.isCurrent(epoch)) return []
       const gen = ++contactsSyncGen
+      const startMutationSeq = contactsMutationSeq
       loadingContacts.value = true
       try {
         const collected: ContactItemDto[] = []
+        const seenCursors = new Set<string>()
         let cursor: string | undefined
+        let completedAuthoritatively = false
         for (let page = 0; page < 20; page += 1) {
           const resp = await ctx.api.listContacts({ cursor, limit: 50 }, epoch)
           ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Contacts.syncContacts')
           collected.push(...resp.data.items)
-          if (!resp.data.nextCursor) {
+          const nextCursor = resp.data.nextCursor
+          const pageHasMore = (resp.data as { hasMore?: boolean }).hasMore
+          if (!nextCursor && pageHasMore !== true) {
+            completedAuthoritatively = true
             break
           }
-          cursor = resp.data.nextCursor
+          if (!nextCursor || seenCursors.has(nextCursor)) {
+            break
+          }
+          seenCursors.add(nextCursor)
+          cursor = nextCursor
         }
-        if (gen !== contactsSyncGen || !ctx.platform.sessionEpoch.isCurrent(epoch)) {
+        if (
+          !completedAuthoritatively ||
+          gen !== contactsSyncGen ||
+          contactsMutationSeq !== startMutationSeq ||
+          !ctx.platform.sessionEpoch.isCurrent(epoch)
+        ) {
           return contacts.value
         }
         contacts.value = collected
         cacheUsers(collected.map((item) => item.user))
         const blockedSet = new Set(blockedUserIds.value)
-        await ctx.platform.storage.upsertContacts(toLocalContacts(collected, blockedSet), epoch).catch(() => {})
+        await ctx.platform.storage.replaceContacts(toLocalContacts(collected, blockedSet), epoch).catch(() => {})
         return collected
       } catch (error) {
         if (error instanceof SessionEpochStaleError) return []
@@ -212,6 +231,7 @@ export const useV2ContactsStore = defineStore(
       const resp = await ctx.api.sendContactRequest({ targetUserId, greeting }, epoch)
       ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Contacts.sendFriendRequest')
       if (resp.data.autoAccepted && resp.data.contact) {
+        contactsMutationSeq += 1
         await syncContacts(epoch)
       }
       return resp.data
@@ -250,6 +270,7 @@ export const useV2ContactsStore = defineStore(
       }
 
       if (decision === 'accept') {
+        contactsMutationSeq += 1
         await syncContacts(epoch)
         ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Contacts.decideFriendRequest.afterContacts')
       }
@@ -303,11 +324,17 @@ export const useV2ContactsStore = defineStore(
       const resp = await ctx.api.updateContactRemark(peerUserId, remark, epoch)
       ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Contacts.updateRemark')
       const normalized = resp.data.remark === '' ? null : resp.data.remark
-      contacts.value = contacts.value.map((item) =>
-        item.user.id === peerUserId ? { ...item, remark: normalized } : item
-      )
-      const blockedSet = new Set(blockedUserIds.value)
-      await ctx.platform.storage.upsertContacts(toLocalContacts(contacts.value, blockedSet), epoch).catch(() => {})
+      let updatedContact: ContactItemDto | null = null
+      contacts.value = contacts.value.map((item) => {
+        if (item.user.id !== peerUserId) return item
+        updatedContact = { ...item, remark: normalized }
+        return updatedContact
+      })
+      if (updatedContact) {
+        contactsMutationSeq += 1
+        const blockedSet = new Set(blockedUserIds.value)
+        await ctx.platform.storage.upsertContacts(toLocalContacts([updatedContact], blockedSet), epoch).catch(() => {})
+      }
       return resp.data
     }
 
@@ -316,7 +343,9 @@ export const useV2ContactsStore = defineStore(
       const epoch = ctx.platform.sessionEpoch.current
       await ctx.api.deleteContact(peerUserId, epoch)
       ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Contacts.deleteContact')
+      contactsMutationSeq += 1
       contacts.value = contacts.value.filter((item) => item.user.id !== peerUserId)
+      await ctx.platform.storage.deleteContact(peerUserId, epoch).catch(() => {})
     }
 
     /**
@@ -553,11 +582,16 @@ export const useV2ContactsStore = defineStore(
       } else {
         next.delete(userId)
       }
+      contactsMutationSeq += 1
       blockedUserIds.value = Array.from(next)
-      await Promise.allSettled([
-        ctx.platform.storage.upsertContacts(toLocalContacts(contacts.value, next), epoch),
+      const targetContact = contacts.value.find((item) => item.user.id === userId)
+      const persistTasks: Array<Promise<unknown>> = [
         ctx.platform.storage.setMeta(BLOCKED_USERS_META_KEY, JSON.stringify(blockedUserIds.value), epoch)
-      ])
+      ]
+      if (targetContact) {
+        persistTasks.push(ctx.platform.storage.upsertContacts(toLocalContacts([targetContact], next), epoch))
+      }
+      await Promise.allSettled(persistTasks)
       if (!ctx.platform.sessionEpoch.isCurrent(epoch)) return
       const chatStore = useV2ChatStore()
       chatStore.onBlockStateChanged(userId, blocked)
@@ -573,6 +607,7 @@ export const useV2ContactsStore = defineStore(
 
     const reset = () => {
       contactsSyncGen += 1
+      contactsMutationSeq += 1
       searchGen += 1
       notificationsGen += 1
       notificationsLoadSeq += 1

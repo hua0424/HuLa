@@ -1,9 +1,11 @@
+use crate::v2::scope::{AccountPaths, validate_path_within_dir};
 use entity::v2::{
     V2AttachmentRecord, V2ContactRecord, V2MessageRecord, V2OutboxRecord, V2ReadPositionRecord,
     V2RoomRecord,
 };
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement, TransactionTrait, Value};
 use serde::Deserialize;
+use std::path::Path;
 use tauri::State;
 
 fn parse_seq_num(seq: &str) -> Result<i64, String> {
@@ -22,6 +24,13 @@ fn parse_unsigned_seq(seq: &str) -> Result<u128, String> {
         .map_err(|_| format!("无效的无符号 seq 整数: {seq}"))
 }
 
+fn normalize_join_after_seq(raw: Option<&str>) -> Result<String, String> {
+    match raw {
+        Some(val) if !val.trim().is_empty() => Ok(parse_unsigned_seq(val)?.to_string()),
+        _ => Ok("0".to_string()),
+    }
+}
+
 pub async fn upsert_rooms_db(
     db: &DatabaseConnection,
     rooms: &[V2RoomRecord],
@@ -31,13 +40,14 @@ pub async fn upsert_rooms_db(
     }
     let tx = db.begin().await.map_err(|e| format!("开启事务失败: {e}"))?;
     for room in rooms {
+        let join_after_seq = normalize_join_after_seq(room.join_after_seq.as_deref())?;
         tx.execute(Statement::from_sql_and_values(
             DbBackend::Sqlite,
             "INSERT INTO v2_rooms (
                 room_id, room_type, name, avatar_url, peer_user_id, owner_id,
-                member_epoch, membership_version, pinned, muted, room_last_seq,
+                member_epoch, membership_version, join_after_seq, pinned, muted, room_last_seq,
                 server_unread_count, preview_json, updated_at
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(room_id) DO UPDATE SET
                 room_type = excluded.room_type,
                 name = excluded.name,
@@ -46,6 +56,7 @@ pub async fn upsert_rooms_db(
                 owner_id = excluded.owner_id,
                 member_epoch = excluded.member_epoch,
                 membership_version = excluded.membership_version,
+                join_after_seq = excluded.join_after_seq,
                 pinned = excluded.pinned,
                 muted = excluded.muted,
                 room_last_seq = excluded.room_last_seq,
@@ -61,6 +72,7 @@ pub async fn upsert_rooms_db(
                 Value::from(room.owner_id.clone()),
                 Value::from(room.member_epoch.clone()),
                 Value::from(room.membership_version.clone()),
+                Value::from(join_after_seq),
                 Value::from(if room.pinned { 1_i32 } else { 0_i32 }),
                 Value::from(if room.muted { 1_i32 } else { 0_i32 }),
                 Value::from(room.room_last_seq.clone()),
@@ -80,7 +92,7 @@ pub async fn list_rooms_db(db: &DatabaseConnection) -> Result<Vec<V2RoomRecord>,
         .query_all(Statement::from_string(
             DbBackend::Sqlite,
             "SELECT room_id, room_type, name, avatar_url, peer_user_id, owner_id,
-                    member_epoch, membership_version, pinned, muted, room_last_seq,
+                    member_epoch, membership_version, join_after_seq, pinned, muted, room_last_seq,
                     server_unread_count, preview_json, updated_at
              FROM v2_rooms
              ORDER BY pinned DESC, updated_at DESC, room_id ASC"
@@ -93,6 +105,9 @@ pub async fn list_rooms_db(db: &DatabaseConnection) -> Result<Vec<V2RoomRecord>,
     for row in rows {
         let pinned: i32 = row.try_get("", "pinned").unwrap_or(0);
         let muted: i32 = row.try_get("", "muted").unwrap_or(0);
+        let join_after_seq: String = row
+            .try_get("", "join_after_seq")
+            .unwrap_or_else(|_| "0".to_string());
         out.push(V2RoomRecord {
             room_id: row.try_get("", "room_id").map_err(|e| e.to_string())?,
             room_type: row.try_get("", "room_type").map_err(|e| e.to_string())?,
@@ -104,6 +119,7 @@ pub async fn list_rooms_db(db: &DatabaseConnection) -> Result<Vec<V2RoomRecord>,
             membership_version: row
                 .try_get("", "membership_version")
                 .map_err(|e| e.to_string())?,
+            join_after_seq: Some(join_after_seq),
             pinned: pinned != 0,
             muted: muted != 0,
             room_last_seq: row
@@ -119,14 +135,115 @@ pub async fn list_rooms_db(db: &DatabaseConnection) -> Result<Vec<V2RoomRecord>,
     Ok(out)
 }
 
+pub async fn delete_room_db_with_paths(
+    db: &DatabaseConnection,
+    room_id: &str,
+    paths: Option<&AccountPaths>,
+) -> Result<(), String> {
+    let tx = db.begin().await.map_err(|e| format!("开启事务失败: {e}"))?;
+
+    let att_rows = tx
+        .query_all(Statement::from_sql_and_values(
+            DbBackend::Sqlite,
+            "SELECT DISTINCT local_rel_path FROM v2_attachments_local WHERE room_id = ? AND local_rel_path != ''",
+            vec![Value::from(room_id.to_string())],
+        ))
+        .await
+        .map_err(|e| format!("查询房间附件索引失败: {e}"))?;
+
+    let mut candidate_rel_paths = Vec::with_capacity(att_rows.len());
+    for row in att_rows {
+        if let Ok(rel) = row.try_get::<String>("", "local_rel_path") {
+            let trimmed = rel.trim();
+            if !trimmed.is_empty() {
+                candidate_rel_paths.push(trimmed.to_string());
+            }
+        }
+    }
+
+    for (table, sql) in [
+        ("v2_rooms", "DELETE FROM v2_rooms WHERE room_id = ?"),
+        ("v2_messages", "DELETE FROM v2_messages WHERE room_id = ?"),
+        (
+            "v2_read_positions",
+            "DELETE FROM v2_read_positions WHERE room_id = ?",
+        ),
+        ("v2_outbox", "DELETE FROM v2_outbox WHERE room_id = ?"),
+        (
+            "v2_attachments_local",
+            "DELETE FROM v2_attachments_local WHERE room_id = ?",
+        ),
+    ] {
+        tx.execute(Statement::from_sql_and_values(
+            DbBackend::Sqlite,
+            sql,
+            vec![Value::from(room_id.to_string())],
+        ))
+        .await
+        .map_err(|e| format!("删除 {table} 失败: {e}"))?;
+    }
+
+    let mut unreferenced_rel_paths = Vec::new();
+    for rel in candidate_rel_paths {
+        let count_row = tx
+            .query_one(Statement::from_sql_and_values(
+                DbBackend::Sqlite,
+                "SELECT COUNT(1) AS cnt FROM v2_attachments_local WHERE local_rel_path = ?",
+                vec![Value::from(rel.clone())],
+            ))
+            .await
+            .map_err(|e| format!("校验附件引用计数失败: {e}"))?;
+        let remaining: i64 = count_row
+            .and_then(|r| r.try_get("", "cnt").ok())
+            .unwrap_or(0);
+        if remaining == 0 {
+            unreferenced_rel_paths.push(rel);
+        }
+    }
+
+    tx.commit()
+        .await
+        .map_err(|e| format!("提交事务失败: {e}"))?;
+
+    if let Some(account_paths) = paths {
+        for rel in unreferenced_rel_paths {
+            let rel_path = Path::new(&rel);
+            if rel_path.is_absolute()
+                || rel.starts_with(r"\\")
+                || rel.starts_with("//")
+                || rel_path
+                    .components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir))
+            {
+                continue;
+            }
+            let abs = account_paths.root.join(rel_path);
+            if let Ok(canonical) = validate_path_within_dir(&abs, &account_paths.attachments_dir) {
+                let _ = std::fs::remove_file(&canonical);
+            }
+        }
+    }
+    Ok(())
+}
+
 pub async fn delete_room_db(db: &DatabaseConnection, room_id: &str) -> Result<(), String> {
+    delete_room_db_with_paths(db, room_id, None).await
+}
+
+pub async fn delete_room_messages_up_to_seq_db(
+    db: &DatabaseConnection,
+    room_id: &str,
+    max_seq_inclusive: &str,
+) -> Result<(), String> {
+    let max_seq = parse_unsigned_seq(max_seq_inclusive)?;
+    let max_seq_num = i64::try_from(max_seq).unwrap_or(i64::MAX);
     db.execute(Statement::from_sql_and_values(
         DbBackend::Sqlite,
-        "DELETE FROM v2_rooms WHERE room_id = ?",
-        vec![Value::from(room_id.to_string())],
+        "DELETE FROM v2_messages WHERE room_id = ? AND seq_num <= ?",
+        vec![Value::from(room_id.to_string()), Value::from(max_seq_num)],
     ))
     .await
-    .map_err(|e| format!("删除 v2_rooms 失败: {e}"))?;
+    .map_err(|e| format!("按 join_after_seq 清理 v2_messages 失败: {e}"))?;
     Ok(())
 }
 
@@ -410,6 +527,59 @@ pub async fn list_contacts_db(db: &DatabaseConnection) -> Result<Vec<V2ContactRe
     Ok(out)
 }
 
+pub async fn delete_contact_db(db: &DatabaseConnection, user_id: &str) -> Result<(), String> {
+    db.execute(Statement::from_sql_and_values(
+        DbBackend::Sqlite,
+        "DELETE FROM v2_contacts WHERE user_id = ?",
+        vec![Value::from(user_id.to_string())],
+    ))
+    .await
+    .map_err(|e| format!("删除 v2_contacts 失败: {e}"))?;
+    Ok(())
+}
+
+pub async fn replace_contacts_db(
+    db: &DatabaseConnection,
+    contacts: &[V2ContactRecord],
+) -> Result<(), String> {
+    let tx = db.begin().await.map_err(|e| format!("开启事务失败: {e}"))?;
+    tx.execute(Statement::from_string(
+        DbBackend::Sqlite,
+        "DELETE FROM v2_contacts".to_string(),
+    ))
+    .await
+    .map_err(|e| format!("清空 v2_contacts 失败: {e}"))?;
+    for c in contacts {
+        tx.execute(Statement::from_sql_and_values(
+            DbBackend::Sqlite,
+            "INSERT INTO v2_contacts (
+                user_id, username, display_name, avatar_url, account_type, remark, blocked, updated_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(user_id) DO UPDATE SET
+                username = excluded.username,
+                display_name = excluded.display_name,
+                avatar_url = excluded.avatar_url,
+                account_type = excluded.account_type,
+                remark = excluded.remark,
+                blocked = excluded.blocked,
+                updated_at = excluded.updated_at",
+            vec![
+                Value::from(c.user_id.clone()),
+                Value::from(c.username.clone()),
+                Value::from(c.display_name.clone()),
+                Value::from(c.avatar_url.clone()),
+                Value::from(c.account_type.clone()),
+                Value::from(c.remark.clone()),
+                Value::from(if c.blocked { 1_i32 } else { 0_i32 }),
+                Value::from(c.updated_at),
+            ],
+        ))
+        .await
+        .map_err(|e| format!("replace v2_contacts 失败: {e}"))?;
+    }
+    tx.commit().await.map_err(|e| format!("提交事务失败: {e}"))
+}
+
 pub async fn upsert_read_position_db(
     db: &DatabaseConnection,
     room_id: &str,
@@ -651,7 +821,7 @@ pub async fn v2_storage_delete_room(
         .v2_session
         .get_binding_for_epoch(session_epoch)
         .await?;
-    delete_room_db(&binding.db, &room_id).await
+    delete_room_db_with_paths(&binding.db, &room_id, Some(&binding.paths)).await
 }
 
 #[tauri::command]
@@ -692,6 +862,20 @@ pub async fn v2_storage_list_room_messages(
         params.limit,
     )
     .await
+}
+
+#[tauri::command]
+pub async fn v2_storage_delete_room_messages_up_to_seq(
+    state: State<'_, crate::AppData>,
+    room_id: String,
+    max_seq_inclusive: String,
+    session_epoch: u64,
+) -> Result<(), String> {
+    let binding = state
+        .v2_session
+        .get_binding_for_epoch(session_epoch)
+        .await?;
+    delete_room_messages_up_to_seq_db(&binding.db, &room_id, &max_seq_inclusive).await
 }
 
 #[tauri::command]
@@ -756,6 +940,32 @@ pub async fn v2_storage_list_contacts(
         .get_binding_for_epoch(session_epoch)
         .await?;
     list_contacts_db(&binding.db).await
+}
+
+#[tauri::command]
+pub async fn v2_storage_delete_contact(
+    state: State<'_, crate::AppData>,
+    user_id: String,
+    session_epoch: u64,
+) -> Result<(), String> {
+    let binding = state
+        .v2_session
+        .get_binding_for_epoch(session_epoch)
+        .await?;
+    delete_contact_db(&binding.db, &user_id).await
+}
+
+#[tauri::command]
+pub async fn v2_storage_replace_contacts(
+    state: State<'_, crate::AppData>,
+    contacts: Vec<V2ContactRecord>,
+    session_epoch: u64,
+) -> Result<(), String> {
+    let binding = state
+        .v2_session
+        .get_binding_for_epoch(session_epoch)
+        .await?;
+    replace_contacts_db(&binding.db, &contacts).await
 }
 
 #[tauri::command]
@@ -927,6 +1137,342 @@ mod tests {
                 .read_seq,
             "9007199254740993"
         );
+
+        db.close().await.unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn contacts_delete_and_transactional_replace_including_empty() {
+        let root = std::env::temp_dir().join(format!("hula_v2_contacts_{}", uuid::Uuid::new_v4()));
+        let dep = "http://localhost:8088/api/v2";
+        let paths = AccountPaths::from_data_root(&root, dep, "usr_contacts_1").unwrap();
+        let db = open_and_verify_v2_db(&paths, dep, "usr_contacts_1")
+            .await
+            .unwrap();
+
+        let mk_contact = |id: &str, uname: &str, blocked: bool| V2ContactRecord {
+            user_id: id.into(),
+            username: uname.into(),
+            display_name: uname.to_uppercase(),
+            avatar_url: None,
+            account_type: "HUMAN".into(),
+            remark: None,
+            blocked,
+            updated_at: 1_700_000_000_000,
+        };
+
+        upsert_contacts_db(
+            &db,
+            &[
+                mk_contact("u_a", "alice", false),
+                mk_contact("u_b", "bob", true),
+            ],
+        )
+        .await
+        .unwrap();
+        assert_eq!(list_contacts_db(&db).await.unwrap().len(), 2);
+
+        delete_contact_db(&db, "u_a").await.unwrap();
+        let after_del = list_contacts_db(&db).await.unwrap();
+        assert_eq!(after_del.len(), 1);
+        assert_eq!(after_del[0].user_id, "u_b");
+
+        replace_contacts_db(&db, &[mk_contact("u_c", "carol", false)])
+            .await
+            .unwrap();
+        let after_replace = list_contacts_db(&db).await.unwrap();
+        assert_eq!(after_replace.len(), 1);
+        assert_eq!(after_replace[0].user_id, "u_c");
+
+        // 空列表必须执行 DELETE FROM v2_contacts，绝不早退
+        replace_contacts_db(&db, &[]).await.unwrap();
+        assert!(list_contacts_db(&db).await.unwrap().is_empty());
+
+        db.close().await.unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn room_atomic_delete_purges_all_room_tables_and_unreferenced_attachment_files() {
+        let root = std::env::temp_dir().join(format!("hula_v2_room_del_{}", uuid::Uuid::new_v4()));
+        let dep = "http://localhost:8088/api/v2";
+        let paths = AccountPaths::from_data_root(&root, dep, "usr_room_del").unwrap();
+        let db = open_and_verify_v2_db(&paths, dep, "usr_room_del")
+            .await
+            .unwrap();
+
+        let mk_room = |id: &str, epoch: &str, join_after: Option<&str>| V2RoomRecord {
+            room_id: id.into(),
+            room_type: "GROUP".into(),
+            name: id.into(),
+            avatar_url: None,
+            peer_user_id: None,
+            owner_id: Some("u_owner".into()),
+            member_epoch: epoch.into(),
+            membership_version: "1".into(),
+            join_after_seq: join_after.map(|s| s.to_string()),
+            pinned: false,
+            muted: false,
+            room_last_seq: "10".into(),
+            server_unread_count: 1,
+            preview_json: None,
+            updated_at: "2026-12-12T00:00:00.000Z".into(),
+        };
+        upsert_rooms_db(
+            &db,
+            &[mk_room("r1", "3", Some("0")), mk_room("r2", "1", None)],
+        )
+        .await
+        .unwrap();
+
+        let mk_msg = |room: &str, id: &str, seq: &str| V2MessageRecord {
+            room_id: room.into(),
+            message_id: id.into(),
+            seq: seq.into(),
+            sender_id: "u1".into(),
+            sender_type: "HUMAN".into(),
+            kind: "TEXT".into(),
+            body_json: r#"{"text":"secret"}"#.into(),
+            mentions_json: None,
+            in_reply_to: None,
+            client_message_id: None,
+            committed_at: "2026-12-12T00:00:01.000Z".into(),
+        };
+        upsert_messages_db(
+            &db,
+            &[
+                mk_msg("r1", "m1", "1"),
+                mk_msg("r1", "m2", "2"),
+                mk_msg("r2", "m_r2", "1"),
+            ],
+        )
+        .await
+        .unwrap();
+
+        upsert_read_position_db(&db, "r1", "2", "3").await.unwrap();
+        upsert_read_position_db(&db, "r2", "1", "1").await.unwrap();
+
+        let mk_outbox = |cid: &str, room: &str, epoch: &str| V2OutboxRecord {
+            client_message_id: cid.into(),
+            room_id: room.into(),
+            member_epoch: epoch.into(),
+            kind: "TEXT".into(),
+            body_json: r#"{"text":"pending"}"#.into(),
+            mentions_json: None,
+            in_reply_to: None,
+            status: "FAILED".into(),
+            error_code: Some("NETWORK_ERROR".into()),
+            created_at: 100,
+        };
+        put_outbox_item_db(&db, &mk_outbox("cid_r1", "r1", "3"))
+            .await
+            .unwrap();
+        put_outbox_item_db(&db, &mk_outbox("cid_r2", "r2", "1"))
+            .await
+            .unwrap();
+
+        // 创建真实附件文件：r1 独占文件应被删除；r1/r2 共享路径文件必须保留；缺失文件不得令事务失败
+        let r1_only_file = paths.attachments_dir.join("r1_only.bin");
+        let shared_file = paths.attachments_dir.join("shared.bin");
+        let r2_only_file = paths.attachments_dir.join("r2_only.bin");
+        std::fs::write(&r1_only_file, b"r1-bytes").unwrap();
+        std::fs::write(&shared_file, b"shared-bytes").unwrap();
+        std::fs::write(&r2_only_file, b"r2-bytes").unwrap();
+
+        let mk_att = |aid: &str, room: &str, rel: &str| V2AttachmentRecord {
+            attachment_id: aid.into(),
+            room_id: room.into(),
+            file_name: "f.bin".into(),
+            content_type: "application/octet-stream".into(),
+            byte_size: 8,
+            sha256: None,
+            local_path_or_key: Some(rel.into()),
+            cached_locally: true,
+            expires_at: None,
+            downloaded_at: 100,
+        };
+        upsert_attachment_meta_db(&db, &mk_att("att_r1_only", "r1", "attachments/r1_only.bin"))
+            .await
+            .unwrap();
+        upsert_attachment_meta_db(
+            &db,
+            &mk_att("att_r1_shared", "r1", "attachments/shared.bin"),
+        )
+        .await
+        .unwrap();
+        upsert_attachment_meta_db(
+            &db,
+            &mk_att("att_r1_missing", "r1", "attachments/missing.bin"),
+        )
+        .await
+        .unwrap();
+        upsert_attachment_meta_db(
+            &db,
+            &mk_att("att_r2_shared", "r2", "attachments/shared.bin"),
+        )
+        .await
+        .unwrap();
+        upsert_attachment_meta_db(&db, &mk_att("att_r2_only", "r2", "attachments/r2_only.bin"))
+            .await
+            .unwrap();
+
+        delete_room_db_with_paths(&db, "r1", Some(&paths))
+            .await
+            .unwrap();
+
+        // r1 全量表与独占文件清空
+        let rooms = list_rooms_db(&db).await.unwrap();
+        assert_eq!(rooms.len(), 1);
+        assert_eq!(rooms[0].room_id, "r2");
+        assert!(
+            list_room_messages_db(&db, "r1", None, 50)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(get_read_position_db(&db, "r1").await.unwrap().is_none());
+        assert!(
+            list_outbox_items_db(&db, Some("r1"))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            get_attachment_meta_db(&db, "att_r1_only")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            get_attachment_meta_db(&db, "att_r1_shared")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(!r1_only_file.exists());
+
+        // r2 与共享文件完好无损
+        assert_eq!(
+            list_room_messages_db(&db, "r2", None, 50)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            get_read_position_db(&db, "r2")
+                .await
+                .unwrap()
+                .unwrap()
+                .read_seq,
+            "1"
+        );
+        assert_eq!(
+            list_outbox_items_db(&db, Some("r2")).await.unwrap().len(),
+            1
+        );
+        assert!(
+            get_attachment_meta_db(&db, "att_r2_shared")
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            get_attachment_meta_db(&db, "att_r2_only")
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(shared_file.exists());
+        assert!(r2_only_file.exists());
+
+        db.close().await.unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn join_after_seq_persists_and_purges_pre_boundary_messages_preserving_same_epoch_history()
+     {
+        let root = std::env::temp_dir().join(format!("hula_v2_join_seq_{}", uuid::Uuid::new_v4()));
+        let dep = "http://localhost:8088/api/v2";
+        let paths = AccountPaths::from_data_root(&root, dep, "usr_join_seq").unwrap();
+        let db = open_and_verify_v2_db(&paths, dep, "usr_join_seq")
+            .await
+            .unwrap();
+
+        upsert_rooms_db(
+            &db,
+            &[V2RoomRecord {
+                room_id: "r_rejoin".into(),
+                room_type: "GROUP".into(),
+                name: "Rejoin Room".into(),
+                avatar_url: None,
+                peer_user_id: None,
+                owner_id: Some("u_owner".into()),
+                member_epoch: "4".into(),
+                membership_version: "5".into(),
+                join_after_seq: Some("3".into()),
+                pinned: false,
+                muted: false,
+                room_last_seq: "10".into(),
+                server_unread_count: 0,
+                preview_json: None,
+                updated_at: "2026-12-12T00:00:00.000Z".into(),
+            }],
+        )
+        .await
+        .unwrap();
+
+        let rooms = list_rooms_db(&db).await.unwrap();
+        assert_eq!(rooms.len(), 1);
+        assert_eq!(rooms[0].join_after_seq.as_deref(), Some("3"));
+
+        let mk_msg = |room: &str, id: &str, seq: &str| V2MessageRecord {
+            room_id: room.into(),
+            message_id: id.into(),
+            seq: seq.into(),
+            sender_id: "u_other".into(),
+            sender_type: "HUMAN".into(),
+            kind: "TEXT".into(),
+            body_json: format!(r#"{{"text":"msg-{seq}"}}"#),
+            mentions_json: None,
+            in_reply_to: None,
+            client_message_id: None,
+            committed_at: "2026-12-12T00:00:01.000Z".into(),
+        };
+
+        upsert_messages_db(
+            &db,
+            &[
+                mk_msg("r_rejoin", "m1", "1"),
+                mk_msg("r_rejoin", "m2", "2"),
+                mk_msg("r_rejoin", "m3", "3"),
+                mk_msg("r_rejoin", "m4", "4"),
+                mk_msg("r_rejoin", "m5", "5"),
+                mk_msg("r_rejoin", "m10", "10"),
+                mk_msg("r_other", "o1", "1"),
+                mk_msg("r_other", "o2", "2"),
+            ],
+        )
+        .await
+        .unwrap();
+
+        delete_room_messages_up_to_seq_db(&db, "r_rejoin", "3")
+            .await
+            .unwrap();
+
+        let remaining = list_room_messages_db(&db, "r_rejoin", None, 50)
+            .await
+            .unwrap();
+        let remaining_seqs: Vec<&str> = remaining.iter().map(|m| m.seq.as_str()).collect();
+        assert_eq!(remaining_seqs, vec!["4", "5", "10"]);
+
+        // 另一房间与同代次 seq > join_after_seq 历史完整保留
+        let other_msgs = list_room_messages_db(&db, "r_other", None, 50)
+            .await
+            .unwrap();
+        assert_eq!(other_msgs.len(), 2);
 
         db.close().await.unwrap();
         let _ = std::fs::remove_dir_all(&root);

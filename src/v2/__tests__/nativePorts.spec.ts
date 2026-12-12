@@ -103,6 +103,22 @@ describe('v2/platform/native ports bridge', () => {
 
     invoke.mockRejectedValueOnce(new Error('SESSION_EPOCH_STALE: expected=1, current=2'))
     await expect(storage.setMeta('cursor', 'v2', epoch1)).rejects.toBeInstanceOf(SessionEpochStaleError)
+
+    invoke.mockResolvedValueOnce(undefined)
+    await storage.deleteContact('u_bob', epoch1)
+    expect(invoke).toHaveBeenLastCalledWith('v2_storage_delete_contact', { userId: 'u_bob', sessionEpoch: epoch1 })
+
+    invoke.mockResolvedValueOnce(undefined)
+    await storage.replaceContacts([], epoch1)
+    expect(invoke).toHaveBeenLastCalledWith('v2_storage_replace_contacts', { contacts: [], sessionEpoch: epoch1 })
+
+    invoke.mockResolvedValueOnce(undefined)
+    await storage.deleteRoomMessagesUpToSeq('r1', '3', epoch1)
+    expect(invoke).toHaveBeenLastCalledWith('v2_storage_delete_room_messages_up_to_seq', {
+      roomId: 'r1',
+      maxSeqInclusive: '3',
+      sessionEpoch: epoch1
+    })
   })
 
   it('tauriStoragePort.openScope validates read-only against Rust session and never implicitly re-activates or clears tokens (R2-B1)', async () => {

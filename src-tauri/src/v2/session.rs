@@ -840,6 +840,7 @@ mod tests {
                 owner_id: None,
                 member_epoch: "1".into(),
                 membership_version: "1".into(),
+                join_after_seq: None,
                 pinned: false,
                 muted: false,
                 room_last_seq: "10".into(),

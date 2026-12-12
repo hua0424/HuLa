@@ -26,6 +26,29 @@ export function parseSeqBigInt(seq: string): bigint {
   return BigInt(trimmed)
 }
 
+export function normalizeJoinAfterSeq(raw?: string | null): string {
+  if (typeof raw !== 'string') return '0'
+  const trimmed = raw.trim()
+  if (!trimmed || !NUMERIC_SEQ_RE.test(trimmed)) return '0'
+  return BigInt(trimmed).toString()
+}
+
+export function isSeqAfterJoinBoundary(seq: string | null | undefined, joinAfterSeq?: string | null): boolean {
+  const boundary = parseSeqBigInt(normalizeJoinAfterSeq(joinAfterSeq))
+  if (boundary <= 0n) return true
+  if (typeof seq !== 'string' || !NUMERIC_SEQ_RE.test(seq.trim())) return true
+  return parseSeqBigInt(seq) > boundary
+}
+
+export function filterMessagesAfterJoinBoundary(
+  messages: LocalMessageRecord[],
+  joinAfterSeq?: string | null
+): LocalMessageRecord[] {
+  const boundary = parseSeqBigInt(normalizeJoinAfterSeq(joinAfterSeq))
+  if (boundary <= 0n) return messages
+  return messages.filter((msg) => parseSeqBigInt(msg.seq) > boundary)
+}
+
 export function compareSeq(a: string, b: string): -1 | 0 | 1 {
   const left = parseSeqBigInt(a)
   const right = parseSeqBigInt(b)
@@ -190,14 +213,16 @@ export function buildRoomTimeline(
   options?: {
     blockedUserIds?: ReadonlySet<string> | readonly string[]
     hiddenMessageIds?: ReadonlySet<string> | readonly string[]
+    joinAfterSeq?: string | null
   }
 ): V2TimelineItem[] {
-  const { remaining } = reconcileOutboxWithMessages(outbox, messages)
+  const visibleBoundaryMessages = filterMessagesAfterJoinBoundary(messages, options?.joinAfterSeq)
+  const { remaining } = reconcileOutboxWithMessages(outbox, visibleBoundaryMessages)
   const blockedSet = toStringSet(options?.blockedUserIds)
   const hiddenSet = toStringSet(options?.hiddenMessageIds)
   const items: V2TimelineItem[] = []
 
-  for (const msg of messages) {
+  for (const msg of visibleBoundaryMessages) {
     if (blockedSet.has(msg.senderId) || hiddenSet.has(msg.messageId)) {
       continue
     }
@@ -260,11 +285,12 @@ export function resolveQuotedMessagePreview(params: {
   replyToMessageId: string
   visibleTimelineById: Record<string, V2TimelineItem>
   blockedUserIds?: ReadonlySet<string> | readonly string[]
+  joinAfterSeq?: string | null
   resolveSenderLabel: (userId: string) => string
 }): string {
   const blockedSet = toStringSet(params.blockedUserIds)
   const target = params.visibleTimelineById[params.replyToMessageId]
-  if (!target || blockedSet.has(target.senderId)) {
+  if (!target || blockedSet.has(target.senderId) || !isSeqAfterJoinBoundary(target.seq, params.joinAfterSeq)) {
     return MASKED_QUOTED_MESSAGE_PLACEHOLDER
   }
   const sender = params.resolveSenderLabel(target.senderId)
@@ -282,6 +308,7 @@ export function resolveVisibleRoomPreviewText(params: {
   previewMessage?: ServerMessageDto | null
   blockedUserIds?: ReadonlySet<string> | readonly string[]
   hiddenMessageIds?: ReadonlySet<string> | readonly string[]
+  joinAfterSeq?: string | null
 }): string {
   const blockedSet = toStringSet(params.blockedUserIds)
   const hiddenSet = toStringSet(params.hiddenMessageIds)
@@ -289,7 +316,11 @@ export function resolveVisibleRoomPreviewText(params: {
   let latestLocal: LocalMessageRecord | null = null
   for (let i = params.messages.length - 1; i >= 0; i -= 1) {
     const candidate = params.messages[i]
-    if (!blockedSet.has(candidate.senderId) && !hiddenSet.has(candidate.messageId)) {
+    if (
+      isSeqAfterJoinBoundary(candidate.seq, params.joinAfterSeq) &&
+      !blockedSet.has(candidate.senderId) &&
+      !hiddenSet.has(candidate.messageId)
+    ) {
       latestLocal = candidate
       break
     }
@@ -297,6 +328,7 @@ export function resolveVisibleRoomPreviewText(params: {
 
   const serverPreview =
     params.previewMessage &&
+    isSeqAfterJoinBoundary(params.previewMessage.seq, params.joinAfterSeq) &&
     !blockedSet.has(params.previewMessage.senderId) &&
     !hiddenSet.has(params.previewMessage.messageId)
       ? params.previewMessage
@@ -334,6 +366,7 @@ export function computeRoomUnreadCount(params: {
   blockedUserIds?: ReadonlySet<string> | readonly string[]
   hiddenMessageIds?: ReadonlySet<string> | readonly string[]
   directPeerUserId?: string | null
+  joinAfterSeq?: string | null
 }): number {
   const blockedSet = toStringSet(params.blockedUserIds)
   const hiddenSet = toStringSet(params.hiddenMessageIds)
@@ -341,19 +374,22 @@ export function computeRoomUnreadCount(params: {
     return 0
   }
 
-  const read = parseSeqBigInt(params.readSeq || '0')
+  const joinBoundary = parseSeqBigInt(normalizeJoinAfterSeq(params.joinAfterSeq))
+  const rawRead = parseSeqBigInt(params.readSeq || '0')
+  const read = rawRead > joinBoundary ? rawRead : joinBoundary
   const last = parseSeqBigInt(params.roomLastSeq || '0')
   if (last === 0n || read >= last) {
     return 0
   }
 
-  if (params.messages.length === 0) {
+  const boundedMessages = filterMessagesAfterJoinBoundary(params.messages, params.joinAfterSeq)
+  if (boundedMessages.length === 0) {
     return Math.max(0, params.serverUnreadCount)
   }
 
   let localUnreadNonSelf = 0
   const unreadSeqs: bigint[] = []
-  for (const msg of params.messages) {
+  for (const msg of boundedMessages) {
     const seq = parseSeqBigInt(msg.seq)
     if (seq > read) {
       if (seq <= last) {

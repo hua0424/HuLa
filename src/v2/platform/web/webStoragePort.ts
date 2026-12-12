@@ -471,10 +471,63 @@ export function createWebStoragePort(options: CreateWebStoragePortOptions): WebS
     },
 
     async deleteRoom(roomId: string, epoch: number): Promise<void> {
-      const { history } = requireDbs(epoch)
-      const tx = history.transaction('rooms', 'readwrite')
-      tx.objectStore('rooms').delete(roomId)
-      await txDone(tx)
+      const { history, blobs } = requireDbs(epoch)
+      const historyTx = history.transaction(
+        ['rooms', 'messages', 'read_positions', 'outbox', 'attachment_meta'],
+        'readwrite'
+      )
+      historyTx.objectStore('rooms').delete(roomId)
+      historyTx.objectStore('read_positions').delete(roomId)
+      const msgRange = makeKeyRangeBound([roomId, ''], [roomId, '\uffff'], false, false)
+      const roomOnlyRange = makeKeyRangeOnly(roomId)
+      await Promise.all([
+        walkCursor<StoredMessageRow>(
+          historyTx.objectStore('messages').index('by_room_seq').openCursor(msgRange, 'next'),
+          (cursor) => {
+            cursor.delete()
+          }
+        ),
+        walkCursor<LocalOutboxRecord>(
+          historyTx.objectStore('outbox').index('by_room').openCursor(roomOnlyRange, 'next'),
+          (cursor) => {
+            cursor.delete()
+          }
+        ),
+        walkCursor<LocalAttachmentRecord>(
+          historyTx.objectStore('attachment_meta').index('by_room').openCursor(roomOnlyRange, 'next'),
+          (cursor) => {
+            cursor.delete()
+          }
+        )
+      ])
+      await txDone(historyTx)
+      assertStillCurrent(epoch, 'webStorage.deleteRoom.afterHistory')
+
+      const blobsTx = blobs.transaction(['blobs', 'blob_stats'], 'readwrite')
+      const blobStore = blobsTx.objectStore('blobs')
+      const statsStore = blobsTx.objectStore('blob_stats')
+      let deletedBytes = 0
+      let deletedCount = 0
+      await walkCursor<CachedBlobRecord>(
+        blobStore.index('by_room').openCursor(roomOnlyRange, 'next'),
+        (cursor, item) => {
+          cursor.delete()
+          deletedBytes += item.byteSize
+          deletedCount += 1
+        }
+      )
+      const existingStats = (await idbRequest(statsStore.get('stats'))) as BlobStatsRow | undefined
+      if (existingStats) {
+        statsStore.put({
+          id: 'stats',
+          totalBytes: Math.max(0, existingStats.totalBytes - deletedBytes),
+          itemCount: Math.max(0, existingStats.itemCount - deletedCount)
+        })
+      } else if (deletedCount > 0) {
+        const recalculated = await computeStatsViaCursor(blobStore)
+        statsStore.put(recalculated)
+      }
+      await txDone(blobsTx)
       assertStillCurrent(epoch, 'webStorage.deleteRoom.after')
     },
 
@@ -515,6 +568,19 @@ export function createWebStoragePort(options: CreateWebStoragePortOptions): WebS
       assertStillCurrent(epoch, 'webStorage.listRoomMessages.after')
       collected.reverse()
       return collected
+    },
+
+    async deleteRoomMessagesUpToSeq(roomId: string, maxSeqInclusive: string, epoch: number): Promise<void> {
+      const { history } = requireDbs(epoch)
+      const maxPad = padSeqForIdb(maxSeqInclusive)
+      const tx = history.transaction('messages', 'readwrite')
+      const idx = tx.objectStore('messages').index('by_room_seq')
+      const range = makeKeyRangeBound([roomId, ''], [roomId, maxPad], false, false)
+      await walkCursor<StoredMessageRow>(idx.openCursor(range, 'next'), (cursor) => {
+        cursor.delete()
+      })
+      await txDone(tx)
+      assertStillCurrent(epoch, 'webStorage.deleteRoomMessagesUpToSeq.after')
     },
 
     async putOutboxItem(item: LocalOutboxRecord, epoch: number): Promise<void> {
@@ -566,6 +632,26 @@ export function createWebStoragePort(options: CreateWebStoragePortOptions): WebS
       const all = (await idbRequest(tx.objectStore('contacts').getAll())) as LocalContactRecord[]
       assertStillCurrent(epoch, 'webStorage.listContacts.after')
       return all.sort((a, b) => a.username.localeCompare(b.username))
+    },
+
+    async deleteContact(userId: string, epoch: number): Promise<void> {
+      const { history } = requireDbs(epoch)
+      const tx = history.transaction('contacts', 'readwrite')
+      tx.objectStore('contacts').delete(userId)
+      await txDone(tx)
+      assertStillCurrent(epoch, 'webStorage.deleteContact.after')
+    },
+
+    async replaceContacts(contacts: LocalContactRecord[], epoch: number): Promise<void> {
+      const { history } = requireDbs(epoch)
+      const tx = history.transaction('contacts', 'readwrite')
+      const store = tx.objectStore('contacts')
+      store.clear()
+      for (const c of contacts) {
+        store.put({ ...c })
+      }
+      await txDone(tx)
+      assertStillCurrent(epoch, 'webStorage.replaceContacts.after')
     },
 
     async upsertReadPosition(roomId: string, readSeq: string, memberEpoch: string, epoch: number): Promise<void> {

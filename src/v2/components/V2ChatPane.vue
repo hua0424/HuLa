@@ -420,7 +420,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { getV2CoreContext } from '@/v2/core/context'
 import { createImeComposerGuard } from '@/v2/core/ime'
-import { resolveQuotedMessagePreview } from '@/v2/core/seq'
+import { isSeqAfterJoinBoundary, resolveQuotedMessagePreview } from '@/v2/core/seq'
 import type { V2InFlightUpload } from '@/v2/core/stores/chat'
 import {
   type AttachmentMessageBody,
@@ -485,8 +485,16 @@ let unsubEpochChange: (() => void) | null = null
 const blockedSet = computed(() => new Set(props.blockedUserIds ?? []))
 
 const visibleTimeline = computed<V2TimelineItem[]>(() => {
-  if (blockedSet.value.size === 0) return props.timeline
-  return props.timeline.filter((item) => !blockedSet.value.has(item.senderId))
+  const joinAfterSeq = props.room?.joinAfterSeq
+  return props.timeline.filter((item) => {
+    if (blockedSet.value.size > 0 && blockedSet.value.has(item.senderId)) {
+      return false
+    }
+    if (item.seq && !isSeqAfterJoinBoundary(item.seq, joinAfterSeq)) {
+      return false
+    }
+    return true
+  })
 })
 
 const lastTailKey = computed(() =>
@@ -534,6 +542,7 @@ const formatQuotedMessage = (replyToId: string): string => {
     replyToMessageId: replyToId,
     visibleTimelineById: timelineByMessageId.value,
     blockedUserIds: blockedSet.value,
+    joinAfterSeq: props.room?.joinAfterSeq,
     resolveSenderLabel
   })
 }

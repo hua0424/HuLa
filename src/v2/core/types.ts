@@ -89,6 +89,7 @@ export interface RoomSummaryDto {
   updatedAt: string
   memberEpoch: string
   membershipVersion: string
+  joinAfterSeq?: string | null
   roomLastSeq: string
   readSeq: string
   pinned: boolean
@@ -220,6 +221,7 @@ export interface RoomMessagesPageDto {
   roomId: string
   memberEpoch: string
   membershipVersion: string
+  joinAfterSeq?: string | null
   roomLastSeq: string
   readSeq: string
   messages: ServerMessageDto[]

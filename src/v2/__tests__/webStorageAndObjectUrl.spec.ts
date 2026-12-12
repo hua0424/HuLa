@@ -287,6 +287,10 @@ function createInMemoryIndexedDB() {
                 delete: (key: any) => {
                   table.rows.delete(normalizeLookupKey(table.keyPath, key))
                   return trackReq(() => undefined)
+                },
+                clear: () => {
+                  table.rows.clear()
+                  return trackReq(() => undefined)
                 }
               }
             }
@@ -701,5 +705,267 @@ describe('v2/platform/web/webStoragePort & objectUrlRegistry', () => {
     } finally {
       nowSpy.mockRestore()
     }
+  })
+
+  it('deleteContact & replaceContacts reconcile contacts store including empty list []', async () => {
+    const idb = createInMemoryIndexedDB()
+    const sessionEpoch = new SessionEpochController()
+    const epoch = sessionEpoch.bump('login')
+    const storage = createWebStoragePort({ sessionEpoch, indexedDB: idb.factory })
+
+    await storage.openScope({
+      deploymentKey: 'http://127.0.0.1:8088',
+      accountId: 'usr_contacts_idb',
+      sessionEpoch: epoch
+    })
+
+    const mkContact = (userId: string, username: string) => ({
+      userId,
+      username,
+      displayName: username.toUpperCase(),
+      avatarUrl: null,
+      accountType: 'HUMAN' as const,
+      remark: null,
+      blocked: false,
+      updatedAt: Date.now()
+    })
+
+    await storage.upsertContacts([mkContact('u1', 'alice'), mkContact('u2', 'bob')], epoch)
+    expect((await storage.listContacts(epoch)).map((c) => c.userId)).toEqual(['u1', 'u2'])
+
+    await storage.deleteContact('u1', epoch)
+    expect((await storage.listContacts(epoch)).map((c) => c.userId)).toEqual(['u2'])
+
+    await storage.replaceContacts([mkContact('u3', 'carol')], epoch)
+    expect((await storage.listContacts(epoch)).map((c) => c.userId)).toEqual(['u3'])
+
+    // 空列表必须调用 store.clear() 清空本地联系人
+    await storage.replaceContacts([], epoch)
+    expect(await storage.listContacts(epoch)).toEqual([])
+  })
+
+  it('deleteRoom atomically purges all room-scoped history stores, room blobs, and updates blob_stats.totalBytes accurately', async () => {
+    const idb = createInMemoryIndexedDB()
+    const sessionEpoch = new SessionEpochController()
+    const epoch = sessionEpoch.bump('login')
+    const storage = createWebStoragePort({
+      sessionEpoch,
+      indexedDB: idb.factory,
+      maxBlobCacheBytes: 1024 * 1024
+    })
+
+    await storage.openScope({
+      deploymentKey: 'http://127.0.0.1:8088',
+      accountId: 'usr_room_purge_idb',
+      sessionEpoch: epoch
+    })
+
+    await storage.upsertRooms(
+      [
+        {
+          roomId: 'r1',
+          roomType: 'GROUP',
+          name: 'Room 1',
+          avatarUrl: null,
+          peerUserId: null,
+          ownerId: 'u_owner',
+          memberEpoch: '3',
+          membershipVersion: '2',
+          joinAfterSeq: '0',
+          pinned: false,
+          muted: false,
+          roomLastSeq: '5',
+          serverUnreadCount: 2,
+          previewJson: null,
+          updatedAt: '2026-12-12T00:00:00.000Z'
+        },
+        {
+          roomId: 'r2',
+          roomType: 'GROUP',
+          name: 'Room 2',
+          avatarUrl: null,
+          peerUserId: null,
+          ownerId: 'u_owner',
+          memberEpoch: '1',
+          membershipVersion: '1',
+          joinAfterSeq: '3',
+          pinned: false,
+          muted: false,
+          roomLastSeq: '10',
+          serverUnreadCount: 0,
+          previewJson: null,
+          updatedAt: '2026-12-12T00:00:01.000Z'
+        }
+      ],
+      epoch
+    )
+
+    await storage.upsertMessages(
+      [
+        {
+          roomId: 'r1',
+          messageId: 'm_r1_1',
+          seq: '1',
+          senderId: 'u_other',
+          senderType: 'HUMAN',
+          kind: 'TEXT',
+          bodyJson: '{"text":"old r1"}',
+          mentionsJson: null,
+          inReplyTo: null,
+          clientMessageId: null,
+          committedAt: '2026-12-12T00:00:00.000Z'
+        },
+        {
+          roomId: 'r2',
+          messageId: 'm_r2_2',
+          seq: '2',
+          senderId: 'u_other',
+          senderType: 'HUMAN',
+          kind: 'TEXT',
+          bodyJson: '{"text":"pre-join r2"}',
+          mentionsJson: null,
+          inReplyTo: null,
+          clientMessageId: null,
+          committedAt: '2026-12-12T00:00:01.000Z'
+        },
+        {
+          roomId: 'r2',
+          messageId: 'm_r2_4',
+          seq: '4',
+          senderId: 'u_other',
+          senderType: 'HUMAN',
+          kind: 'TEXT',
+          bodyJson: '{"text":"post-join r2"}',
+          mentionsJson: null,
+          inReplyTo: null,
+          clientMessageId: null,
+          committedAt: '2026-12-12T00:00:02.000Z'
+        }
+      ],
+      epoch
+    )
+    await storage.upsertReadPosition('r1', '5', '3', epoch)
+    await storage.upsertReadPosition('r2', '4', '1', epoch)
+    await storage.putOutboxItem(
+      {
+        clientMessageId: 'cid_r1',
+        roomId: 'r1',
+        memberEpoch: '3',
+        kind: 'TEXT',
+        bodyJson: '{"text":"out r1"}',
+        mentionsJson: null,
+        inReplyTo: null,
+        status: 'FAILED',
+        errorCode: 'NETWORK_ERROR',
+        createdAt: 100
+      },
+      epoch
+    )
+    await storage.putOutboxItem(
+      {
+        clientMessageId: 'cid_r2',
+        roomId: 'r2',
+        memberEpoch: '1',
+        kind: 'TEXT',
+        bodyJson: '{"text":"out r2"}',
+        mentionsJson: null,
+        inReplyTo: null,
+        status: 'FAILED',
+        errorCode: 'NETWORK_ERROR',
+        createdAt: 101
+      },
+      epoch
+    )
+    await storage.upsertAttachmentMeta(
+      {
+        attachmentId: 'att_r1_a',
+        roomId: 'r1',
+        fileName: 'a.bin',
+        contentType: 'application/octet-stream',
+        byteSize: 1200,
+        sha256: null,
+        localPathOrKey: 'att_r1_a',
+        cachedLocally: true,
+        expiresAt: null,
+        downloadedAt: 100
+      },
+      epoch
+    )
+    await storage.upsertAttachmentMeta(
+      {
+        attachmentId: 'att_r2_a',
+        roomId: 'r2',
+        fileName: 'b.bin',
+        contentType: 'application/octet-stream',
+        byteSize: 2500,
+        sha256: null,
+        localPathOrKey: 'att_r2_a',
+        cachedLocally: true,
+        expiresAt: null,
+        downloadedAt: 101
+      },
+      epoch
+    )
+    await storage.putBlob(
+      {
+        attachmentId: 'att_r1_a',
+        roomId: 'r1',
+        contentType: 'application/octet-stream',
+        byteSize: 1200,
+        blob: new Blob([new Uint8Array(1200)])
+      },
+      epoch
+    )
+    await storage.putBlob(
+      {
+        attachmentId: 'att_r1_b',
+        roomId: 'r1',
+        contentType: 'application/octet-stream',
+        byteSize: 800,
+        blob: new Blob([new Uint8Array(800)])
+      },
+      epoch
+    )
+    await storage.putBlob(
+      {
+        attachmentId: 'att_r2_a',
+        roomId: 'r2',
+        contentType: 'application/octet-stream',
+        byteSize: 2500,
+        blob: new Blob([new Uint8Array(2500)])
+      },
+      epoch
+    )
+
+    const statsBefore = await storage.getBlobStats(epoch)
+    expect(statsBefore.totalBytes).toBe(4500)
+    expect(statsBefore.itemCount).toBe(3)
+
+    // 原子删除 r1：必须清空 r1 所有 history store、r1 的全部 blobs，并精确扣减 blob_stats
+    await storage.deleteRoom('r1', epoch)
+
+    const remainingRooms = await storage.listRooms(epoch)
+    expect(remainingRooms.map((r) => r.roomId)).toEqual(['r2'])
+    expect(remainingRooms[0].joinAfterSeq).toBe('3')
+    expect(await storage.listRoomMessages({ roomId: 'r1', limit: 50 }, epoch)).toEqual([])
+    expect(await storage.getReadPosition('r1', epoch)).toBeNull()
+    expect(await storage.listOutboxItems('r1', epoch)).toEqual([])
+    expect(await storage.getAttachmentMeta('att_r1_a', epoch)).toBeNull()
+    expect(await storage.getBlob('att_r1_a', epoch)).toBeNull()
+    expect(await storage.getBlob('att_r1_b', epoch)).toBeNull()
+
+    const statsAfter = await storage.getBlobStats(epoch)
+    expect(statsAfter.totalBytes).toBe(2500)
+    expect(statsAfter.itemCount).toBe(1)
+
+    // r2 全部数据完好；按 joinAfterSeq="3" 仅删除 seq <= 3，保留 seq=4
+    expect(await storage.getBlob('att_r2_a', epoch)).not.toBeNull()
+    expect(await storage.getReadPosition('r2', epoch)).toEqual({ roomId: 'r2', readSeq: '4', memberEpoch: '1' })
+    expect((await storage.listOutboxItems('r2', epoch)).length).toBe(1)
+    expect(await storage.getAttachmentMeta('att_r2_a', epoch)).not.toBeNull()
+
+    await storage.deleteRoomMessagesUpToSeq('r2', '3', epoch)
+    const r2Msgs = await storage.listRoomMessages({ roomId: 'r2', limit: 50 }, epoch)
+    expect(r2Msgs.map((m) => m.seq)).toEqual(['4'])
   })
 })
