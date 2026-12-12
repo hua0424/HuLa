@@ -655,6 +655,7 @@ fn get_invoke_handlers() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Se
         v2::storage::v2_storage_delete_meta,
         v2::file::v2_upload_multipart,
         v2::file::v2_download_attachment,
+        v2::file::v2_cancel_transfer,
         v2::file::v2_prepare_tmp_file_path,
         v2::file::v2_cleanup_tmp_file,
         v2::file::v2_resolve_local_attachment_path,

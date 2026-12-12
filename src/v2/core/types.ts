@@ -110,6 +110,99 @@ export interface DirectRoomResponseDto {
   membershipVersion: string
 }
 
+export interface CreateGroupPayload {
+  name: string
+  avatarUrl?: string
+}
+
+export interface CreateGroupResponseDto {
+  roomId: string
+  roomType: 'GROUP'
+  name: string
+  avatarUrl?: string | null
+  ownerId: string
+  memberEpoch: string
+  membershipVersion: string
+}
+
+export interface UpdateRoomPayload {
+  name?: string
+  /** 省略保持原头像；显式 null 清除头像；严禁发送空字符串 "" */
+  avatarUrl?: string | null
+}
+
+export interface UpdateRoomResponseDto {
+  roomId: string
+  name: string
+  avatarUrl?: string | null
+  membershipVersion: string
+}
+
+export type RoomMemberRole = 'OWNER' | 'MEMBER' | (string & {})
+
+export interface RoomMemberDto {
+  userId: string
+  role: RoomMemberRole
+  memberEpoch: string
+  nicknameInRoom?: string | null
+  user: PublicUser
+}
+
+export interface RoomMembersPageDto {
+  roomId: string
+  membershipVersion: string
+  items: RoomMemberDto[]
+  nextCursor: string | null
+}
+
+export type RoomInviteDecision = 'accept' | 'decline'
+
+export type RoomInviteResponseDto =
+  | {
+      inviteId: string
+      roomId: string
+      targetUserId: string
+      status: 'PENDING'
+    }
+  | {
+      roomId: string
+      targetUserId: string
+      status: 'ALREADY_MEMBER'
+    }
+  | {
+      roomId: string
+      targetUserId: string
+      status: 'JOINED'
+      memberEpoch: string
+      membershipVersion: string
+    }
+
+export interface RoomInviteDecisionResponseDto {
+  inviteId: string
+  roomId: string
+  targetUserId: string
+  status: 'ACCEPTED' | 'DECLINED'
+}
+
+export interface LeaveRoomResponseDto {
+  roomId: string
+  active: false
+  memberEpoch: string
+  membershipVersion: string
+}
+
+export interface RemoveRoomMemberResponseDto {
+  roomId: string
+  removedUserId: string
+  membershipVersion: string
+}
+
+export interface NicknameInRoomResponseDto {
+  roomId: string
+  memberEpoch: string
+  nicknameInRoom: string | null
+}
+
 export interface RoomPreferencesPatchPayload {
   memberEpoch: string
   pinned?: boolean
@@ -181,6 +274,7 @@ export interface NotificationItemDto {
   kind: string
   subjectId: string
   actorId: string
+  roomId?: string | null
   status: string
   version: string
   createdAt: string
@@ -243,9 +337,21 @@ export interface ChatReadUpdatedFramePayload {
   readSeq: string
 }
 
+export type RoomsChangedReason =
+  | 'ROOM_CREATED'
+  | 'ROOM_UPDATED'
+  | 'MEMBER_JOINED'
+  | 'MEMBER_LEFT'
+  | 'MEMBER_REMOVED'
+  | 'MEMBER_PROFILE_CHANGED'
+  | 'SELF_PREFERENCES_CHANGED'
+  | 'USER_BLOCKED'
+  | 'USER_UNBLOCKED'
+  | (string & {})
+
 export interface RoomsChangedFramePayload {
   roomId: string
-  reason: string
+  reason: RoomsChangedReason
   membershipVersion?: string
 }
 
@@ -350,6 +456,80 @@ export function buildProfilePatchPayload(input: {
 }
 
 /**
+ * 构造 POST /api/v2/rooms/groups 请求体：
+ * - name 必填且非空白（<= 64 字符）
+ * - avatarUrl 未设置或为 null 时直接省略，非空必须通过持久头像白名单校验，严禁发送 ""
+ */
+export function buildCreateGroupPayload(input: { name: string; avatarUrl?: string | null }): CreateGroupPayload {
+  if (typeof input.name !== 'string' || !input.name.trim()) {
+    throw new Error('群名称不能为空')
+  }
+  const name = input.name.trim()
+  if (Array.from(name).length > 64) {
+    throw new Error('群名称长度不能超过 64 个字符')
+  }
+  const payload: CreateGroupPayload = { name }
+  if (input.avatarUrl !== undefined && input.avatarUrl !== null) {
+    payload.avatarUrl = assertValidPersistentAvatarUrl(input.avatarUrl)
+  }
+  return payload
+}
+
+/**
+ * 构造 PATCH /api/v2/rooms/{roomId} 请求体（仅群主）：
+ * - name 改动时不可为空串或 null（<= 64 字符）
+ * - avatarUrl 省略保持，显式 null 清空，非空必须通过持久头像白名单校验，严禁发送 ""
+ */
+export function buildUpdateRoomPayload(input: { name?: string; avatarUrl?: string | null }): UpdateRoomPayload {
+  const payload: UpdateRoomPayload = {}
+  if (input.name !== undefined) {
+    if (typeof input.name !== 'string' || !input.name.trim()) {
+      throw new Error('群名称不能为空')
+    }
+    const trimmed = input.name.trim()
+    if (Array.from(trimmed).length > 64) {
+      throw new Error('群名称长度不能超过 64 个字符')
+    }
+    payload.name = trimmed
+  }
+  if (input.avatarUrl !== undefined) {
+    if (input.avatarUrl === null) {
+      payload.avatarUrl = null
+    } else if (typeof input.avatarUrl === 'string') {
+      payload.avatarUrl = assertValidPersistentAvatarUrl(input.avatarUrl)
+    } else {
+      throw new Error('avatarUrl 必须为受信任的持久头像路径或 null')
+    }
+  }
+  if (payload.name === undefined && payload.avatarUrl === undefined) {
+    throw new Error('至少需要更新群名称或群头像中的一项')
+  }
+  return payload
+}
+
+export function normalizeMentions(mentions?: string[] | null): string[] {
+  if (!Array.isArray(mentions) || mentions.length === 0) return []
+  const seen = new Set<string>()
+  const deduped: string[] = []
+  for (const raw of mentions) {
+    if (typeof raw !== 'string') continue
+    const id = raw.trim()
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    deduped.push(id)
+  }
+  return deduped
+}
+
+const SUPPORTED_IMAGE_MIME_SET = new Set(['image/png', 'image/jpeg', 'image/jpg', 'image/gif', 'image/webp'])
+
+export function isSupportedImageMime(contentType: string | null | undefined): boolean {
+  if (typeof contentType !== 'string') return false
+  const base = contentType.split(';')[0]?.trim().toLowerCase() ?? ''
+  return SUPPORTED_IMAGE_MIME_SET.has(base)
+}
+
+/**
  * 构造 PATCH /api/v2/contacts/{peerUserId}/remark 请求体：
  * - 必填字符串，空串 "" 表示清空，严禁传 null
  */
@@ -441,7 +621,10 @@ export function buildSendMessagePayload(input: {
   }
 
   if (Array.isArray(input.mentions) && input.mentions.length > 0) {
-    payload.mentions = input.mentions.filter((id) => typeof id === 'string' && id.trim().length > 0)
+    const deduped = normalizeMentions(input.mentions)
+    if (deduped.length > 0) {
+      payload.mentions = deduped
+    }
   }
 
   if (typeof input.inReplyTo === 'string' && input.inReplyTo.trim().length > 0) {

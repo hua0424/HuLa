@@ -126,10 +126,13 @@ export function createTauriFilePort(options: CreateTauriFilePortOptions): FilePo
         const name = extractFileName(nativePath)
         const info = await stat(nativePath)
         const byteSize = info.size ?? 0
+        if (byteSize < 1) {
+          throw new V2HttpError(400, 'INVALID_ARGUMENT', '空文件 (0 B) 不允许上传', generateRequestId())
+        }
         if (byteSize > pickOptions.maxBytes) {
           throw new V2HttpError(
-            400,
-            'INVALID_ARGUMENT',
+            413,
+            'ATTACHMENT_TOO_LARGE',
             `文件大小超出限制 (${byteSize} > ${pickOptions.maxBytes})`,
             generateRequestId()
           )
@@ -150,11 +153,18 @@ export function createTauriFilePort(options: CreateTauriFilePortOptions): FilePo
       if (params.signal?.aborted) {
         throw createAbortError('上传已取消')
       }
+      if (params.file.byteSize < 1) {
+        throw new V2HttpError(400, 'INVALID_ARGUMENT', '空文件 (0 B) 不允许上传', generateRequestId())
+      }
       if (params.file.byteSize > MAX_ATTACHMENT_BYTES) {
-        throw new V2HttpError(400, 'INVALID_ARGUMENT', '单附件超过 50 MiB 上限', generateRequestId())
+        throw new V2HttpError(413, 'ATTACHMENT_TOO_LARGE', '单附件超过 50 MiB 上限', generateRequestId())
       }
 
       const uploadId = generateRequestId()
+      const onAbort = () => {
+        void bridge.invoke('v2_cancel_transfer', { transferId: uploadId }).catch(() => {})
+      }
+      params.signal?.addEventListener('abort', onAbort, { once: true })
       const { uploadPath, cleanupTmpPath } = await stageAndroidContentUriIfNeeded(params.file, params.sessionEpoch)
       if (params.signal?.aborted) {
         if (cleanupTmpPath) {
@@ -204,6 +214,7 @@ export function createTauriFilePort(options: CreateTauriFilePortOptions): FilePo
         }
         throw normalizeNativeError(error, params.sessionEpoch, options.sessionEpoch.current)
       } finally {
+        params.signal?.removeEventListener('abort', onAbort)
         unlisten?.()
         if (cleanupTmpPath) {
           await bridge
@@ -218,12 +229,21 @@ export function createTauriFilePort(options: CreateTauriFilePortOptions): FilePo
       if (params.signal?.aborted) {
         throw createAbortError('上传已取消')
       }
+      if (params.file.byteSize < 1) {
+        throw new V2HttpError(400, 'INVALID_ARGUMENT', '空文件 (0 B) 不允许上传', generateRequestId())
+      }
       if (params.file.byteSize > MAX_AVATAR_BYTES) {
-        throw new V2HttpError(400, 'INVALID_ARGUMENT', '头像超过 2 MiB 上限', generateRequestId())
+        throw new V2HttpError(413, 'ATTACHMENT_TOO_LARGE', '头像超过 2 MiB 上限', generateRequestId())
       }
 
+      const uploadId = generateRequestId()
+      const onAbort = () => {
+        void bridge.invoke('v2_cancel_transfer', { transferId: uploadId }).catch(() => {})
+      }
+      params.signal?.addEventListener('abort', onAbort, { once: true })
       const { uploadPath, cleanupTmpPath } = await stageAndroidContentUriIfNeeded(params.file, params.sessionEpoch)
       if (params.signal?.aborted) {
+        params.signal?.removeEventListener('abort', onAbort)
         if (cleanupTmpPath) {
           await bridge
             .invoke('v2_cleanup_tmp_file', { tmpPath: cleanupTmpPath, sessionEpoch: params.sessionEpoch })
@@ -234,7 +254,7 @@ export function createTauriFilePort(options: CreateTauriFilePortOptions): FilePo
       try {
         const out = await bridge.invoke<NativeUploadOutput>('v2_upload_multipart', {
           input: {
-            uploadId: generateRequestId(),
+            uploadId,
             url: resolveV2ApiUrl(resolveBase(), '/api/v2/assets/avatars'),
             filePath: uploadPath,
             fileName: params.file.name,
@@ -257,6 +277,7 @@ export function createTauriFilePort(options: CreateTauriFilePortOptions): FilePo
         }
         throw normalizeNativeError(error, params.sessionEpoch, options.sessionEpoch.current)
       } finally {
+        params.signal?.removeEventListener('abort', onAbort)
         if (cleanupTmpPath) {
           await bridge
             .invoke('v2_cleanup_tmp_file', { tmpPath: cleanupTmpPath, sessionEpoch: params.sessionEpoch })
@@ -270,6 +291,11 @@ export function createTauriFilePort(options: CreateTauriFilePortOptions): FilePo
       if (params.signal?.aborted) {
         throw createAbortError('下载已取消')
       }
+      const transferId = generateRequestId()
+      const onAbort = () => {
+        void bridge.invoke('v2_cancel_transfer', { transferId }).catch(() => {})
+      }
+      params.signal?.addEventListener('abort', onAbort, { once: true })
       try {
         const out = await bridge.invoke<NativeDownloadOutput>('v2_download_attachment', {
           input: {
@@ -281,7 +307,9 @@ export function createTauriFilePort(options: CreateTauriFilePortOptions): FilePo
             roomId: params.roomId,
             fileName: params.fileName,
             contentType: params.contentType,
-            expiresAt: null,
+            expiresAt: params.expiresAt ?? null,
+            expectedSha256: params.expectedSha256 ?? null,
+            transferId,
             sessionEpoch: params.sessionEpoch
           }
         })
@@ -300,6 +328,8 @@ export function createTauriFilePort(options: CreateTauriFilePortOptions): FilePo
           throw createAbortError('下载已取消')
         }
         throw normalizeNativeError(error, params.sessionEpoch, options.sessionEpoch.current)
+      } finally {
+        params.signal?.removeEventListener('abort', onAbort)
       }
     },
 

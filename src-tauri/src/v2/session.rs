@@ -1,9 +1,12 @@
-use crate::v2::scope::{AccountPaths, normalize_deployment_key, resolve_v2_data_root};
+use crate::v2::scope::{
+    AccountPaths, normalize_deployment_key, resolve_v2_data_root, sweep_stale_part_files,
+};
 use migration::MigratorTrait;
 use sea_orm::{
     ConnectOptions, ConnectionTrait, Database, DatabaseConnection, DbBackend, Statement, Value,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -75,6 +78,7 @@ pub struct V2SessionManager {
     epoch_atomic: AtomicU64,
     inner: Mutex<V2SessionInner>,
     epoch_tx: watch::Sender<u64>,
+    active_transfers: std::sync::Mutex<HashMap<String, watch::Sender<bool>>>,
     http_client: reqwest::Client,
     streaming_client: reqwest::Client,
 }
@@ -109,9 +113,55 @@ impl V2SessionManager {
                 ws_state: "DISCONNECTED".to_string(),
             }),
             epoch_tx,
+            active_transfers: std::sync::Mutex::new(HashMap::new()),
             http_client,
             streaming_client,
         })
+    }
+
+    pub fn register_transfer(&self, transfer_id: &str) -> watch::Receiver<bool> {
+        let (tx, rx) = watch::channel(false);
+        if let Ok(mut map) = self.active_transfers.lock() {
+            if let Some(prev) = map.insert(transfer_id.to_string(), tx) {
+                let _ = prev.send(true);
+            }
+        }
+        rx
+    }
+
+    pub fn unregister_transfer(&self, transfer_id: &str) {
+        if let Ok(mut map) = self.active_transfers.lock() {
+            map.remove(transfer_id);
+        }
+    }
+
+    pub fn cancel_transfer(&self, transfer_id: &str) -> bool {
+        if let Ok(mut map) = self.active_transfers.lock() {
+            if let Some(tx) = map.remove(transfer_id) {
+                let _ = tx.send(true);
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn cancel_all_transfers(&self) {
+        if let Ok(mut map) = self.active_transfers.lock() {
+            for (_, tx) in map.drain() {
+                let _ = tx.send(true);
+            }
+        }
+    }
+
+    pub async fn wait_transfer_cancelled(rx: &mut watch::Receiver<bool>) {
+        loop {
+            if *rx.borrow_and_update() {
+                return;
+            }
+            if rx.changed().await.is_err() {
+                return;
+            }
+        }
     }
 
     pub fn http_client(&self) -> &reqwest::Client {
@@ -359,6 +409,7 @@ impl V2SessionManager {
             let next = guard.epoch;
             self.epoch_atomic.store(next, Ordering::SeqCst);
             self.epoch_tx.send_replace(next);
+            self.cancel_all_transfers();
             guard.ws_state = "DISCONNECTED".to_string();
             (next, guard.binding.take(), guard.ws_handle.take())
         };
@@ -370,8 +421,16 @@ impl V2SessionManager {
             let _ = prev.db.close().await;
         }
 
-        // 在门锁外打开并校验目标账号 SQLite
+        // 在门锁外打开并校验目标账号 SQLite，并清理该账号 tmp/ 中遗留的 .part 临时文件
         let db = open_and_verify_v2_db(&paths, &normalized_deployment, account_id).await?;
+        let swept = sweep_stale_part_files(&paths.tmp_dir);
+        if swept > 0 {
+            tracing::info!(
+                swept_parts = swept,
+                scope_segment = %scope_segment,
+                "[V2Session] swept stale .part files in tmp/"
+            );
+        }
 
         if let Some(token) = access_token.as_ref() {
             // shortcut: SQLite token plaintext, upgrade to OS keyring/Android Keystore when hardening
@@ -459,6 +518,7 @@ impl V2SessionManager {
             let next = guard.epoch;
             self.epoch_atomic.store(next, Ordering::SeqCst);
             self.epoch_tx.send_replace(next);
+            self.cancel_all_transfers();
             guard.ws_state = "DISCONNECTED".to_string();
             (next, guard.binding.take(), guard.ws_handle.take())
         };

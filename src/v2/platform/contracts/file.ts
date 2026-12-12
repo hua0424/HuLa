@@ -1,4 +1,5 @@
-export const MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024
+export const MIN_ATTACHMENT_BYTES = 1
+export const MAX_ATTACHMENT_BYTES = 52_428_800
 export const MAX_AVATAR_BYTES = 2 * 1024 * 1024
 
 export interface PickedFile {
@@ -48,6 +49,8 @@ export interface FilePort {
     roomId: string
     fileName: string
     contentType: string
+    expiresAt?: string | null
+    expectedSha256?: string | null
     sessionEpoch: number
     signal?: AbortSignal
   }): Promise<AttachmentPreviewResult>

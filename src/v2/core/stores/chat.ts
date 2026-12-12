@@ -21,22 +21,50 @@ import { useV2ContactsStore } from '@/v2/core/stores/contacts'
 import {
   type ChatMessageFramePayload,
   type ChatReadUpdatedFramePayload,
+  type CreateGroupResponseDto,
   formatMessagePreviewText,
+  isSupportedImageMime,
+  type LeaveRoomResponseDto,
+  type NicknameInRoomResponseDto,
+  normalizeMentions,
   outboxToCommittedRecord,
+  type RemoveRoomMemberResponseDto,
+  type RoomInviteResponseDto,
+  type RoomMemberDto,
   type RoomSummaryDto,
   type RoomsChangedFramePayload,
   type ServerMessageDto,
   serverMessageToLocalRecord,
+  type UpdateRoomResponseDto,
   type V2RoomView,
   type V2TimelineItem
 } from '@/v2/core/types'
+import { MAX_ATTACHMENT_BYTES, MIN_ATTACHMENT_BYTES, type PickedFile } from '@/v2/platform/contracts/file'
 import { SessionEpochStaleError, V2HttpError } from '@/v2/platform/contracts/http'
 import type {
   LocalMessageRecord,
   LocalOutboxRecord,
   LocalReadPositionRecord,
-  LocalRoomRecord
+  LocalRoomRecord,
+  MessageKind
 } from '@/v2/platform/contracts/storage'
+
+export interface V2InFlightUpload {
+  uploadId: string
+  roomId: string
+  fileName: string
+  kind: 'IMAGE' | 'FILE'
+  loaded: number
+  total: number
+}
+
+export interface V2IncomingAlert {
+  roomId: string
+  messageId: string
+  senderId: string
+  previewText: string
+  timestamp: number
+}
 
 interface StoredPreviewMeta {
   remark?: string | null
@@ -83,10 +111,18 @@ export const useV2ChatStore = defineStore(
     const reachedHistoryStartByRoom = ref<Record<string, boolean>>({})
     const loadingRooms = ref(false)
     const loadingMessagesByRoom = ref<Record<string, boolean>>({})
+    const membersByRoom = ref<Record<string, RoomMemberDto[]>>({})
+    const membersNextCursorByRoom = ref<Record<string, string | null>>({})
+    const loadingMembersByRoom = ref<Record<string, boolean>>({})
+    const pendingReplyByRoom = ref<Record<string, V2TimelineItem | null>>({})
+    const inFlightUploads = ref<Record<string, V2InFlightUpload>>({})
+    const lastIncomingAlert = ref<V2IncomingAlert | null>(null)
 
     let selectRoomGen = 0
     let syncRoomsGen = 0
     const roomLoadGenByRoom = new Map<string, number>()
+    const membersLoadGenByRoom = new Map<string, number>()
+    const uploadAbortControllers = new Map<string, AbortController>()
     const inFlightHistoryByKey = new Map<string, Promise<{ messages: LocalMessageRecord[]; hasMore: boolean }>>()
 
     const getCurrentUserId = (): string => {
@@ -342,6 +378,80 @@ export const useV2ChatStore = defineStore(
       }
     }
 
+    const cancelUpload = (uploadId: string): void => {
+      const ctrl = uploadAbortControllers.get(uploadId)
+      if (ctrl) {
+        uploadAbortControllers.delete(uploadId)
+        ctrl.abort()
+      }
+      if (inFlightUploads.value[uploadId]) {
+        const next = { ...inFlightUploads.value }
+        delete next[uploadId]
+        inFlightUploads.value = next
+      }
+    }
+
+    const cancelRoomUploads = (roomId: string): void => {
+      for (const [id, item] of Object.entries(inFlightUploads.value)) {
+        if (item.roomId === roomId) {
+          cancelUpload(id)
+        }
+      }
+    }
+
+    const evictRoomLocalState = async (roomId: string, epoch: number): Promise<void> => {
+      const ctx = getV2CoreContext()
+      cancelRoomUploads(roomId)
+
+      const nextRooms = { ...roomsById.value }
+      delete nextRooms[roomId]
+      roomsById.value = nextRooms
+
+      const nextMessages = { ...messagesByRoom.value }
+      delete nextMessages[roomId]
+      messagesByRoom.value = nextMessages
+
+      const nextOutbox = { ...outboxByRoom.value }
+      delete nextOutbox[roomId]
+      outboxByRoom.value = nextOutbox
+
+      const nextReadPos = { ...readPositionsByRoom.value }
+      delete nextReadPos[roomId]
+      readPositionsByRoom.value = nextReadPos
+
+      const nextHasMore = { ...hasMoreByRoom.value }
+      delete nextHasMore[roomId]
+      hasMoreByRoom.value = nextHasMore
+
+      const nextReached = { ...reachedHistoryStartByRoom.value }
+      delete nextReached[roomId]
+      reachedHistoryStartByRoom.value = nextReached
+
+      const nextMembers = { ...membersByRoom.value }
+      delete nextMembers[roomId]
+      membersByRoom.value = nextMembers
+
+      const nextMembersCursor = { ...membersNextCursorByRoom.value }
+      delete nextMembersCursor[roomId]
+      membersNextCursorByRoom.value = nextMembersCursor
+
+      const nextLoadingMembers = { ...loadingMembersByRoom.value }
+      delete nextLoadingMembers[roomId]
+      loadingMembersByRoom.value = nextLoadingMembers
+
+      const nextPendingReply = { ...pendingReplyByRoom.value }
+      delete nextPendingReply[roomId]
+      pendingReplyByRoom.value = nextPendingReply
+
+      if (activeRoomId.value === roomId) {
+        activeRoomId.value = null
+      }
+
+      if (ctx.platform.sessionEpoch.isCurrent(epoch)) {
+        await ctx.platform.storage.deleteRoom(roomId, epoch).catch(() => {})
+      }
+    }
+
     const syncRooms = async (expectedEpoch?: number): Promise<V2RoomView[]> => {
       const ctx = getV2CoreContext()
       const epoch = expectedEpoch ?? ctx.platform.sessionEpoch.current
@@ -373,6 +483,20 @@ export const useV2ChatStore = defineStore(
 
         for (const dto of fetched) {
           const existingRoom = roomsById.value[dto.roomId]
+          const isRejoin =
+            Boolean(existingRoom) && parseSeqBigInt(dto.memberEpoch) > parseSeqBigInt(existingRoom!.memberEpoch || '0')
+          if (isRejoin) {
+            // 重新入群（新 memberEpoch）：清理旧代次群成员缓存与昵称、重置本地偏好与未读基准
+            const nextMembers = { ...membersByRoom.value }
+            delete nextMembers[dto.roomId]
+            membersByRoom.value = nextMembers
+            const nextMembersCursor = { ...membersNextCursorByRoom.value }
+            delete nextMembersCursor[dto.roomId]
+            membersNextCursorByRoom.value = nextMembersCursor
+            const nextPending = { ...pendingReplyByRoom.value }
+            delete nextPending[dto.roomId]
+            pendingReplyByRoom.value = nextPending
+          }
           const effectiveLastSeq = maxSeq(existingRoom?.roomLastSeq || '0', dto.roomLastSeq || '0')
           const effectiveReadSeq = await applyReadPositionMonotonic(
             dto.roomId,
@@ -384,7 +508,7 @@ export const useV2ChatStore = defineStore(
           if (gen !== syncRoomsGen || !ctx.platform.sessionEpoch.isCurrent(epoch)) {
             return []
           }
-          const localRec = toLocalRoomRecord(dto, existingRoom, effectiveReadSeq)
+          const localRec = toLocalRoomRecord(dto, isRejoin ? undefined : existingRoom, effectiveReadSeq)
           nextRoomsMap[dto.roomId] = localRec
           toPersist.push(localRec)
           if (dto.peerUserId) {
@@ -403,31 +527,8 @@ export const useV2ChatStore = defineStore(
 
         for (const oldId of prevIds) {
           if (!fetchedIds.has(oldId)) {
-            await ctx.platform.storage.deleteRoom(oldId, epoch).catch(() => {})
+            await evictRoomLocalState(oldId, epoch)
             if (!ctx.platform.sessionEpoch.isCurrent(epoch)) return []
-            const nextMessages = { ...messagesByRoom.value }
-            delete nextMessages[oldId]
-            messagesByRoom.value = nextMessages
-
-            const nextOutbox = { ...outboxByRoom.value }
-            delete nextOutbox[oldId]
-            outboxByRoom.value = nextOutbox
-
-            const nextReadPos = { ...readPositionsByRoom.value }
-            delete nextReadPos[oldId]
-            readPositionsByRoom.value = nextReadPos
-
-            const nextHasMore = { ...hasMoreByRoom.value }
-            delete nextHasMore[oldId]
-            hasMoreByRoom.value = nextHasMore
-
-            const nextReached = { ...reachedHistoryStartByRoom.value }
-            delete nextReached[oldId]
-            reachedHistoryStartByRoom.value = nextReached
-
-            if (activeRoomId.value === oldId) {
-              activeRoomId.value = null
-            }
           }
         }
 
@@ -531,9 +632,23 @@ export const useV2ChatStore = defineStore(
             return { messages: [], hasMore: false }
           }
 
-          // Must-fix 3：已翻到房间历史起点（beforeSeq 翻页返回 hasMore:false，或首屏本身即无更多）后，
-          // 后续拉取最新页（beforeSeq 为空）不得把 hasMoreByRoom 覆盖回 true。
-          const pageHasMore = Boolean(resp.data.hasMore)
+          // Must-fix 3 + T03 软裁剪保护：
+          // - 若服务端返回 hasMore:false，但本机持久化库中仍存在比当前最小 seq 更早的历史消息（已被服务端软裁），
+          //   保留 hasMoreByRoom=true 以便用户继续向上翻尽完整本地历史；
+          // - 仅当服务端与本机均无更早消息时才标记 reachedHistoryStartByRoom=true，此后刷新最新页绝不翻回 true。
+          const earliestLoaded = minSeq(merged)
+          let localHasOlder = false
+          if (!resp.data.hasMore && earliestLoaded) {
+            const olderProbe = await ctx.platform.storage
+              .listRoomMessages({ roomId, beforeSeq: earliestLoaded, limit: 1 }, epoch)
+              .catch(() => [])
+            if (!ctx.platform.sessionEpoch.isCurrent(epoch)) {
+              return { messages: [], hasMore: false }
+            }
+            localHasOlder = olderProbe.length > 0
+          }
+
+          const pageHasMore = Boolean(resp.data.hasMore) || localHasOlder
           if (!pageHasMore) {
             reachedHistoryStartByRoom.value = {
               ...reachedHistoryStartByRoom.value,
@@ -619,6 +734,14 @@ export const useV2ChatStore = defineStore(
         return
       }
       await loadRoomMessagesPage(roomId, { limit: 50, expectedEpoch: epoch })
+      if (
+        ctx.platform.sessionEpoch.isCurrent(epoch) &&
+        activeRoomId.value === roomId &&
+        roomsById.value[roomId]?.roomType === 'GROUP' &&
+        !membersByRoom.value[roomId]
+      ) {
+        void loadRoomMembers(roomId, { reset: true, expectedEpoch: epoch }).catch(() => {})
+      }
     }
 
     const loadEarlierMessages = async (roomId: string, limit = 50): Promise<{ fetched: number; hasMore: boolean }> => {
@@ -796,13 +919,14 @@ export const useV2ChatStore = defineStore(
     const sendTextMessage = async (
       roomId: string,
       text: string,
-      options?: { inReplyTo?: string | null; clientMessageId?: string }
+      options?: { inReplyTo?: string | null; mentions?: string[]; clientMessageId?: string }
     ): Promise<LocalMessageRecord> => {
       const ctx = getV2CoreContext()
       const epoch = ctx.platform.sessionEpoch.current
       const room = roomsById.value[roomId]
       const memberEpoch = room?.memberEpoch ?? '1'
       const clientMessageId = (options?.clientMessageId ?? generateClientMessageId()).toLowerCase()
+      const mentions = normalizeMentions(options?.mentions)
 
       const outboxItem: LocalOutboxRecord = {
         clientMessageId,
@@ -810,7 +934,7 @@ export const useV2ChatStore = defineStore(
         memberEpoch,
         kind: 'TEXT',
         bodyJson: JSON.stringify({ text }),
-        mentionsJson: null,
+        mentionsJson: mentions.length > 0 ? JSON.stringify(mentions) : null,
         inReplyTo: options?.inReplyTo?.trim() || null,
         status: 'SENDING',
         errorCode: null,
@@ -818,6 +942,302 @@ export const useV2ChatStore = defineStore(
       }
 
       return await executeOutboxSend(outboxItem, epoch)
+    }
+
+    const sendAttachmentMessage = async (
+      roomId: string,
+      file: PickedFile,
+      options?: {
+        kind?: 'IMAGE' | 'FILE'
+        inReplyTo?: string | null
+        mentions?: string[]
+        clientMessageId?: string
+        signal?: AbortSignal
+      }
+    ): Promise<LocalMessageRecord> => {
+      const ctx = getV2CoreContext()
+      const epoch = ctx.platform.sessionEpoch.current
+      ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Chat.sendAttachmentMessage')
+
+      if (file.byteSize < MIN_ATTACHMENT_BYTES) {
+        throw new V2HttpError(400, 'INVALID_ARGUMENT', '空文件 (0 B) 不允许上传', 'local-empty')
+      }
+      if (file.byteSize > MAX_ATTACHMENT_BYTES) {
+        throw new V2HttpError(413, 'ATTACHMENT_TOO_LARGE', '单附件大小不能超过 50 MiB', 'local-too-large')
+      }
+
+      const uploadId = generateClientMessageId()
+      const ctrl = new AbortController()
+      const onExternalAbort = () => ctrl.abort()
+      options?.signal?.addEventListener('abort', onExternalAbort, { once: true })
+      if (options?.signal?.aborted) {
+        ctrl.abort()
+      }
+      uploadAbortControllers.set(uploadId, ctrl)
+
+      const initialKind: 'IMAGE' | 'FILE' =
+        options?.kind === 'FILE' ? 'FILE' : isSupportedImageMime(file.mimeType) ? 'IMAGE' : 'FILE'
+      inFlightUploads.value = {
+        ...inFlightUploads.value,
+        [uploadId]: {
+          uploadId,
+          roomId,
+          fileName: file.name,
+          kind: initialKind,
+          loaded: 0,
+          total: file.byteSize
+        }
+      }
+
+      try {
+        const uploaded = await ctx.platform.file.uploadRoomAttachment({
+          roomId,
+          file,
+          sessionEpoch: epoch,
+          signal: ctrl.signal,
+          onProgress: (loaded, total) => {
+            if (!ctx.platform.sessionEpoch.isCurrent(epoch) || !inFlightUploads.value[uploadId]) return
+            inFlightUploads.value = {
+              ...inFlightUploads.value,
+              [uploadId]: {
+                ...inFlightUploads.value[uploadId],
+                loaded,
+                total
+              }
+            }
+          }
+        })
+        ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Chat.sendAttachmentMessage.afterUpload')
+
+        const finalKind: MessageKind =
+          options?.kind === 'FILE' ? 'FILE' : isSupportedImageMime(uploaded.contentType) ? 'IMAGE' : 'FILE'
+        const room = roomsById.value[roomId]
+        const memberEpoch = room?.memberEpoch ?? '1'
+        const clientMessageId = (options?.clientMessageId ?? generateClientMessageId()).toLowerCase()
+        const mentions = normalizeMentions(options?.mentions)
+
+        const outboxItem: LocalOutboxRecord = {
+          clientMessageId,
+          roomId,
+          memberEpoch,
+          kind: finalKind,
+          bodyJson: JSON.stringify({ attachmentId: uploaded.attachmentId }),
+          mentionsJson: mentions.length > 0 ? JSON.stringify(mentions) : null,
+          inReplyTo: options?.inReplyTo?.trim() || null,
+          status: 'SENDING',
+          errorCode: null,
+          createdAt: Date.now()
+        }
+
+        return await executeOutboxSend(outboxItem, epoch)
+      } finally {
+        options?.signal?.removeEventListener('abort', onExternalAbort)
+        uploadAbortControllers.delete(uploadId)
+        if (inFlightUploads.value[uploadId]) {
+          const next = { ...inFlightUploads.value }
+          delete next[uploadId]
+          inFlightUploads.value = next
+        }
+      }
+    }
+
+    const setPendingReply = (roomId: string, item: V2TimelineItem | null) => {
+      if (!item) {
+        if (pendingReplyByRoom.value[roomId]) {
+          const next = { ...pendingReplyByRoom.value }
+          delete next[roomId]
+          pendingReplyByRoom.value = next
+        }
+        return
+      }
+      pendingReplyByRoom.value = {
+        ...pendingReplyByRoom.value,
+        [roomId]: item
+      }
+    }
+
+    const loadRoomMembers = async (
+      roomId: string,
+      options: { cursor?: string; reset?: boolean; expectedEpoch?: number } = {}
+    ): Promise<RoomMemberDto[]> => {
+      const ctx = getV2CoreContext()
+      const epoch = options.expectedEpoch ?? ctx.platform.sessionEpoch.current
+      if (!ctx.platform.sessionEpoch.isCurrent(epoch)) return []
+
+      const gen = (membersLoadGenByRoom.get(roomId) ?? 0) + 1
+      membersLoadGenByRoom.set(roomId, gen)
+      loadingMembersByRoom.value = {
+        ...loadingMembersByRoom.value,
+        [roomId]: true
+      }
+
+      try {
+        const cursor = options.reset ? undefined : options.cursor
+        const resp = await ctx.api.listRoomMembers(roomId, { cursor, limit: 100 }, epoch)
+        ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Chat.loadRoomMembers')
+        if (membersLoadGenByRoom.get(roomId) !== gen) {
+          return membersByRoom.value[roomId] ?? []
+        }
+
+        const existing = options.reset || !cursor ? [] : (membersByRoom.value[roomId] ?? [])
+        const byUserId = new Map<string, RoomMemberDto>()
+        for (const m of existing) {
+          byUserId.set(m.userId, m)
+        }
+        for (const m of resp.data.items) {
+          byUserId.set(m.userId, m)
+        }
+        const merged = Array.from(byUserId.values())
+        membersByRoom.value = {
+          ...membersByRoom.value,
+          [roomId]: merged
+        }
+        membersNextCursorByRoom.value = {
+          ...membersNextCursorByRoom.value,
+          [roomId]: resp.data.nextCursor
+        }
+        useV2ContactsStore().cacheUsers(resp.data.items.map((m) => m.user))
+        return merged
+      } catch (error) {
+        if (error instanceof SessionEpochStaleError) return []
+        throw error
+      } finally {
+        if (membersLoadGenByRoom.get(roomId) === gen && ctx.platform.sessionEpoch.isCurrent(epoch)) {
+          loadingMembersByRoom.value = {
+            ...loadingMembersByRoom.value,
+            [roomId]: false
+          }
+        }
+      }
+    }
+
+    const createGroup = async (input: {
+      name: string
+      avatarUrl?: string | null
+      avatarFile?: PickedFile | null
+    }): Promise<CreateGroupResponseDto> => {
+      const ctx = getV2CoreContext()
+      const epoch = ctx.platform.sessionEpoch.current
+      let avatarUrl = input.avatarUrl ?? undefined
+      if (input.avatarFile) {
+        const uploaded = await ctx.platform.file.uploadAvatar({
+          file: input.avatarFile,
+          sessionEpoch: epoch
+        })
+        ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Chat.createGroup.afterAvatar')
+        avatarUrl = uploaded.avatarUrl
+      }
+      const resp = await ctx.api.createGroupRoom({ name: input.name, avatarUrl }, epoch)
+      ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Chat.createGroup')
+      await syncRooms(epoch)
+      ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Chat.createGroup.afterSync')
+      await selectRoom(resp.data.roomId)
+      return resp.data
+    }
+
+    const updateGroupInfo = async (
+      roomId: string,
+      patch: { name?: string; avatarUrl?: string | null; avatarFile?: PickedFile | null }
+    ): Promise<UpdateRoomResponseDto> => {
+      const ctx = getV2CoreContext()
+      const epoch = ctx.platform.sessionEpoch.current
+      let avatarUrl = patch.avatarUrl
+      if (patch.avatarFile) {
+        const uploaded = await ctx.platform.file.uploadAvatar({
+          file: patch.avatarFile,
+          sessionEpoch: epoch
+        })
+        ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Chat.updateGroupInfo.afterAvatar')
+        avatarUrl = uploaded.avatarUrl
+      }
+      const resp = await ctx.api.updateRoom(roomId, { name: patch.name, avatarUrl }, epoch)
+      ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Chat.updateGroupInfo')
+      const existing = roomsById.value[roomId]
+      if (existing) {
+        const updated: LocalRoomRecord = {
+          ...existing,
+          name: resp.data.name,
+          avatarUrl: resp.data.avatarUrl ?? null,
+          membershipVersion: resp.data.membershipVersion
+        }
+        roomsById.value = {
+          ...roomsById.value,
+          [roomId]: updated
+        }
+        await ctx.platform.storage.upsertRooms([updated], epoch).catch(() => {})
+      }
+      return resp.data
+    }
+
+    const inviteMember = async (roomId: string, targetUserId: string): Promise<RoomInviteResponseDto> => {
+      const ctx = getV2CoreContext()
+      const epoch = ctx.platform.sessionEpoch.current
+      const resp = await ctx.api.inviteRoomMember(roomId, targetUserId, epoch)
+      ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Chat.inviteMember')
+      if (resp.data.status === 'JOINED') {
+        await Promise.allSettled([syncRooms(epoch), loadRoomMembers(roomId, { reset: true, expectedEpoch: epoch })])
+      }
+      return resp.data
+    }
+
+    const leaveGroup = async (roomId: string): Promise<LeaveRoomResponseDto> => {
+      const ctx = getV2CoreContext()
+      const epoch = ctx.platform.sessionEpoch.current
+      const room = roomsById.value[roomId]
+      const memberEpoch = room?.memberEpoch ?? '1'
+      try {
+        const resp = await ctx.api.leaveRoom(roomId, memberEpoch, epoch)
+        ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Chat.leaveGroup')
+        await evictRoomLocalState(roomId, epoch)
+        await syncRooms(epoch).catch(() => {})
+        return resp.data
+      } catch (error) {
+        if (error instanceof V2HttpError && error.code === 'MEMBER_EPOCH_STALE') {
+          await syncRooms(epoch).catch(() => {})
+        }
+        throw error
+      }
+    }
+
+    const removeMember = async (roomId: string, userId: string): Promise<RemoveRoomMemberResponseDto> => {
+      const ctx = getV2CoreContext()
+      const epoch = ctx.platform.sessionEpoch.current
+      // 按裁定严禁自动重试踢人
+      const resp = await ctx.api.removeRoomMember(roomId, userId, epoch)
+      ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Chat.removeMember')
+      const currentMembers = membersByRoom.value[roomId]
+      if (currentMembers) {
+        membersByRoom.value = {
+          ...membersByRoom.value,
+          [roomId]: currentMembers.filter((m) => m.userId !== userId)
+        }
+      }
+      await Promise.allSettled([syncRooms(epoch), loadRoomMembers(roomId, { reset: true, expectedEpoch: epoch })])
+      return resp.data
+    }
+
+    const updateMyRoomNickname = async (roomId: string, nicknameInRoom: string): Promise<NicknameInRoomResponseDto> => {
+      const ctx = getV2CoreContext()
+      const epoch = ctx.platform.sessionEpoch.current
+      const room = roomsById.value[roomId]
+      const memberEpoch = room?.memberEpoch ?? '1'
+      const resp = await ctx.api.updateMyRoomNickname(roomId, memberEpoch, nicknameInRoom, epoch)
+      ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Chat.updateMyRoomNickname')
+      const selfId = getCurrentUserId()
+      const currentMembers = membersByRoom.value[roomId]
+      if (currentMembers && selfId) {
+        membersByRoom.value = {
+          ...membersByRoom.value,
+          [roomId]: currentMembers.map((m) =>
+            m.userId === selfId ? { ...m, nicknameInRoom: resp.data.nicknameInRoom } : m
+          )
+        }
+      }
+      return resp.data
+    }
+
+    const findDirectRoomByPeer = (peerUserId: string): V2RoomView | null => {
+      return sortedRooms.value.find((r) => r.roomType === 'DIRECT' && r.peerUserId === peerUserId) ?? null
     }
 
     const retryOutboxMessage = async (roomId: string, clientMessageId: string): Promise<LocalMessageRecord> => {
@@ -895,6 +1315,17 @@ export const useV2ChatStore = defineStore(
         [payload.roomId]: updatedRoom
       }
       await ctx.platform.storage.upsertRooms([updatedRoom], epoch).catch(() => {})
+
+      // 免打扰（muted）仅抑制声音与弹窗提醒，未读数与消息投递完全不受影响
+      if (isFreshUnread && !updatedRoom.muted) {
+        lastIncomingAlert.value = {
+          roomId: payload.roomId,
+          messageId: localMsg.messageId,
+          senderId: localMsg.senderId,
+          previewText: formatMessagePreviewText(payload.message.kind, payload.message.body),
+          timestamp: Date.now()
+        }
+      }
     }
 
     const markRoomRead = async (roomId: string, throughSeq?: string): Promise<string | null> => {
@@ -979,8 +1410,49 @@ export const useV2ChatStore = defineStore(
       }
     }
 
-    const handleRoomsChanged = async (_payload: RoomsChangedFramePayload, epoch: number): Promise<void> => {
+    const handleRoomsChanged = async (payload: RoomsChangedFramePayload, epoch: number): Promise<void> => {
+      const ctx = getV2CoreContext()
+      if (!ctx.platform.sessionEpoch.isCurrent(epoch)) return
+
+      const reason = payload.reason
+      if (reason === 'USER_BLOCKED' || reason === 'USER_UNBLOCKED') {
+        const contactsStore = useV2ContactsStore()
+        await Promise.allSettled([
+          contactsStore.syncBlocks(epoch),
+          contactsStore.refreshNotifications(epoch),
+          syncRooms(epoch)
+        ])
+        if (!ctx.platform.sessionEpoch.isCurrent(epoch)) return
+        if (payload.roomId && activeRoomId.value === payload.roomId && roomsById.value[payload.roomId]) {
+          await loadRoomMessagesPage(payload.roomId, { limit: 50, expectedEpoch: epoch }).catch(() => {})
+        }
+        return
+      }
+
       await syncRooms(epoch)
+      if (!ctx.platform.sessionEpoch.isCurrent(epoch)) return
+
+      const roomStillPresent = Boolean(payload.roomId && roomsById.value[payload.roomId])
+      if (reason === 'MEMBER_LEFT' || reason === 'MEMBER_REMOVED') {
+        if (!roomStillPresent && payload.roomId) {
+          await evictRoomLocalState(payload.roomId, epoch)
+          return
+        }
+      }
+
+      if (
+        roomStillPresent &&
+        payload.roomId &&
+        (reason === 'ROOM_CREATED' ||
+          reason === 'ROOM_UPDATED' ||
+          reason === 'MEMBER_JOINED' ||
+          reason === 'MEMBER_LEFT' ||
+          reason === 'MEMBER_REMOVED' ||
+          reason === 'MEMBER_PROFILE_CHANGED') &&
+        (activeRoomId.value === payload.roomId || Boolean(membersByRoom.value[payload.roomId]))
+      ) {
+        await loadRoomMembers(payload.roomId, { reset: true, expectedEpoch: epoch }).catch(() => {})
+      }
     }
 
     const updateRoomPreferences = async (
@@ -1028,6 +1500,11 @@ export const useV2ChatStore = defineStore(
       selectRoomGen += 1
       syncRoomsGen += 1
       roomLoadGenByRoom.clear()
+      membersLoadGenByRoom.clear()
+      for (const ctrl of uploadAbortControllers.values()) {
+        ctrl.abort()
+      }
+      uploadAbortControllers.clear()
       inFlightHistoryByKey.clear()
       roomsById.value = {}
       activeRoomId.value = null
@@ -1038,6 +1515,12 @@ export const useV2ChatStore = defineStore(
       reachedHistoryStartByRoom.value = {}
       loadingRooms.value = false
       loadingMessagesByRoom.value = {}
+      membersByRoom.value = {}
+      membersNextCursorByRoom.value = {}
+      loadingMembersByRoom.value = {}
+      pendingReplyByRoom.value = {}
+      inFlightUploads.value = {}
+      lastIncomingAlert.value = null
     }
 
     registerV2EpochResetHandler(reset)
@@ -1051,6 +1534,12 @@ export const useV2ChatStore = defineStore(
       hasMoreByRoom,
       loadingRooms,
       loadingMessagesByRoom,
+      membersByRoom,
+      membersNextCursorByRoom,
+      loadingMembersByRoom,
+      pendingReplyByRoom,
+      inFlightUploads,
+      lastIncomingAlert,
       sortedRooms,
       activeRoom,
       activeTimeline,
@@ -1061,7 +1550,20 @@ export const useV2ChatStore = defineStore(
       loadEarlierMessages,
       fetchAllStackedMessages,
       openDirectChat,
+      createGroup,
+      updateGroupInfo,
+      loadRoomMembers,
+      inviteMember,
+      leaveGroup,
+      removeMember,
+      updateMyRoomNickname,
+      findDirectRoomByPeer,
       sendTextMessage,
+      sendAttachmentMessage,
+      cancelUpload,
+      cancelRoomUploads,
+      setPendingReply,
+      evictRoomLocalState,
       retryOutboxMessage,
       discardFailedOutboxMessage,
       handleIncomingMessage,

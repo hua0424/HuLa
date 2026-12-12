@@ -3,11 +3,13 @@ import { computed, ref } from 'vue'
 import { getV2CoreContext, registerV2EpochResetHandler } from '@/v2/core/context'
 import { mergeNotificationsByVersion, parseSeqBigInt } from '@/v2/core/seq'
 import { V2_STORE_OPTIONS } from '@/v2/core/storeOptions'
+import { useV2ChatStore } from '@/v2/core/stores/chat'
 import type {
   ContactItemDto,
   ContactRequestDecision,
   NotificationItemDto,
-  NotificationsChangedFramePayload
+  NotificationsChangedFramePayload,
+  RoomInviteDecision
 } from '@/v2/core/types'
 import type { PublicUser } from '@/v2/platform/contracts/auth'
 import { SessionEpochStaleError, V2HttpError } from '@/v2/platform/contracts/http'
@@ -198,7 +200,19 @@ export const useV2ContactsStore = defineStore(
     const decideFriendRequest = async (requestId: string, decision: ContactRequestDecision) => {
       const ctx = getV2CoreContext()
       const epoch = ctx.platform.sessionEpoch.current
-      const resp = await ctx.api.decideContactRequest(requestId, decision, epoch)
+      let resp: Awaited<ReturnType<typeof ctx.api.decideContactRequest>>
+      try {
+        resp = await ctx.api.decideContactRequest(requestId, decision, epoch)
+      } catch (error) {
+        if (
+          error instanceof V2HttpError &&
+          (error.status === 409 || error.status === 404) &&
+          ctx.platform.sessionEpoch.isCurrent(epoch)
+        ) {
+          await refreshNotifications(epoch).catch(() => {})
+        }
+        throw error
+      }
       ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Contacts.decideFriendRequest')
 
       const nextStatus = resp.data.contactRequest.status
@@ -221,6 +235,46 @@ export const useV2ContactsStore = defineStore(
       }
       await refreshNotifications(epoch)
       return resp.data.contactRequest
+    }
+
+    const decideRoomInvite = async (inviteId: string, decision: RoomInviteDecision) => {
+      const ctx = getV2CoreContext()
+      const epoch = ctx.platform.sessionEpoch.current
+      let resp: Awaited<ReturnType<typeof ctx.api.decideRoomInvite>>
+      try {
+        resp = await ctx.api.decideRoomInvite(inviteId, decision, epoch)
+      } catch (error) {
+        if (
+          error instanceof V2HttpError &&
+          (error.status === 409 || error.status === 404) &&
+          ctx.platform.sessionEpoch.isCurrent(epoch)
+        ) {
+          // 跨端幂等收敛：409 INVITE_ALREADY_DECIDED / 409 INVITE_EXPIRED / 404 INVITE_NOT_FOUND 后重拉通知收敛状态
+          await refreshNotifications(epoch).catch(() => {})
+        }
+        throw error
+      }
+      ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Contacts.decideRoomInvite')
+
+      const nextStatus = resp.data.status
+      const matching = notifications.value.filter((item) => item.kind === 'ROOM_INVITE' && item.subjectId === inviteId)
+      if (matching.length > 0) {
+        const patched = matching.map((item) => ({
+          ...item,
+          status: nextStatus,
+          version: (parseSeqBigInt(item.version || '0') + 1n).toString()
+        }))
+        notifications.value = mergeNotificationsByVersion(notifications.value, patched)
+      }
+
+      if (decision === 'accept' && nextStatus === 'ACCEPTED') {
+        await useV2ChatStore()
+          .syncRooms(epoch)
+          .catch(() => {})
+        ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Contacts.decideRoomInvite.afterRooms')
+      }
+      await refreshNotifications(epoch)
+      return resp.data
     }
 
     const updateRemark = async (peerUserId: string, remark: string) => {
@@ -437,7 +491,13 @@ export const useV2ContactsStore = defineStore(
       await refreshNotifications(epoch)
       if (!ctx.platform.sessionEpoch.isCurrent(epoch)) return
       if (payload.status === 'ACCEPTED') {
-        await syncContacts(epoch)
+        if (payload.kind === 'ROOM_INVITE') {
+          await useV2ChatStore()
+            .syncRooms(epoch)
+            .catch(() => {})
+        } else {
+          await syncContacts(epoch)
+        }
       }
     }
 
@@ -448,8 +508,12 @@ export const useV2ContactsStore = defineStore(
       try {
         const resp = await ctx.api.listBlocks(epoch)
         ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Contacts.syncBlocks')
-        blockedUserIds.value = resp.data.items.filter((item) => item.blocked).map((item) => item.userId)
-        return blockedUserIds.value
+        const ids = resp.data.items.filter((item) => item.blocked).map((item) => item.userId)
+        blockedUserIds.value = ids
+        if (ids.length > 0) {
+          void resolveUsers(ids, epoch).catch(() => {})
+        }
+        return ids
       } catch (error) {
         if (error instanceof SessionEpochStaleError) return []
         throw error
@@ -468,7 +532,12 @@ export const useV2ContactsStore = defineStore(
         next.delete(userId)
       }
       blockedUserIds.value = Array.from(next)
+      await ctx.platform.storage.upsertContacts(toLocalContacts(contacts.value, next), epoch).catch(() => {})
+      if (!ctx.platform.sessionEpoch.isCurrent(epoch)) return
+      void Promise.allSettled([refreshNotifications(epoch), useV2ChatStore().syncRooms(epoch)])
     }
+
+    const isUserBlocked = (userId: string): boolean => blockedUserIds.value.includes(userId)
 
     const reset = () => {
       contactsSyncGen += 1
@@ -511,6 +580,7 @@ export const useV2ContactsStore = defineStore(
       searchUsers,
       sendFriendRequest,
       decideFriendRequest,
+      decideRoomInvite,
       updateRemark,
       deleteContact,
       refreshNotifications,
@@ -519,6 +589,7 @@ export const useV2ContactsStore = defineStore(
       handleNotificationsChanged,
       syncBlocks,
       setBlocked,
+      isUserBlocked,
       reset
     }
   },

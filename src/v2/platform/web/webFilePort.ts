@@ -4,6 +4,7 @@ import {
   type FilePort,
   MAX_ATTACHMENT_BYTES,
   MAX_AVATAR_BYTES,
+  MIN_ATTACHMENT_BYTES,
   type PickedFile,
   type UploadedAttachment
 } from '@/v2/platform/contracts/file'
@@ -31,6 +32,52 @@ export interface CreateWebFilePortOptions {
   pickerCancelFallbackMs?: number
   fetchImpl?: typeof fetch
   createXhr?: () => XMLHttpRequest
+}
+
+export function filesToPickedFiles(files: FileList | File[], maxBytes: number = MAX_ATTACHMENT_BYTES): PickedFile[] {
+  const list = Array.from(files)
+  const picked: PickedFile[] = []
+  for (const f of list) {
+    if (f.size < MIN_ATTACHMENT_BYTES) {
+      throw new V2HttpError(400, 'INVALID_ARGUMENT', '空文件 (0 B) 不允许上传', generateRequestId())
+    }
+    if (f.size > maxBytes) {
+      throw new V2HttpError(
+        413,
+        'ATTACHMENT_TOO_LARGE',
+        `文件大小超出限制 (${f.size} > ${maxBytes})`,
+        generateRequestId()
+      )
+    }
+    picked.push({
+      id: generateRequestId(),
+      name: f.name || 'attachment.bin',
+      mimeType: f.type || 'application/octet-stream',
+      byteSize: f.size,
+      webFile: f
+    })
+  }
+  return picked
+}
+
+function normalizeDownloadHttpError(status: number, text: string, requestId: string): V2HttpError {
+  const parsed = parseV2ErrorBody(status, text, requestId)
+  if (!parsed.code.startsWith('HTTP_')) {
+    return parsed
+  }
+  if (status === 410) {
+    return new V2HttpError(410, 'ATTACHMENT_EXPIRED', '附件已过期（超过 72 小时）', requestId)
+  }
+  if (status === 404) {
+    return new V2HttpError(404, 'ATTACHMENT_NOT_FOUND', '附件不存在或无权访问', requestId)
+  }
+  if (status === 503) {
+    return new V2HttpError(503, 'ATTACHMENT_UNAVAILABLE', '附件存储暂不可用，请稍后重试', requestId)
+  }
+  if (status === 413) {
+    return new V2HttpError(413, 'ATTACHMENT_TOO_LARGE', '附件大小超出 50 MiB 上限', requestId)
+  }
+  return parsed
 }
 
 export function createWebFilePort(options: CreateWebFilePortOptions): FilePort {
@@ -332,6 +379,11 @@ export function createWebFilePort(options: CreateWebFilePortOptions): FilePort {
             window.removeEventListener('focus', onWindowFocus)
           }
           unsubEpoch()
+          try {
+            input.value = ''
+          } catch {
+            // ignore
+          }
           input.remove()
         }
 
@@ -365,29 +417,12 @@ export function createWebFilePort(options: CreateWebFilePortOptions): FilePort {
         }
 
         const onChange = () => {
-          const files = Array.from(input.files ?? [])
-          const picked: PickedFile[] = []
-          for (const f of files) {
-            if (f.size > pickOptions.maxBytes) {
-              finishReject(
-                new V2HttpError(
-                  400,
-                  'INVALID_ARGUMENT',
-                  `文件大小超出限制 (${f.size} > ${pickOptions.maxBytes})`,
-                  generateRequestId()
-                )
-              )
-              return
-            }
-            picked.push({
-              id: generateRequestId(),
-              name: f.name,
-              mimeType: f.type || 'application/octet-stream',
-              byteSize: f.size,
-              webFile: f
-            })
+          try {
+            const picked = filesToPickedFiles(input.files ?? [], pickOptions.maxBytes)
+            finishResolve(picked)
+          } catch (err) {
+            finishReject(err instanceof Error ? err : new Error(String(err)))
           }
-          finishResolve(picked)
         }
 
         const unsubEpoch = options.sessionEpoch.onChange(() => {
@@ -411,8 +446,11 @@ export function createWebFilePort(options: CreateWebFilePortOptions): FilePort {
       if (params.signal?.aborted) {
         throw createAbortError('上传已取消')
       }
+      if (params.file.byteSize < MIN_ATTACHMENT_BYTES) {
+        throw new V2HttpError(400, 'INVALID_ARGUMENT', '空文件 (0 B) 不允许上传', generateRequestId())
+      }
       if (params.file.byteSize > MAX_ATTACHMENT_BYTES) {
-        throw new V2HttpError(400, 'INVALID_ARGUMENT', '单附件超过 50 MiB 上限', generateRequestId())
+        throw new V2HttpError(413, 'ATTACHMENT_TOO_LARGE', '单附件超过 50 MiB 上限', generateRequestId())
       }
       return await uploadViaXhr<UploadedAttachment>({
         url: resolveV2ApiUrl(apiBaseUrl, `/api/v2/rooms/${encodeURIComponent(params.roomId)}/attachments`),
@@ -428,8 +466,11 @@ export function createWebFilePort(options: CreateWebFilePortOptions): FilePort {
       if (params.signal?.aborted) {
         throw createAbortError('上传已取消')
       }
+      if (params.file.byteSize < MIN_ATTACHMENT_BYTES) {
+        throw new V2HttpError(400, 'INVALID_ARGUMENT', '空文件 (0 B) 不允许上传', generateRequestId())
+      }
       if (params.file.byteSize > MAX_AVATAR_BYTES) {
-        throw new V2HttpError(400, 'INVALID_ARGUMENT', '头像超过 2 MiB 上限', generateRequestId())
+        throw new V2HttpError(413, 'ATTACHMENT_TOO_LARGE', '头像超过 2 MiB 上限', generateRequestId())
       }
       return await uploadViaXhr<{ avatarUrl: string }>({
         url: resolveV2ApiUrl(apiBaseUrl, '/api/v2/assets/avatars'),
@@ -487,7 +528,7 @@ export function createWebFilePort(options: CreateWebFilePortOptions): FilePort {
       if (resp.status >= 400) {
         const text = await resp.text()
         options.sessionEpoch.assertCurrent(params.sessionEpoch, 'webFile.resolveAttachmentPreviewUrl.afterErrorBody')
-        const httpErr = parseV2ErrorBody(resp.status, text, resp.headers.get('x-request-id') || requestId)
+        const httpErr = normalizeDownloadHttpError(resp.status, text, resp.headers.get('x-request-id') || requestId)
         if (resp.status === 401) {
           options.onUnauthorized?.(httpErr, params.sessionEpoch)
         }
@@ -533,10 +574,10 @@ export function createWebFilePort(options: CreateWebFilePortOptions): FilePort {
           fileName: params.fileName,
           contentType: params.contentType || blob.type || 'application/octet-stream',
           byteSize: blob.size,
-          sha256: null,
+          sha256: params.expectedSha256 ?? null,
           localPathOrKey: putResult.cached ? params.attachmentId : null,
           cachedLocally: putResult.cached,
-          expiresAt: null,
+          expiresAt: params.expiresAt ?? null,
           downloadedAt: Date.now()
         },
         params.sessionEpoch

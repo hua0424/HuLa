@@ -25,21 +25,31 @@
           class="w-48px h-40px rounded-8px border-0 text-12px cursor-pointer"
           :class="activeTab === 'chat' ? 'bg-#2563eb text-#ffffff' : 'bg-transparent text-#cbd5e1'"
           data-testid="v2-nav-chat"
-          aria-label="私聊消息"
+          aria-label="会话消息"
           @click="activeTab = 'chat'">
           消息
         </button>
         <button
           type="button"
-          class="w-48px h-40px rounded-8px border-0 text-12px cursor-pointer relative"
+          class="w-48px h-40px rounded-8px border-0 text-12px cursor-pointer"
           :class="activeTab === 'contacts' ? 'bg-#2563eb text-#ffffff' : 'bg-transparent text-#cbd5e1'"
           data-testid="v2-nav-contacts"
-          aria-label="联系人与通知"
+          aria-label="联系人与黑名单"
           @click="activeTab = 'contacts'">
           联系人
+        </button>
+        <button
+          type="button"
+          class="w-48px h-40px rounded-8px border-0 text-12px cursor-pointer relative"
+          :class="activeTab === 'notifications' ? 'bg-#2563eb text-#ffffff' : 'bg-transparent text-#cbd5e1'"
+          data-testid="v2-nav-notifications"
+          aria-label="系统通知中心"
+          @click="activeTab = 'notifications'">
+          通知
           <span
             v-if="contactsStore.unreadNotificationCount > 0"
-            class="absolute top-2px right-2px w-8px h-8px rounded-full bg-#ef4444" />
+            class="absolute top-2px right-2px w-8px h-8px rounded-full bg-#ef4444"
+            data-testid="v2-nav-notifications-badge" />
         </button>
         <button
           type="button"
@@ -59,6 +69,18 @@
           data-testid="v2-shell-notice">
           {{ sessionStore.notice.message }}
         </div>
+        <div
+          v-if="quotaWarning"
+          class="px-10px py-8px bg-#fee2e2 text-#991b1b text-12px border-b border-solid border-#fca5a5"
+          data-testid="v2-shell-quota-warning">
+          {{ quotaWarning }}
+        </div>
+        <div
+          v-if="incomingToast"
+          class="px-10px py-6px bg-#dbeafe text-#1e40af text-12px border-b border-solid border-#93c5fd"
+          data-testid="v2-shell-incoming-toast">
+          新消息提醒：{{ incomingToast }}
+        </div>
         <V2RoomList
           v-if="activeTab === 'chat'"
           :rooms="chatStore.sortedRooms"
@@ -67,23 +89,40 @@
           @select="handleSelectRoom"
           @refresh="chatStore.syncRooms()"
           @toggle-pin="handleTogglePin"
-          @toggle-mute="handleToggleMute" />
+          @toggle-mute="handleToggleMute"
+          @create-group="handleCreateGroup" />
         <V2ContactsPane v-else-if="activeTab === 'contacts'" @start-direct="handleStartDirect" />
+        <V2NotificationsPane v-else-if="activeTab === 'notifications'" />
         <V2ProfilePane v-else @logout="handleLogout" @password-changed="handlePasswordChanged" />
       </aside>
 
-      <main class="flex-1 h-full min-w-0 min-h-0 flex flex-col">
-        <V2ChatPane
+      <main class="flex-1 h-full min-w-0 min-h-0 flex">
+        <div class="flex-1 min-w-0 h-full flex flex-col">
+          <V2ChatPane
+            :room="chatStore.activeRoom"
+            :timeline="chatStore.activeTimeline"
+            :has-more="activeRoomHasMore"
+            :loading-history="activeRoomLoadingHistory"
+            :send-error="sendError"
+            :members="activeRoomMembers"
+            :users-by-id="contactsStore.usersById"
+            :current-user-id="sessionStore.currentAccount?.id"
+            :blocked-user-ids="contactsStore.blockedUserIds"
+            :in-flight-uploads="allInFlightUploads"
+            @send="handleSend"
+            @upload-file="handleUploadFile"
+            @cancel-upload="chatStore.cancelUpload"
+            @toggle-settings="settingsOpen = !settingsOpen"
+            @retry="handleRetry"
+            @discard="handleDiscard"
+            @load-earlier="handleLoadEarlier"
+            @mark-read="handleMarkRead" />
+        </div>
+        <V2RoomSettingsPanel
+          v-if="settingsOpen && chatStore.activeRoom"
           :room="chatStore.activeRoom"
-          :timeline="chatStore.activeTimeline"
-          :has-more="activeRoomHasMore"
-          :loading-history="activeRoomLoadingHistory"
-          :send-error="sendError"
-          @send="handleSend"
-          @retry="handleRetry"
-          @discard="handleDiscard"
-          @load-earlier="handleLoadEarlier"
-          @mark-read="handleMarkRead" />
+          @close="settingsOpen = false"
+          @left-room="settingsOpen = false" />
       </main>
     </div>
 
@@ -98,18 +137,44 @@
         data-testid="v2-shell-notice">
         {{ sessionStore.notice.message }}
       </div>
+      <div
+        v-if="quotaWarning"
+        class="px-10px py-8px bg-#fee2e2 text-#991b1b text-12px border-b border-solid border-#fca5a5 shrink-0"
+        data-testid="v2-shell-quota-warning">
+        {{ quotaWarning }}
+      </div>
+      <div
+        v-if="incomingToast"
+        class="px-10px py-6px bg-#dbeafe text-#1e40af text-12px border-b border-solid border-#93c5fd shrink-0"
+        data-testid="v2-shell-incoming-toast">
+        新消息提醒：{{ incomingToast }}
+      </div>
 
       <div class="flex-1 min-h-0 flex flex-col overflow-hidden">
+        <V2RoomSettingsPanel
+          v-if="activeTab === 'chat' && chatStore.activeRoom && settingsOpen"
+          class="w-full border-l-0"
+          :room="chatStore.activeRoom"
+          @close="settingsOpen = false"
+          @left-room="settingsOpen = false" />
         <V2ChatPane
-          v-if="activeTab === 'chat' && chatStore.activeRoomId"
+          v-else-if="activeTab === 'chat' && chatStore.activeRoomId"
           :room="chatStore.activeRoom"
           :timeline="chatStore.activeTimeline"
           :has-more="activeRoomHasMore"
           :loading-history="activeRoomLoadingHistory"
           :show-back="true"
           :send-error="sendError"
-          @back="chatStore.activeRoomId = null"
+          :members="activeRoomMembers"
+          :users-by-id="contactsStore.usersById"
+          :current-user-id="sessionStore.currentAccount?.id"
+          :blocked-user-ids="contactsStore.blockedUserIds"
+          :in-flight-uploads="allInFlightUploads"
+          @back="handleMobileBack"
           @send="handleSend"
+          @upload-file="handleUploadFile"
+          @cancel-upload="chatStore.cancelUpload"
+          @toggle-settings="settingsOpen = !settingsOpen"
           @retry="handleRetry"
           @discard="handleDiscard"
           @load-earlier="handleLoadEarlier"
@@ -122,8 +187,10 @@
           @select="handleSelectRoom"
           @refresh="chatStore.syncRooms()"
           @toggle-pin="handleTogglePin"
-          @toggle-mute="handleToggleMute" />
+          @toggle-mute="handleToggleMute"
+          @create-group="handleCreateGroup" />
         <V2ContactsPane v-else-if="activeTab === 'contacts'" @start-direct="handleStartDirect" />
+        <V2NotificationsPane v-else-if="activeTab === 'notifications'" />
         <V2ProfilePane v-else @logout="handleLogout" @password-changed="handlePasswordChanged" />
       </div>
 
@@ -150,6 +217,15 @@
           aria-label="联系人标签"
           @click="activeTab = 'contacts'">
           联系人
+        </button>
+        <button
+          type="button"
+          class="flex-1 py-10px border-0 bg-transparent text-13px cursor-pointer"
+          :class="activeTab === 'notifications' ? 'text-#2563eb font-600' : 'text-#6b7280'"
+          data-testid="v2-tab-notifications"
+          aria-label="系统通知标签"
+          @click="activeTab = 'notifications'">
+          通知
           <span v-if="contactsStore.unreadNotificationCount > 0">({{ contactsStore.unreadNotificationCount }})</span>
         </button>
         <button
@@ -167,16 +243,20 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import V2ChatPane from '@/v2/components/V2ChatPane.vue'
 import V2ContactsPane from '@/v2/components/V2ContactsPane.vue'
+import V2NotificationsPane from '@/v2/components/V2NotificationsPane.vue'
 import V2ProfilePane from '@/v2/components/V2ProfilePane.vue'
 import V2RoomList from '@/v2/components/V2RoomList.vue'
+import V2RoomSettingsPanel from '@/v2/components/V2RoomSettingsPanel.vue'
 import { getV2CoreContext } from '@/v2/core/context'
 import { useV2ChatStore } from '@/v2/core/stores/chat'
 import { useV2ContactsStore } from '@/v2/core/stores/contacts'
 import { useV2SessionStore } from '@/v2/core/stores/session'
+import type { PickedFile } from '@/v2/platform/contracts/file'
+import type { WebStoragePort } from '@/v2/platform/web/webStoragePort'
 
 const router = useRouter()
 const sessionStore = useV2SessionStore()
@@ -187,9 +267,14 @@ const platform = getV2CoreContext().platform
 const layoutMode = platform.runtime.layoutMode
 const runtimePlatform = platform.runtime.runtimePlatform
 
-const activeTab = ref<'chat' | 'contacts' | 'profile'>('chat')
+const activeTab = ref<'chat' | 'contacts' | 'notifications' | 'profile'>('chat')
 const initializing = ref(!sessionStore.isAuthenticated)
 const sendError = ref<string | null>(null)
+const settingsOpen = ref(false)
+const quotaWarning = ref<string | null>(null)
+const incomingToast = ref<string | null>(null)
+let incomingToastTimer: ReturnType<typeof setTimeout> | null = null
+let unsubQuotaWarning: (() => void) | null = null
 
 const activeRoomHasMore = computed(() =>
   chatStore.activeRoomId ? Boolean(chatStore.hasMoreByRoom[chatStore.activeRoomId]) : false
@@ -197,6 +282,10 @@ const activeRoomHasMore = computed(() =>
 const activeRoomLoadingHistory = computed(() =>
   chatStore.activeRoomId ? Boolean(chatStore.loadingMessagesByRoom[chatStore.activeRoomId]) : false
 )
+const activeRoomMembers = computed(() =>
+  chatStore.activeRoomId ? (chatStore.membersByRoom[chatStore.activeRoomId] ?? []) : []
+)
+const allInFlightUploads = computed(() => Object.values(chatStore.inFlightUploads))
 
 // 401 失效 / SESSION_REVOKED 自动回退到登录页（Windows 桌面端由 tauriAuthPort 统一单飞切窗，不在 home 窗内路由跳转）
 watch(
@@ -212,12 +301,45 @@ watch(
   () => sessionStore.sessionEpoch,
   () => {
     sendError.value = null
+    settingsOpen.value = false
+    quotaWarning.value = null
+    incomingToast.value = null
     activeTab.value = 'chat'
+  }
+)
+
+watch(
+  () => chatStore.activeRoomId,
+  (nextId) => {
+    if (!nextId) {
+      settingsOpen.value = false
+    }
+  }
+)
+
+watch(
+  () => chatStore.lastIncomingAlert,
+  (alert) => {
+    if (!alert) return
+    if (incomingToastTimer !== null) {
+      clearTimeout(incomingToastTimer)
+    }
+    incomingToast.value = alert.previewText
+    incomingToastTimer = setTimeout(() => {
+      incomingToast.value = null
+      incomingToastTimer = null
+    }, 4000)
   }
 )
 
 onMounted(async () => {
   sessionStore.bindPlatform()
+  const webStorage = platform.storage as Partial<WebStoragePort>
+  if (typeof webStorage.onQuotaWarning === 'function') {
+    unsubQuotaWarning = webStorage.onQuotaWarning((msg) => {
+      quotaWarning.value = msg
+    })
+  }
   if (!sessionStore.isAuthenticated) {
     initializing.value = true
     try {
@@ -237,9 +359,19 @@ onMounted(async () => {
   }
 })
 
+onBeforeUnmount(() => {
+  unsubQuotaWarning?.()
+  unsubQuotaWarning = null
+  if (incomingToastTimer !== null) {
+    clearTimeout(incomingToastTimer)
+    incomingToastTimer = null
+  }
+})
+
 const handleSelectRoom = async (roomId: string) => {
   const epoch = platform.sessionEpoch.current
   sendError.value = null
+  settingsOpen.value = false
   await chatStore.selectRoom(roomId)
   if (!platform.sessionEpoch.isCurrent(epoch) || chatStore.activeRoomId !== roomId) {
     return
@@ -247,18 +379,53 @@ const handleSelectRoom = async (roomId: string) => {
   await chatStore.markRoomRead(roomId).catch(() => {})
 }
 
+const handleMobileBack = () => {
+  settingsOpen.value = false
+  chatStore.activeRoomId = null
+}
+
 const handleStartDirect = async (peerUserId: string) => {
   sendError.value = null
+  settingsOpen.value = false
   activeTab.value = 'chat'
   await chatStore.openDirectChat(peerUserId)
 }
 
-const handleSend = async (text: string) => {
+const handleCreateGroup = async (input: { name: string; avatarFile?: PickedFile | null }) => {
+  sendError.value = null
+  try {
+    await chatStore.createGroup(input)
+  } catch (error) {
+    sendError.value = error instanceof Error ? error.message : String(error)
+  }
+}
+
+const handleSend = async (text: string, meta?: { inReplyTo?: string | null; mentions?: string[] }) => {
   if (!chatStore.activeRoomId) return
   sendError.value = null
   try {
-    await chatStore.sendTextMessage(chatStore.activeRoomId, text)
+    await chatStore.sendTextMessage(chatStore.activeRoomId, text, meta)
   } catch (error) {
+    sendError.value = error instanceof Error ? error.message : String(error)
+  }
+}
+
+const handleUploadFile = async (payload: {
+  file: PickedFile
+  kind?: 'IMAGE' | 'FILE'
+  inReplyTo?: string | null
+  mentions?: string[]
+}) => {
+  if (!chatStore.activeRoomId) return
+  sendError.value = null
+  try {
+    await chatStore.sendAttachmentMessage(chatStore.activeRoomId, payload.file, {
+      kind: payload.kind,
+      inReplyTo: payload.inReplyTo,
+      mentions: payload.mentions
+    })
+  } catch (error) {
+    if (error instanceof Error && error.name === 'AbortError') return
     sendError.value = error instanceof Error ? error.message : String(error)
   }
 }

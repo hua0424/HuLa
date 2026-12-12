@@ -431,4 +431,72 @@ describe('v2/platform/web/webFilePort (P0-4 cancel/timeout & P1-4 CSRF recovery)
     expect(onUnauthorized).toHaveBeenCalledTimes(2)
     registry.dispose()
   })
+
+  it('rejects 0 B and > 50 MiB uploads client-side and maps 410/404/503 download errors distinctly', async () => {
+    const sessionEpoch = new SessionEpochController()
+    const epoch1 = sessionEpoch.bump('login_a')
+    const { storage } = createStubWebStorage()
+    const registry = createObjectUrlRegistry({
+      sessionEpoch,
+      attachBeforeUnload: false,
+      urlApi: { createObjectURL: () => 'blob:1', revokeObjectURL: () => {} }
+    })
+
+    let nextStatus = 410
+    const fetchImpl = vi.fn(async () => new Response('plain error', { status: nextStatus }))
+    const filePort = createWebFilePort({
+      sessionEpoch,
+      storage,
+      objectUrlRegistry: registry,
+      getCsrfToken: () => 'csrf_a',
+      fetchImpl: fetchImpl as unknown as typeof fetch
+    })
+
+    await expect(
+      filePort.uploadRoomAttachment({
+        roomId: 'r1',
+        file: {
+          id: 'f0',
+          name: 'empty.bin',
+          mimeType: 'application/octet-stream',
+          byteSize: 0,
+          webFile: new File([], 'empty.bin')
+        },
+        sessionEpoch: epoch1
+      })
+    ).rejects.toMatchObject({ status: 400, code: 'INVALID_ARGUMENT' })
+
+    await expect(
+      filePort.uploadRoomAttachment({
+        roomId: 'r1',
+        file: {
+          id: 'fbig',
+          name: 'big.bin',
+          mimeType: 'application/octet-stream',
+          byteSize: 52_428_801,
+          webFile: new File(['x'], 'big.bin')
+        },
+        sessionEpoch: epoch1
+      })
+    ).rejects.toMatchObject({ status: 413, code: 'ATTACHMENT_TOO_LARGE' })
+
+    for (const [status, expectedCode] of [
+      [410, 'ATTACHMENT_EXPIRED'],
+      [404, 'ATTACHMENT_NOT_FOUND'],
+      [503, 'ATTACHMENT_UNAVAILABLE']
+    ] as const) {
+      nextStatus = status
+      await expect(
+        filePort.resolveAttachmentPreviewUrl({
+          attachmentId: `att_${status}`,
+          roomId: 'r1',
+          fileName: 'doc.pdf',
+          contentType: 'application/pdf',
+          sessionEpoch: epoch1
+        })
+      ).rejects.toMatchObject({ status, code: expectedCode })
+    }
+
+    registry.dispose()
+  })
 })

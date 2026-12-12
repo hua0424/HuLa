@@ -14,10 +14,62 @@ use tauri::{AppHandle, Emitter, State};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 pub const V2_UPLOAD_PROGRESS_EVENT: &str = "v2-upload-progress";
-pub const MAX_ATTACHMENT_BYTES: u64 = 50 * 1024 * 1024;
+pub const MIN_ATTACHMENT_BYTES: u64 = 1;
+pub const MAX_ATTACHMENT_BYTES: u64 = 52_428_800; // 50 * 1024 * 1024 inclusive
 pub const MAX_AVATAR_BYTES: u64 = 2 * 1024 * 1024;
 const STREAM_CHUNK_SIZE: usize = 64 * 1024;
 pub const DEFAULT_STREAM_CHUNK_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// RAII 临时 `.part` 文件守卫：任何错误、取消、Future drop 或切号中断均自动安全清理 `tmp/` 中的 `.part` 文件；
+/// 仅在原子 `rename` 落盘到 `attachments/` 成功后调用 `disarm()`。
+struct TempPartGuard {
+    path: PathBuf,
+    tmp_dir: PathBuf,
+    armed: bool,
+}
+
+impl TempPartGuard {
+    fn new(path: PathBuf, tmp_dir: PathBuf) -> Self {
+        Self {
+            path,
+            tmp_dir,
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for TempPartGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = safe_remove_temp_file(&self.path, &self.tmp_dir);
+        }
+    }
+}
+
+/// 转移取消守卫：函数返回或 Future 被 drop 时自动注销 `active_transfers` 槽位。
+struct TransferRegistryGuard {
+    manager: Arc<V2SessionManager>,
+    transfer_id: String,
+}
+
+impl TransferRegistryGuard {
+    fn new(manager: &Arc<V2SessionManager>, transfer_id: String) -> Self {
+        Self {
+            manager: Arc::clone(manager),
+            transfer_id,
+        }
+    }
+}
+
+impl Drop for TransferRegistryGuard {
+    fn drop(&mut self) {
+        self.manager.unregister_transfer(&self.transfer_id);
+    }
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -60,6 +112,10 @@ pub struct V2DownloadAttachmentInput {
     pub file_name: String,
     pub content_type: String,
     pub expires_at: Option<String>,
+    #[serde(default)]
+    pub expected_sha256: Option<String>,
+    #[serde(default)]
+    pub transfer_id: Option<String>,
     pub session_epoch: u64,
 }
 
@@ -95,8 +151,29 @@ async fn wait_stream_idle_timeout(last_activity_ms: &AtomicU64, idle_timeout: Du
     }
 }
 
+/// 严格净化展示文件名：剥离路径分隔符 (`/` `\`)、上级目录穿越 (`..`) 与控制字符，防头注入与路径穿越。
+pub fn sanitize_display_filename(raw: &str) -> String {
+    let base = raw
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .replace("..", "");
+    let cleaned: String = base
+        .chars()
+        .filter(|c| !c.is_control() && *c != '/' && *c != '\\' && *c != '\0')
+        .take(200)
+        .collect();
+    let trimmed = cleaned.trim().trim_matches('.');
+    if trimmed.is_empty() {
+        "attachment.bin".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
 fn sanitize_filename_ext(file_name: &str) -> String {
-    let ext = Path::new(file_name)
+    let sanitized = sanitize_display_filename(file_name);
+    let ext = Path::new(&sanitized)
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("");
@@ -110,6 +187,48 @@ fn sanitize_filename_ext(file_name: &str) -> String {
     } else {
         safe.to_ascii_lowercase()
     }
+}
+
+fn fallback_http_error_body(status: u16, request_id: &str, raw_body: &str) -> String {
+    if !raw_body.trim().is_empty() {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(raw_body) {
+            if val
+                .get("error")
+                .and_then(|e| e.get("code"))
+                .and_then(|c| c.as_str())
+                .is_some()
+            {
+                return raw_body.to_string();
+            }
+        }
+    }
+    let (code, message) = match status {
+        401 => ("AUTH_EXPIRED", "会话已过期，请重新登录"),
+        404 => ("ATTACHMENT_NOT_FOUND", "附件不存在或无权访问"),
+        410 => ("ATTACHMENT_EXPIRED", "附件已过期（超过 72 小时）"),
+        413 => ("ATTACHMENT_TOO_LARGE", "附件大小超出 50 MiB 上限"),
+        503 => ("ATTACHMENT_UNAVAILABLE", "附件存储暂不可用，请稍后重试"),
+        _ => {
+            if !raw_body.trim().is_empty() {
+                return raw_body.to_string();
+            }
+            return serde_json::json!({
+                "requestId": request_id,
+                "error": { "code": format!("HTTP_{status}"), "message": format!("HTTP {status}") }
+            })
+            .to_string();
+        }
+    };
+    serde_json::json!({
+        "requestId": request_id,
+        "error": { "code": code, "message": message }
+    })
+    .to_string()
+}
+
+fn normalize_sha256_hex(raw: Option<&str>) -> Option<String> {
+    raw.map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 fn sanitize_attachment_id(attachment_id: &str) -> String {
@@ -146,6 +265,9 @@ pub async fn upload_multipart_core(
     } else {
         MAX_ATTACHMENT_BYTES
     };
+    if total_size < MIN_ATTACHMENT_BYTES {
+        return Err("FILE_EMPTY: 空文件 (0 B) 不允许上传".into());
+    }
     if total_size > max_bytes {
         return Err(format!(
             "FILE_TOO_LARGE: byteSize={total_size} exceeds limit={max_bytes}"
@@ -156,6 +278,9 @@ pub async fn upload_multipart_core(
         .await
         .map_err(|e| format!("打开本地文件失败 ({}): {e}", input.file_path))?;
 
+    let mut transfer_cancel_rx = manager.register_transfer(&input.upload_id);
+    let _transfer_guard = TransferRegistryGuard::new(manager, input.upload_id.clone());
+
     let loaded = Arc::new(AtomicU64::new(0));
     let last_activity_ms = Arc::new(AtomicU64::new(now_epoch_ms()));
     let hasher = Arc::new(std::sync::Mutex::new(Sha256::new()));
@@ -165,6 +290,7 @@ pub async fn upload_multipart_core(
     let manager_clone = Arc::clone(manager);
     let upload_id = input.upload_id.clone();
     let epoch = input.session_epoch;
+    let stream_cancel_rx = transfer_cancel_rx.clone();
 
     let stream = futures_util::stream::try_unfold(file, move |mut f| {
         let loaded_ref = Arc::clone(&loaded_clone);
@@ -173,11 +299,18 @@ pub async fn upload_multipart_core(
         let mgr_ref = Arc::clone(&manager_clone);
         let progress_cb = on_progress.clone();
         let uid = upload_id.clone();
+        let cancel_rx = stream_cancel_rx.clone();
         async move {
             if mgr_ref.current_epoch() != epoch {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::Interrupted,
                     "SESSION_EPOCH_STALE",
+                ));
+            }
+            if *cancel_rx.borrow() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Interrupted,
+                    "TRANSFER_CANCELLED",
                 ));
             }
             let mut buf = vec![0_u8; STREAM_CHUNK_SIZE];
@@ -191,12 +324,24 @@ pub async fn upload_multipart_core(
                     "SESSION_EPOCH_STALE",
                 ));
             }
+            if *cancel_rx.borrow() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Interrupted,
+                    "TRANSFER_CANCELLED",
+                ));
+            }
             buf.truncate(n);
+            let current = loaded_ref.fetch_add(n as u64, Ordering::Relaxed) + n as u64;
+            if current > max_bytes {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("FILE_TOO_LARGE: streamed={current} exceeds limit={max_bytes}"),
+                ));
+            }
             activity_ref.store(now_epoch_ms(), Ordering::Relaxed);
             if let Ok(mut guard) = hasher_ref.lock() {
                 guard.update(&buf);
             }
-            let current = loaded_ref.fetch_add(n as u64, Ordering::Relaxed) + n as u64;
             if let Some(cb) = progress_cb {
                 cb(V2UploadProgressPayload {
                     upload_id: uid,
@@ -209,9 +354,10 @@ pub async fn upload_multipart_core(
         }
     });
 
+    let safe_file_name = sanitize_display_filename(&input.file_name);
     let body = reqwest::Body::wrap_stream(stream);
-    let mut part = reqwest::multipart::Part::stream_with_length(body, total_size)
-        .file_name(input.file_name.clone());
+    let mut part =
+        reqwest::multipart::Part::stream_with_length(body, total_size).file_name(safe_file_name);
     if let Some(mime) = input
         .content_type
         .as_deref()
@@ -240,8 +386,15 @@ pub async fn upload_multipart_core(
 
     let mut cancel_rx = manager.subscribe_epoch_cancel();
     let response = tokio::select! {
+        biased;
         _ = V2SessionManager::wait_epoch_cancelled(&mut cancel_rx, epoch) => {
             return Err(format!("SESSION_EPOCH_STALE: upload aborted epoch={epoch}"));
+        }
+        _ = V2SessionManager::wait_transfer_cancelled(&mut transfer_cancel_rx) => {
+            if manager.current_epoch() != epoch {
+                return Err(format!("SESSION_EPOCH_STALE: upload aborted epoch={epoch}"));
+            }
+            return Err("TRANSFER_CANCELLED: 上传已取消".into());
         }
         _ = wait_stream_idle_timeout(&last_activity_ms, chunk_idle_timeout) => {
             return Err("UPLOAD_IDLE_TIMEOUT: 流式上传空闲超时".into());
@@ -249,6 +402,9 @@ pub async fn upload_multipart_core(
         res = req.send() => {
             if manager.current_epoch() != epoch {
                 return Err(format!("SESSION_EPOCH_STALE: upload aborted epoch={epoch}"));
+            }
+            if *transfer_cancel_rx.borrow() {
+                return Err("TRANSFER_CANCELLED: 上传已取消".into());
             }
             res.map_err(|e| format!("UPLOAD_NETWORK_ERROR: {e}"))?
         }
@@ -262,9 +418,16 @@ pub async fn upload_multipart_core(
         .map(|s| s.to_string())
         .unwrap_or(request_id);
 
-    let body_text = tokio::select! {
+    let raw_body_text = tokio::select! {
+        biased;
         _ = V2SessionManager::wait_epoch_cancelled(&mut cancel_rx, epoch) => {
             return Err(format!("SESSION_EPOCH_STALE: upload response aborted epoch={epoch}"));
+        }
+        _ = V2SessionManager::wait_transfer_cancelled(&mut transfer_cancel_rx) => {
+            if manager.current_epoch() != epoch {
+                return Err(format!("SESSION_EPOCH_STALE: upload response aborted epoch={epoch}"));
+            }
+            return Err("TRANSFER_CANCELLED: 上传已取消".into());
         }
         res = tokio::time::timeout(chunk_idle_timeout, response.text()) => {
             match res {
@@ -273,6 +436,12 @@ pub async fn upload_multipart_core(
                 Err(_) => return Err("UPLOAD_IDLE_TIMEOUT: 读取上传响应超时".into()),
             }
         }
+    };
+
+    let body_text = if status >= 400 {
+        fallback_http_error_body(status, &resp_request_id, &raw_body_text)
+    } else {
+        raw_body_text
     };
 
     manager.require_epoch(epoch)?;
@@ -304,24 +473,41 @@ pub async fn download_attachment_core(
 ) -> Result<V2DownloadAttachmentOutput, String> {
     let epoch = input.session_epoch;
     let binding = manager.get_binding_for_epoch(epoch).await?;
+    let expected_sha256 = normalize_sha256_hex(input.expected_sha256.as_deref());
 
-    // 先检查本地附件索引是否已存在且物理文件严格位于当前账号 attachments/ 目录内
+    // 先检查本地附件索引是否已存在、物理文件严格位于当前账号 attachments/ 内、字节在有效区间且 SHA-256 一致
     if let Some(meta) = storage::get_attachment_meta_db(&binding.db, &input.attachment_id).await? {
         if let Some(rel) = meta.local_path_or_key.as_ref() {
             let abs = binding.paths.root.join(rel);
             if let Ok(canonical) = validate_path_within_dir(&abs, &binding.paths.attachments_dir) {
-                return Ok(V2DownloadAttachmentOutput {
-                    status: 200,
-                    request_id: "local-cache".to_string(),
-                    local_path: Some(canonical.to_string_lossy().to_string()),
-                    rel_path: Some(rel.clone()),
-                    byte_size: meta.byte_size.max(0) as u64,
-                    sha256: meta.sha256,
-                    error_body: None,
-                });
+                let file_len = std::fs::metadata(&canonical).map(|m| m.len()).unwrap_or(0);
+                let sha_ok = match (&expected_sha256, meta.sha256.as_deref()) {
+                    (Some(exp), Some(actual)) => actual.eq_ignore_ascii_case(exp),
+                    (Some(_), None) => false,
+                    (None, _) => true,
+                };
+                if (MIN_ATTACHMENT_BYTES..=MAX_ATTACHMENT_BYTES).contains(&file_len) && sha_ok {
+                    return Ok(V2DownloadAttachmentOutput {
+                        status: 200,
+                        request_id: "local-cache".to_string(),
+                        local_path: Some(canonical.to_string_lossy().to_string()),
+                        rel_path: Some(rel.clone()),
+                        byte_size: file_len,
+                        sha256: meta.sha256,
+                        error_body: None,
+                    });
+                }
             }
         }
     }
+
+    let transfer_id = input
+        .transfer_id
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| format!("dl_{}", uuid::Uuid::new_v4()));
+    let mut transfer_cancel_rx = manager.register_transfer(&transfer_id);
+    let _transfer_guard = TransferRegistryGuard::new(manager, transfer_id);
 
     let request_id = uuid::Uuid::new_v4().to_string();
     let mut req = manager
@@ -335,8 +521,15 @@ pub async fn download_attachment_core(
 
     let mut cancel_rx = manager.subscribe_epoch_cancel();
     let response = tokio::select! {
+        biased;
         _ = V2SessionManager::wait_epoch_cancelled(&mut cancel_rx, epoch) => {
             return Err(format!("SESSION_EPOCH_STALE: download aborted epoch={epoch}"));
+        }
+        _ = V2SessionManager::wait_transfer_cancelled(&mut transfer_cancel_rx) => {
+            if manager.current_epoch() != epoch {
+                return Err(format!("SESSION_EPOCH_STALE: download aborted epoch={epoch}"));
+            }
+            return Err("TRANSFER_CANCELLED: 下载已取消".into());
         }
         res = tokio::time::timeout(chunk_idle_timeout, req.send()) => {
             match res {
@@ -348,6 +541,9 @@ pub async fn download_attachment_core(
     };
 
     manager.require_epoch(epoch)?;
+    if *transfer_cancel_rx.borrow() {
+        return Err("TRANSFER_CANCELLED: 下载已取消".into());
+    }
 
     let status = response.status().as_u16();
     let resp_request_id = response
@@ -358,20 +554,36 @@ pub async fn download_attachment_core(
         .unwrap_or(request_id);
 
     if status != 200 {
-        let error_body = response.text().await.unwrap_or_default();
+        let raw_error_body = response.text().await.unwrap_or_default();
         return Ok(V2DownloadAttachmentOutput {
             status,
-            request_id: resp_request_id,
+            request_id: resp_request_id.clone(),
             local_path: None,
             rel_path: None,
             byte_size: 0,
             sha256: None,
-            error_body: Some(error_body),
+            error_body: Some(fallback_http_error_body(
+                status,
+                &resp_request_id,
+                &raw_error_body,
+            )),
         });
     }
 
+    if let Some(content_len) = response.content_length() {
+        if content_len < MIN_ATTACHMENT_BYTES {
+            return Err("DOWNLOAD_EMPTY: 服务端返回空附件 (0 B)".into());
+        }
+        if content_len > MAX_ATTACHMENT_BYTES {
+            return Err(format!(
+                "DOWNLOAD_TOO_LARGE: Content-Length={content_len} 超出 50 MiB 上限"
+            ));
+        }
+    }
+
     binding.paths.ensure_dirs()?;
-    let ext = sanitize_filename_ext(&input.file_name);
+    let safe_display_name = sanitize_display_filename(&input.file_name);
+    let ext = sanitize_filename_ext(&safe_display_name);
     let safe_id = sanitize_attachment_id(&input.attachment_id);
     let final_filename = format!("{safe_id}.{ext}");
     let rel_path = format!("attachments/{final_filename}");
@@ -381,6 +593,8 @@ pub async fn download_attachment_core(
         .tmp_dir
         .join(format!("dl_{}.part", uuid::Uuid::new_v4()));
 
+    // RAII 守卫：在 rename 落盘前任何错误、取消或 task abort 均保证自动删除 .part
+    let mut part_guard = TempPartGuard::new(tmp_path.clone(), binding.paths.tmp_dir.clone());
     let mut tmp_file = tokio::fs::File::create(&tmp_path)
         .await
         .map_err(|e| format!("创建临时下载文件失败: {e}"))?;
@@ -391,8 +605,15 @@ pub async fn download_attachment_core(
     let stream_result: Result<(), String> = async {
         loop {
             let next_chunk = tokio::select! {
+                biased;
                 _ = V2SessionManager::wait_epoch_cancelled(&mut cancel_rx, epoch) => {
                     return Err(format!("SESSION_EPOCH_STALE: download aborted epoch={epoch}"));
+                }
+                _ = V2SessionManager::wait_transfer_cancelled(&mut transfer_cancel_rx) => {
+                    if manager.current_epoch() != epoch {
+                        return Err(format!("SESSION_EPOCH_STALE: download aborted epoch={epoch}"));
+                    }
+                    return Err("TRANSFER_CANCELLED: 下载已取消".into());
                 }
                 res = tokio::time::timeout(chunk_idle_timeout, byte_stream.next()) => {
                     match res {
@@ -410,8 +631,11 @@ pub async fn download_attachment_core(
                     "SESSION_EPOCH_STALE: download aborted epoch={epoch}"
                 ));
             }
+            if *transfer_cancel_rx.borrow() {
+                return Err("TRANSFER_CANCELLED: 下载已取消".into());
+            }
             let chunk = chunk_res.map_err(|e| format!("读取下载流失败: {e}"))?;
-            total_bytes += chunk.len() as u64;
+            total_bytes = total_bytes.saturating_add(chunk.len() as u64);
             if total_bytes > MAX_ATTACHMENT_BYTES {
                 return Err("DOWNLOAD_TOO_LARGE: 附件大小超出 50 MiB 上限".into());
             }
@@ -425,38 +649,18 @@ pub async fn download_attachment_core(
             .flush()
             .await
             .map_err(|e| format!("刷新下载文件失败: {e}"))?;
+        if total_bytes < MIN_ATTACHMENT_BYTES {
+            return Err("DOWNLOAD_EMPTY: 附件内容为空 (0 B)".into());
+        }
         Ok(())
     }
     .await;
 
     drop(tmp_file);
-    if let Err(err) = stream_result {
-        let _ = safe_remove_temp_file(&tmp_path, &binding.paths.tmp_dir);
-        return Err(err);
-    }
-
-    if let Err(err) = manager.require_epoch(epoch) {
-        let _ = safe_remove_temp_file(&tmp_path, &binding.paths.tmp_dir);
-        return Err(err);
-    }
-
-    if let Ok(meta) = std::fs::symlink_metadata(&final_path) {
-        if meta.file_type().is_symlink() {
-            let _ = safe_remove_temp_file(&tmp_path, &binding.paths.tmp_dir);
-            return Err("PATH_SYMLINK_REJECTED: 目标附件路径存在不可信符号链接".into());
-        }
-        let _ = tokio::fs::remove_file(&final_path).await;
-    }
-
-    tokio::fs::rename(&tmp_path, &final_path)
-        .await
-        .map_err(|e| {
-            let _ = safe_remove_temp_file(&tmp_path, &binding.paths.tmp_dir);
-            format!("落盘附件失败: {e}")
-        })?;
-
-    if let Err(err) = manager.require_epoch(epoch) {
-        return Err(err);
+    stream_result?;
+    manager.require_epoch(epoch)?;
+    if *transfer_cancel_rx.borrow() {
+        return Err("TRANSFER_CANCELLED: 下载已取消".into());
     }
 
     let digest = hasher.finalize();
@@ -466,12 +670,34 @@ pub async fn download_attachment_core(
         let _ = write!(&mut sha256, "{b:02x}");
     }
 
+    if let Some(exp) = expected_sha256.as_deref() {
+        if !sha256.eq_ignore_ascii_case(exp) {
+            return Err(format!(
+                "DOWNLOAD_SHA256_MISMATCH: expected={exp}, actual={sha256}"
+            ));
+        }
+    }
+
+    if let Ok(meta) = std::fs::symlink_metadata(&final_path) {
+        if meta.file_type().is_symlink() {
+            return Err("PATH_SYMLINK_REJECTED: 目标附件路径存在不可信符号链接".into());
+        }
+        let _ = tokio::fs::remove_file(&final_path).await;
+    }
+
+    tokio::fs::rename(&tmp_path, &final_path)
+        .await
+        .map_err(|e| format!("落盘附件失败: {e}"))?;
+    part_guard.disarm();
+
+    manager.require_epoch(epoch)?;
+
     storage::upsert_attachment_meta_db(
         &binding.db,
         &V2AttachmentRecord {
             attachment_id: input.attachment_id,
             room_id: input.room_id,
-            file_name: input.file_name,
+            file_name: safe_display_name,
             content_type: input.content_type,
             byte_size: total_bytes as i64,
             sha256: Some(sha256.clone()),
@@ -585,6 +811,14 @@ pub async fn v2_resolve_local_attachment_path(
 }
 
 #[tauri::command]
+pub async fn v2_cancel_transfer(
+    state: State<'_, crate::AppData>,
+    transfer_id: String,
+) -> Result<bool, String> {
+    Ok(state.v2_session.cancel_transfer(&transfer_id))
+}
+
+#[tauri::command]
 pub async fn v2_get_account_paths(
     state: State<'_, crate::AppData>,
     session_epoch: u64,
@@ -655,6 +889,8 @@ mod tests {
                 file_name: "slow.bin".into(),
                 content_type: "application/octet-stream".into(),
                 expires_at: None,
+                expected_sha256: None,
+                transfer_id: None,
                 session_epoch: snap1.session_epoch,
             },
             Duration::from_millis(250),
@@ -696,6 +932,8 @@ mod tests {
                     file_name: "abort.bin".into(),
                     content_type: "application/octet-stream".into(),
                     expires_at: None,
+                    expected_sha256: None,
+                    transfer_id: None,
                     session_epoch: snap1.session_epoch,
                 },
                 Duration::from_secs(5),
@@ -818,6 +1056,369 @@ mod tests {
         assert!(
             err.starts_with("SESSION_EPOCH_STALE"),
             "expected SESSION_EPOCH_STALE, got: {err}"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn sanitize_display_filename_strips_separators_traversal_and_control_chars() {
+        assert_eq!(sanitize_display_filename("../../etc/passwd"), "passwd");
+        assert_eq!(
+            sanitize_display_filename("C:\\Users\\evil\\..\\secret\r\n.pdf"),
+            "secret.pdf"
+        );
+        assert_eq!(
+            sanitize_display_filename("normal-report_01.png"),
+            "normal-report_01.png"
+        );
+        assert_eq!(sanitize_display_filename("...\0\n\t"), "attachment.bin");
+    }
+
+    #[tokio::test]
+    async fn upload_rejects_zero_bytes_and_avatar_over_2mib_and_supports_explicit_cancel() {
+        let root = unique_temp_root("hula_v2_file_bounds");
+        let mgr = Arc::new(V2SessionManager::new().unwrap());
+        let dep = "http://127.0.0.1:8088";
+        let snap = mgr
+            .activate_with_root(
+                &root,
+                dep,
+                "usr_bounds_1",
+                "sess_b1",
+                Some("tok".into()),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+
+        // 1) 0 B 文件上传必须拒绝
+        let empty_path = root.join("empty.bin");
+        std::fs::write(&empty_path, b"").unwrap();
+        let empty_err = upload_multipart_core(
+            &mgr,
+            V2UploadMultipartInput {
+                upload_id: "up_empty".into(),
+                url: "http://127.0.0.1:1/upload".into(),
+                file_path: empty_path.to_string_lossy().to_string(),
+                file_name: "empty.bin".into(),
+                content_type: Some("application/octet-stream".into()),
+                field_name: None,
+                is_avatar: false,
+                session_epoch: snap.session_epoch,
+            },
+            Duration::from_secs(5),
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(empty_err.starts_with("FILE_EMPTY"), "got: {empty_err}");
+
+        // 2) 头像超过 2 MiB 必须拒绝
+        let big_avatar = root.join("big_avatar.png");
+        {
+            let f = std::fs::File::create(&big_avatar).unwrap();
+            f.set_len(MAX_AVATAR_BYTES + 1).unwrap();
+        }
+        let avatar_err = upload_multipart_core(
+            &mgr,
+            V2UploadMultipartInput {
+                upload_id: "up_avatar_big".into(),
+                url: "http://127.0.0.1:1/avatars".into(),
+                file_path: big_avatar.to_string_lossy().to_string(),
+                file_name: "big_avatar.png".into(),
+                content_type: Some("image/png".into()),
+                field_name: None,
+                is_avatar: true,
+                session_epoch: snap.session_epoch,
+            },
+            Duration::from_secs(5),
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            avatar_err.starts_with("FILE_TOO_LARGE"),
+            "got: {avatar_err}"
+        );
+
+        // 3) 显式取消上传在途请求
+        let sample_path = root.join("cancel_me.bin");
+        std::fs::write(&sample_path, vec![b'X'; 64 * 1024]).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (connected_tx, connected_rx) = tokio::sync::oneshot::channel::<()>();
+        tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let _ = connected_tx.send(());
+            let mut buf = [0_u8; 4096];
+            let _ = sock.read(&mut buf).await;
+            tokio::time::sleep(Duration::from_secs(10)).await;
+        });
+
+        let mgr_c = Arc::clone(&mgr);
+        let handle = tokio::spawn(async move {
+            upload_multipart_core(
+                &mgr_c,
+                V2UploadMultipartInput {
+                    upload_id: "up_explicit_cancel".into(),
+                    url: format!("http://{addr}/upload"),
+                    file_path: sample_path.to_string_lossy().to_string(),
+                    file_name: "../../evil\\name.bin".into(),
+                    content_type: Some("application/octet-stream".into()),
+                    field_name: None,
+                    is_avatar: false,
+                    session_epoch: snap.session_epoch,
+                },
+                Duration::from_secs(5),
+                None,
+            )
+            .await
+        });
+
+        connected_rx.await.unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(mgr.cancel_transfer("up_explicit_cancel"));
+        let cancel_err = handle.await.unwrap().unwrap_err();
+        assert!(
+            cancel_err.starts_with("TRANSFER_CANCELLED"),
+            "got: {cancel_err}"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn download_enforces_bounds_sha256_raii_cleanup_status_mapping_and_startup_sweep() {
+        let root = unique_temp_root("hula_v2_file_dl_gates");
+        let mgr = Arc::new(V2SessionManager::new().unwrap());
+        let dep = "http://127.0.0.1:8088";
+
+        // 预置遗留 .part 文件，验证 activate_with_root 自动清扫且不伤附件/主库
+        let pre_paths = AccountPaths::from_data_root(&root, dep, "usr_dl_gate").unwrap();
+        pre_paths.ensure_dirs().unwrap();
+        let stale_part = pre_paths.tmp_dir.join("dl_crash_leftover.part");
+        std::fs::write(&stale_part, b"crashed").unwrap();
+        let existing_att = pre_paths.attachments_dir.join("att_preexisting.bin");
+        std::fs::write(&existing_att, b"keep").unwrap();
+
+        let snap = mgr
+            .activate_with_root(
+                &root,
+                dep,
+                "usr_dl_gate",
+                "sess_g1",
+                Some("tok".into()),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(
+            !stale_part.exists(),
+            "startup sweep must remove stale .part"
+        );
+        assert!(
+            existing_att.exists(),
+            "startup sweep must never touch attachments/"
+        );
+        let binding = mgr.get_binding_for_epoch(snap.session_epoch).await.unwrap();
+
+        // Helper: 一次性响应 HTTP 服务器
+        async fn serve_once(response_bytes: Vec<u8>) -> std::net::SocketAddr {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                if let Ok((mut sock, _)) = listener.accept().await {
+                    let mut req_buf = [0_u8; 1024];
+                    let _ = sock.read(&mut req_buf).await;
+                    let _ = sock.write_all(&response_bytes).await;
+                    let _ = sock.flush().await;
+                }
+            });
+            addr
+        }
+
+        // 1) Content-Length > 50 MiB 直接拒绝，不写 .part
+        let over_len = MAX_ATTACHMENT_BYTES + 1;
+        let addr_big = serve_once(
+            format!("HTTP/1.1 200 OK\r\nContent-Length: {over_len}\r\nConnection: close\r\n\r\n")
+                .into_bytes(),
+        )
+        .await;
+        let big_err = download_attachment_core(
+            &mgr,
+            V2DownloadAttachmentInput {
+                url: format!("http://{addr_big}/too_big"),
+                attachment_id: "att_too_big".into(),
+                room_id: "r1".into(),
+                file_name: "big.bin".into(),
+                content_type: "application/octet-stream".into(),
+                expires_at: None,
+                expected_sha256: None,
+                transfer_id: None,
+                session_epoch: snap.session_epoch,
+            },
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap_err();
+        assert!(big_err.starts_with("DOWNLOAD_TOO_LARGE"), "got: {big_err}");
+
+        // 2) 0 B 下载拒绝且无 .part 残留
+        let addr_empty = serve_once(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+        )
+        .await;
+        let empty_err = download_attachment_core(
+            &mgr,
+            V2DownloadAttachmentInput {
+                url: format!("http://{addr_empty}/empty"),
+                attachment_id: "att_empty".into(),
+                room_id: "r1".into(),
+                file_name: "empty.bin".into(),
+                content_type: "application/octet-stream".into(),
+                expires_at: None,
+                expected_sha256: None,
+                transfer_id: None,
+                session_epoch: snap.session_epoch,
+            },
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap_err();
+        assert!(empty_err.starts_with("DOWNLOAD_EMPTY"), "got: {empty_err}");
+
+        // 3) SHA-256 校验失败必须拒绝且 RAII 清理 .part、不落盘 attachments/
+        let payload = b"corrupted-payload";
+        let addr_sha = serve_once(
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                payload.len(),
+                std::str::from_utf8(payload).unwrap()
+            )
+            .into_bytes(),
+        )
+        .await;
+        let sha_err = download_attachment_core(
+            &mgr,
+            V2DownloadAttachmentInput {
+                url: format!("http://{addr_sha}/sha"),
+                attachment_id: "att_bad_sha".into(),
+                room_id: "r1".into(),
+                file_name: "bad.bin".into(),
+                content_type: "application/octet-stream".into(),
+                expires_at: None,
+                expected_sha256: Some("0".repeat(64)),
+                transfer_id: None,
+                session_epoch: snap.session_epoch,
+            },
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            sha_err.starts_with("DOWNLOAD_SHA256_MISMATCH"),
+            "got: {sha_err}"
+        );
+        assert!(
+            !binding
+                .paths
+                .attachments_dir
+                .join("att_bad_sha.bin")
+                .exists()
+        );
+
+        // 4) 410 / 404 / 503 清晰区分映射（含纯文本错误体兜底）
+        for (status, expected_code) in [
+            (410_u16, "ATTACHMENT_EXPIRED"),
+            (404_u16, "ATTACHMENT_NOT_FOUND"),
+            (503_u16, "ATTACHMENT_UNAVAILABLE"),
+        ] {
+            let addr_err = serve_once(
+                format!(
+                    "HTTP/1.1 {status} Err\r\nContent-Length: 5\r\nConnection: close\r\n\r\nplain"
+                )
+                .into_bytes(),
+            )
+            .await;
+            let out = download_attachment_core(
+                &mgr,
+                V2DownloadAttachmentInput {
+                    url: format!("http://{addr_err}/err_{status}"),
+                    attachment_id: format!("att_err_{status}"),
+                    room_id: "r1".into(),
+                    file_name: "a.png".into(),
+                    content_type: "image/png".into(),
+                    expires_at: None,
+                    expected_sha256: None,
+                    transfer_id: None,
+                    session_epoch: snap.session_epoch,
+                },
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+            assert_eq!(out.status, status);
+            assert!(out.local_path.is_none());
+            assert!(
+                out.error_body
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains(expected_code),
+                "expected {expected_code} for status {status}, got {:?}",
+                out.error_body
+            );
+        }
+
+        // 5) 下载进行中 Future 被直接 abort -> RAII TempPartGuard::drop 必须立即删除 .part
+        let listener_drop = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr_drop = listener_drop.local_addr().unwrap();
+        let (sent_tx, sent_rx) = tokio::sync::oneshot::channel::<()>();
+        tokio::spawn(async move {
+            let (mut sock, _) = listener_drop.accept().await.unwrap();
+            let mut req_buf = [0_u8; 1024];
+            let _ = sock.read(&mut req_buf).await;
+            let _ = sock
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 65536\r\nConnection: close\r\n\r\n")
+                .await;
+            let _ = sock.write_all(&vec![b'Z'; 4096]).await;
+            let _ = sock.flush().await;
+            let _ = sent_tx.send(());
+            tokio::time::sleep(Duration::from_secs(10)).await;
+        });
+        let mgr_drop = Arc::clone(&mgr);
+        let drop_handle = tokio::spawn(async move {
+            download_attachment_core(
+                &mgr_drop,
+                V2DownloadAttachmentInput {
+                    url: format!("http://{addr_drop}/drop.bin"),
+                    attachment_id: "att_drop".into(),
+                    room_id: "r1".into(),
+                    file_name: "drop.bin".into(),
+                    content_type: "application/octet-stream".into(),
+                    expires_at: None,
+                    expected_sha256: None,
+                    transfer_id: Some("dl_drop_1".into()),
+                    session_epoch: snap.session_epoch,
+                },
+                Duration::from_secs(5),
+            )
+            .await
+        });
+        sent_rx.await.unwrap();
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        drop_handle.abort();
+        let _ = drop_handle.await;
+
+        let leftovers: Vec<_> = std::fs::read_dir(&binding.paths.tmp_dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "tmp/ must have zero .part leftovers after all failure/abort paths, found: {leftovers:?}"
         );
 
         let _ = std::fs::remove_dir_all(&root);

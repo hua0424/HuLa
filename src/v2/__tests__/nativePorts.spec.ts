@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { SessionEpochStaleError, V2HttpError } from '@/v2/platform/contracts/http'
 import { createTauriAuthPort } from '@/v2/platform/native/tauriAuthPort'
+import { createTauriFilePort } from '@/v2/platform/native/tauriFilePort'
 import { createTauriHttpPort } from '@/v2/platform/native/tauriHttpPort'
 import type { NativeBridge } from '@/v2/platform/native/tauriInvoke'
 import { createTauriStoragePort } from '@/v2/platform/native/tauriStoragePort'
@@ -428,5 +429,100 @@ describe('v2/platform/native ports bridge', () => {
     await auth.logout('user')
     expect(auth.getSession()).toBeNull()
     expect(sessionEpoch.current).toBe(2)
+  })
+
+  it('tauriFilePort enforces 1..50MiB bounds, forwards expectedSha256/transferId, cancels on AbortSignal, and maps 410/404/503', async () => {
+    const { bridge, invoke } = createFakeBridge()
+    const sessionEpoch = new SessionEpochController()
+    const epoch1 = sessionEpoch.bump('login')
+    const storage = createTauriStoragePort({ sessionEpoch, bridge })
+
+    const filePort = createTauriFilePort({
+      apiBaseUrl: 'http://192.168.8.83:8088/api/v2',
+      runtime: createPlatformContext('tauri-windows'),
+      sessionEpoch,
+      storage,
+      bridge
+    })
+
+    // 0 B / > 50 MiB 直接在前端拦截
+    await expect(
+      filePort.uploadRoomAttachment({
+        roomId: 'r1',
+        file: {
+          id: 'f0',
+          name: 'empty.bin',
+          mimeType: 'application/octet-stream',
+          byteSize: 0,
+          nativePath: 'C:/a.bin'
+        },
+        sessionEpoch: epoch1
+      })
+    ).rejects.toMatchObject({ status: 400, code: 'INVALID_ARGUMENT' })
+
+    await expect(
+      filePort.uploadRoomAttachment({
+        roomId: 'r1',
+        file: {
+          id: 'fbig',
+          name: 'big.bin',
+          mimeType: 'application/octet-stream',
+          byteSize: 52_428_801,
+          nativePath: 'C:/big.bin'
+        },
+        sessionEpoch: epoch1
+      })
+    ).rejects.toMatchObject({ status: 413, code: 'ATTACHMENT_TOO_LARGE' })
+
+    // 下载 410 / 404 / 503 映射并透传 expectedSha256 + transferId
+    invoke.mockResolvedValueOnce({
+      status: 410,
+      requestId: 'req-410',
+      localPath: null,
+      relPath: null,
+      byteSize: 0,
+      sha256: null,
+      errorBody: JSON.stringify({ requestId: 'req-410', error: { code: 'ATTACHMENT_EXPIRED', message: 'expired' } })
+    })
+    await expect(
+      filePort.resolveAttachmentPreviewUrl({
+        attachmentId: 'att_exp',
+        roomId: 'r1',
+        fileName: 'pic.png',
+        contentType: 'image/png',
+        expectedSha256: 'a'.repeat(64),
+        sessionEpoch: epoch1
+      })
+    ).rejects.toMatchObject({ status: 410, code: 'ATTACHMENT_EXPIRED' })
+
+    const dlCall = invoke.mock.calls.find(([cmd]) => cmd === 'v2_download_attachment')
+    expect(dlCall?.[1]?.input?.expectedSha256).toBe('a'.repeat(64))
+    expect(typeof dlCall?.[1]?.input?.transferId).toBe('string')
+
+    // AbortSignal 中断上传触发 v2_cancel_transfer
+    const ctrl = new AbortController()
+    let rejectUpload!: (err: Error) => void
+    invoke.mockImplementation((cmd: string) => {
+      if (cmd === 'v2_upload_multipart') {
+        return new Promise((_res, rej) => {
+          rejectUpload = rej
+        })
+      }
+      if (cmd === 'v2_cancel_transfer') {
+        rejectUpload?.(new Error('TRANSFER_CANCELLED'))
+        return Promise.resolve(true)
+      }
+      return Promise.resolve(null)
+    })
+
+    const uploadPromise = filePort.uploadRoomAttachment({
+      roomId: 'r1',
+      file: { id: 'f1', name: 'doc.pdf', mimeType: 'application/pdf', byteSize: 1024, nativePath: 'C:/doc.pdf' },
+      sessionEpoch: epoch1,
+      signal: ctrl.signal
+    })
+    ctrl.abort()
+    await expect(uploadPromise).rejects.toMatchObject({ name: 'AbortError' })
+    expect(invoke.mock.calls.some(([cmd]) => cmd === 'v2_cancel_transfer')).toBe(true)
   })
 })

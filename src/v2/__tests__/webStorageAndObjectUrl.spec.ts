@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { SessionEpochStaleError } from '@/v2/platform/contracts/http'
 import { SessionEpochController } from '@/v2/platform/sessionEpoch'
 import { createObjectUrlRegistry } from '@/v2/platform/web/objectUrlRegistry'
@@ -6,13 +6,52 @@ import { createWebStoragePort, getWebDatabaseNames, padSeqForIdb } from '@/v2/pl
 
 /**
  * 轻量纯内存 IndexedDB 测试桩（零额外第三方依赖）：
- * 支持多库隔离、keyPath（含复合键数组）、createIndex、get/put/delete/getAll 与模拟 QuotaExceededError。
+ * 支持多库隔离、keyPath（含复合键数组）、createIndex、index().openCursor(range, direction)、
+ * cursor.delete()、get/put/delete、getAll 调用计数与模拟 QuotaExceededError。
  */
+function compareIdbKeys(a: any, b: any): number {
+  if (Array.isArray(a) && Array.isArray(b)) {
+    const len = Math.min(a.length, b.length)
+    for (let i = 0; i < len; i += 1) {
+      const c = compareIdbKeys(a[i], b[i])
+      if (c !== 0) return c
+    }
+    return a.length - b.length
+  }
+  if (a === b) return 0
+  if (typeof a === 'number' && typeof b === 'number') return a - b
+  return String(a) < String(b) ? -1 : 1
+}
+
+function keyInRange(key: any, range: any): boolean {
+  if (!range) return true
+  if (range.lower !== undefined) {
+    const c = compareIdbKeys(key, range.lower)
+    if (range.lowerOpen ? c <= 0 : c < 0) return false
+  }
+  if (range.upper !== undefined) {
+    const c = compareIdbKeys(key, range.upper)
+    if (range.upperOpen ? c >= 0 : c > 0) return false
+  }
+  return true
+}
+
+function extractFieldKey(keyPath: string | string[], value: any): any {
+  if (Array.isArray(keyPath)) {
+    return keyPath.map((k) => value[k])
+  }
+  return value[keyPath]
+}
+
 function createInMemoryIndexedDB() {
-  const databases = new Map<string, Map<string, { keyPath: string | string[]; rows: Map<string, any> }>>()
+  const databases = new Map<
+    string,
+    Map<string, { keyPath: string | string[]; indexes: Map<string, string | string[]>; rows: Map<string, any> }>
+  >()
   let failNextBlobPutWithQuota = false
   let closedDbNames: string[] = []
   let requestDelayMs = 0
+  const getAllCounts: Record<string, number> = {}
 
   const extractKey = (keyPath: string | string[], value: any): string => {
     if (Array.isArray(keyPath)) {
@@ -73,8 +112,13 @@ function createInMemoryIndexedDB() {
             contains: (storeName: string) => stores!.has(storeName)
           },
           createObjectStore: (storeName: string, opts: { keyPath: string | string[] }) => {
-            stores!.set(storeName, { keyPath: opts.keyPath, rows: new Map() })
-            return { createIndex: () => {} }
+            const table = { keyPath: opts.keyPath, indexes: new Map<string, string | string[]>(), rows: new Map() }
+            stores!.set(storeName, table)
+            return {
+              createIndex: (indexName: string, keyPath: string | string[]) => {
+                table.indexes.set(indexName, keyPath)
+              }
+            }
           },
           close: () => {
             closedDbNames.push(name)
@@ -138,13 +182,94 @@ function createInMemoryIndexedDB() {
               })
             }
 
+            const makeCursorReq = (
+              table: { keyPath: string | string[]; rows: Map<string, any> },
+              keyPath: string | string[],
+              range: any,
+              direction: IDBCursorDirection = 'next'
+            ): IDBRequest<IDBCursorWithValue | null> => {
+              const entries = Array.from(table.rows.entries())
+                .map(([pkStr, value]) => ({
+                  pkStr,
+                  pkVal: extractFieldKey(table.keyPath, value),
+                  idxVal: extractFieldKey(keyPath, value),
+                  value
+                }))
+                .filter((entry) => keyInRange(entry.idxVal, range))
+                .sort((a, b) => {
+                  const cmp = compareIdbKeys(a.idxVal, b.idxVal)
+                  if (cmp !== 0) return cmp
+                  return compareIdbKeys(a.pkVal, b.pkVal)
+                })
+              if (direction === 'prev' || direction === 'prevunique') {
+                entries.reverse()
+              }
+
+              const req: any = { result: null, error: null, onsuccess: null, onerror: null }
+              let idx = 0
+              const emitNext = () => {
+                pendingCount += 1
+                const run = () => {
+                  try {
+                    if (idx >= entries.length) {
+                      req.result = null
+                    } else {
+                      const current = entries[idx]
+                      req.result = {
+                        key: current.idxVal,
+                        primaryKey: current.pkVal,
+                        value: current.value,
+                        delete: () => {
+                          table.rows.delete(current.pkStr)
+                          return trackReq(() => undefined)
+                        },
+                        continue: () => {
+                          idx += 1
+                          emitNext()
+                        }
+                      }
+                    }
+                    req.onsuccess?.({ target: req })
+                  } catch (err) {
+                    req.error = err
+                    req.onerror?.({ target: req })
+                  } finally {
+                    pendingCount -= 1
+                    maybeFinish()
+                  }
+                }
+                if (requestDelayMs > 0) {
+                  setTimeout(run, requestDelayMs)
+                } else {
+                  queueMicrotask(run)
+                }
+              }
+              emitNext()
+              return req as IDBRequest<IDBCursorWithValue | null>
+            }
+
             maybeFinish()
 
             tx.objectStore = (storeName: string) => {
               const table = stores!.get(storeName)!
               return {
                 get: (key: any) => trackReq(() => table.rows.get(normalizeLookupKey(table.keyPath, key))),
-                getAll: () => trackReq(() => Array.from(table.rows.values())),
+                getAll: () => {
+                  getAllCounts[storeName] = (getAllCounts[storeName] ?? 0) + 1
+                  return trackReq(() => Array.from(table.rows.values()))
+                },
+                openCursor: (range?: any, direction: IDBCursorDirection = 'next') =>
+                  makeCursorReq(table, table.keyPath, range, direction),
+                index: (indexName: string) => {
+                  const idxKeyPath = table.indexes.get(indexName)
+                  if (!idxKeyPath) {
+                    throw new Error(`Index ${indexName} does not exist on store ${storeName}`)
+                  }
+                  return {
+                    openCursor: (range?: any, direction: IDBCursorDirection = 'next') =>
+                      makeCursorReq(table, idxKeyPath, range, direction)
+                  }
+                },
                 put: (value: any) => {
                   if (storeName === 'blobs' && failNextBlobPutWithQuota) {
                     failNextBlobPutWithQuota = false
@@ -182,6 +307,7 @@ function createInMemoryIndexedDB() {
   return {
     factory,
     databases,
+    getAllCounts,
     getClosedDbNames: () => [...closedDbNames],
     resetClosedDbNames: () => {
       closedDbNames = []
@@ -421,5 +547,159 @@ describe('v2/platform/web/webStoragePort & objectUrlRegistry', () => {
 
     await expect(pendingRead).rejects.toBeInstanceOf(SessionEpochStaleError)
     idb.setRequestDelayMs(0)
+  })
+
+  it('uses IndexedDB index cursors (zero getAll on messages/blobs/outbox), evicts in strict LRU order, and keeps blob_stats exact', async () => {
+    const idb = createInMemoryIndexedDB()
+    const sessionEpoch = new SessionEpochController()
+    const storage = createWebStoragePort({
+      sessionEpoch,
+      indexedDB: idb.factory,
+      maxBlobCacheBytes: 1000
+    })
+
+    const epoch = sessionEpoch.bump('login_cursor')
+    await storage.openScope({
+      deploymentKey: 'http://192.168.8.83:8088/api/v2',
+      accountId: 'usr_cursor_1',
+      sessionEpoch: epoch
+    })
+
+    // 1) 多房间消息分页：使用 by_room_seq 索引游标，绝不调用 messages.getAll()
+    await storage.upsertMessages(
+      [
+        {
+          roomId: 'room_1',
+          messageId: 'm1',
+          seq: '1',
+          senderId: 'u1',
+          senderType: 'HUMAN',
+          kind: 'TEXT',
+          bodyJson: '{"text":"r1-1"}',
+          mentionsJson: null,
+          inReplyTo: null,
+          clientMessageId: null,
+          committedAt: '2026-12-11T00:00:01.000Z'
+        },
+        {
+          roomId: 'room_2',
+          messageId: 'm_other',
+          seq: '2',
+          senderId: 'u2',
+          senderType: 'HUMAN',
+          kind: 'TEXT',
+          bodyJson: '{"text":"r2-2"}',
+          mentionsJson: null,
+          inReplyTo: null,
+          clientMessageId: null,
+          committedAt: '2026-12-11T00:00:02.000Z'
+        },
+        {
+          roomId: 'room_1',
+          messageId: 'm2',
+          seq: '2',
+          senderId: 'u1',
+          senderType: 'HUMAN',
+          kind: 'TEXT',
+          bodyJson: '{"text":"r1-2"}',
+          mentionsJson: null,
+          inReplyTo: null,
+          clientMessageId: null,
+          committedAt: '2026-12-11T00:00:03.000Z'
+        },
+        {
+          roomId: 'room_1',
+          messageId: 'm3',
+          seq: '10',
+          senderId: 'u1',
+          senderType: 'HUMAN',
+          kind: 'TEXT',
+          bodyJson: '{"text":"r1-10"}',
+          mentionsJson: null,
+          inReplyTo: null,
+          clientMessageId: null,
+          committedAt: '2026-12-11T00:00:04.000Z'
+        }
+      ],
+      epoch
+    )
+
+    const page1 = await storage.listRoomMessages({ roomId: 'room_1', limit: 2 }, epoch)
+    expect(page1.map((m) => m.seq)).toEqual(['2', '10'])
+    const page2 = await storage.listRoomMessages({ roomId: 'room_1', beforeSeq: '2', limit: 2 }, epoch)
+    expect(page2.map((m) => m.seq)).toEqual(['1'])
+
+    // 2) LRU 严格按 by_last_accessed 淘汰：先访问 att_1 刷新时间戳，再插入超预算条目时应淘汰 att_2 而非 att_1
+    const nowSpy = vi.spyOn(Date, 'now')
+    let fakeTime = 10_000
+    nowSpy.mockImplementation(() => {
+      fakeTime += 100
+      return fakeTime
+    })
+    try {
+      const b400 = new Blob([new Uint8Array(400)])
+      await storage.putBlob(
+        { attachmentId: 'att_1', roomId: 'room_1', contentType: 'image/png', byteSize: 400, blob: b400 },
+        epoch
+      )
+      await storage.putBlob(
+        { attachmentId: 'att_2', roomId: 'room_1', contentType: 'image/png', byteSize: 400, blob: b400 },
+        epoch
+      )
+      // 读取 att_1 使其 lastAccessedAt 最新
+      expect(await storage.getBlob('att_1', epoch)).not.toBeNull()
+
+      const res3 = await storage.putBlob(
+        { attachmentId: 'att_3', roomId: 'room_1', contentType: 'image/png', byteSize: 400, blob: b400 },
+        epoch
+      )
+      expect(res3.cached).toBe(true)
+      expect(res3.evictedIds).toEqual(['att_2'])
+      expect(await storage.getBlobStats(epoch)).toMatchObject({ totalBytes: 800, itemCount: 2 })
+
+      // 覆盖 att_1 为 250 B，并显式 deleteBlob('att_3') -> blob_stats.totalBytes 精确为 250 B, itemCount=1
+      await storage.putBlob(
+        {
+          attachmentId: 'att_1',
+          roomId: 'room_1',
+          contentType: 'image/png',
+          byteSize: 250,
+          blob: new Blob([new Uint8Array(250)])
+        },
+        epoch
+      )
+      expect(await storage.getBlobStats(epoch)).toMatchObject({ totalBytes: 650, itemCount: 2 })
+      expect(await storage.deleteBlob('att_3', epoch)).toBe(true)
+      expect(await storage.deleteBlob('att_missing', epoch)).toBe(false)
+      expect(await storage.getBlobStats(epoch)).toMatchObject({ totalBytes: 250, itemCount: 1 })
+
+      // 文本历史 100% 完好，且全程对 messages / blobs / outbox 零调用 getAll()
+      await storage.putOutboxItem(
+        {
+          clientMessageId: 'cid-1',
+          roomId: 'room_1',
+          memberEpoch: '1',
+          kind: 'TEXT',
+          bodyJson: '{"text":"hi"}',
+          mentionsJson: null,
+          inReplyTo: null,
+          status: 'SENDING',
+          errorCode: null,
+          createdAt: 1
+        },
+        epoch
+      )
+      expect(await storage.listOutboxItems('room_1', epoch)).toHaveLength(1)
+      expect((await storage.listRoomMessages({ roomId: 'room_1', limit: 10 }, epoch)).map((m) => m.seq)).toEqual([
+        '1',
+        '2',
+        '10'
+      ])
+      expect(idb.getAllCounts.messages ?? 0).toBe(0)
+      expect(idb.getAllCounts.blobs ?? 0).toBe(0)
+      expect(idb.getAllCounts.outbox ?? 0).toBe(0)
+    } finally {
+      nowSpy.mockRestore()
+    }
   })
 })
