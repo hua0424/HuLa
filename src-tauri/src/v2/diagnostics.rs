@@ -101,6 +101,7 @@ async fn run_smoke_body(
             owner_id: None,
             member_epoch: "1".into(),
             membership_version: "1".into(),
+            join_after_seq: None,
             pinned: false,
             muted: false,
             room_last_seq: "1".into(),

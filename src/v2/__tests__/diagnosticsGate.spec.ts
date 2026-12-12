@@ -3,8 +3,42 @@ import { isV2DiagnosticsEnabled, isV2DiagnosticsRouteAllowed, V2_DIAGNOSTICS_ROU
 import { runH5DiagnosticsFixtureSmoke } from '@/v2/config/diagnosticsSmoke'
 import { SessionEpochController } from '@/v2/platform/sessionEpoch'
 
+function compareDiagIdbKeys(a: any, b: any): number {
+  if (Array.isArray(a) && Array.isArray(b)) {
+    const len = Math.min(a.length, b.length)
+    for (let i = 0; i < len; i += 1) {
+      const c = compareDiagIdbKeys(a[i], b[i])
+      if (c !== 0) return c
+    }
+    return a.length - b.length
+  }
+  if (a === b) return 0
+  if (typeof a === 'number' && typeof b === 'number') return a - b
+  return String(a) < String(b) ? -1 : 1
+}
+
+function diagKeyInRange(key: any, range: any): boolean {
+  if (!range) return true
+  if (range.lower !== undefined) {
+    const c = compareDiagIdbKeys(key, range.lower)
+    if (range.lowerOpen ? c <= 0 : c < 0) return false
+  }
+  if (range.upper !== undefined) {
+    const c = compareDiagIdbKeys(key, range.upper)
+    if (range.upperOpen ? c >= 0 : c > 0) return false
+  }
+  return true
+}
+
+function extractDiagFieldKey(keyPath: string | string[], value: any): any {
+  return Array.isArray(keyPath) ? keyPath.map((k) => value[k]) : value[keyPath]
+}
+
 function createTrackingIndexedDB() {
-  const databases = new Map<string, Map<string, { keyPath: string | string[]; rows: Map<string, any> }>>()
+  const databases = new Map<
+    string,
+    Map<string, { keyPath: string | string[]; indexes?: Map<string, string | string[]>; rows: Map<string, any> }>
+  >()
   const deletedDbs: string[] = []
 
   const extractKey = (keyPath: string | string[], value: any): string =>
@@ -53,8 +87,13 @@ function createTrackingIndexedDB() {
           onversionchange: null,
           objectStoreNames: { contains: (s: string) => stores!.has(s) },
           createObjectStore: (s: string, opts: { keyPath: string | string[] }) => {
-            stores!.set(s, { keyPath: opts.keyPath, rows: new Map() })
-            return { createIndex: () => {} }
+            const table = { keyPath: opts.keyPath, indexes: new Map<string, string | string[]>(), rows: new Map() }
+            stores!.set(s, table)
+            return {
+              createIndex: (idxName: string, keyPath: string | string[]) => {
+                table.indexes.set(idxName, keyPath)
+              }
+            }
           },
           close: () => {},
           transaction: () => {
@@ -92,12 +131,74 @@ function createTrackingIndexedDB() {
                 }
               })
             }
+            const makeCursorReq = (
+              table: { keyPath: string | string[]; rows: Map<string, any> },
+              keyPath: string | string[],
+              range: any,
+              direction: IDBCursorDirection = 'next'
+            ) => {
+              const entries = Array.from(table.rows.entries())
+                .map(([pkStr, value]) => ({
+                  pkStr,
+                  pkVal: extractDiagFieldKey(table.keyPath, value),
+                  idxVal: extractDiagFieldKey(keyPath, value),
+                  value
+                }))
+                .filter((e) => diagKeyInRange(e.idxVal, range))
+                .sort((a, b) => {
+                  const cmp = compareDiagIdbKeys(a.idxVal, b.idxVal)
+                  return cmp !== 0 ? cmp : compareDiagIdbKeys(a.pkVal, b.pkVal)
+                })
+              if (direction === 'prev' || direction === 'prevunique') entries.reverse()
+              const cReq: any = { result: null, error: null, onsuccess: null, onerror: null }
+              let idx = 0
+              const emitNext = () => {
+                pendingCount += 1
+                queueMicrotask(() => {
+                  try {
+                    if (idx >= entries.length) {
+                      cReq.result = null
+                    } else {
+                      const current = entries[idx]
+                      cReq.result = {
+                        key: current.idxVal,
+                        primaryKey: current.pkVal,
+                        value: current.value,
+                        delete: () => {
+                          table.rows.delete(current.pkStr)
+                          return trackReq(() => undefined)
+                        },
+                        continue: () => {
+                          idx += 1
+                          emitNext()
+                        }
+                      }
+                    }
+                    cReq.onsuccess?.({ target: cReq })
+                  } catch (err) {
+                    cReq.error = err
+                    cReq.onerror?.({ target: cReq })
+                  } finally {
+                    pendingCount -= 1
+                    maybeFinish()
+                  }
+                })
+              }
+              emitNext()
+              return cReq
+            }
             maybeFinish()
             tx.objectStore = (storeName: string) => {
               const table = stores!.get(storeName)!
               return {
                 get: (key: any) => trackReq(() => table.rows.get(normalizeLookupKey(table.keyPath, key))),
                 getAll: () => trackReq(() => Array.from(table.rows.values())),
+                openCursor: (range?: any, direction: IDBCursorDirection = 'next') =>
+                  makeCursorReq(table, table.keyPath, range, direction),
+                index: (idxName: string) => ({
+                  openCursor: (range?: any, direction: IDBCursorDirection = 'next') =>
+                    makeCursorReq(table, table.indexes?.get(idxName) ?? table.keyPath, range, direction)
+                }),
                 put: (value: any) => {
                   const k = extractKey(table.keyPath, value)
                   table.rows.set(k, value)

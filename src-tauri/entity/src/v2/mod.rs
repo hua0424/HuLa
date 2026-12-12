@@ -28,6 +28,8 @@ pub struct V2RoomRecord {
     pub owner_id: Option<String>,
     pub member_epoch: String,
     pub membership_version: String,
+    #[serde(default)]
+    pub join_after_seq: Option<String>,
     pub pinned: bool,
     pub muted: bool,
     pub room_last_seq: String,

@@ -1,18 +1,56 @@
-use crate::v2::scope::{AccountPaths, normalize_deployment_key, resolve_v2_data_root};
+use crate::v2::scope::{
+    AccountPaths, normalize_deployment_key, resolve_v2_data_root, sweep_stale_part_files,
+};
 use migration::MigratorTrait;
 use sea_orm::{
     ConnectOptions, ConnectionTrait, Database, DatabaseConnection, DbBackend, Statement, Value,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, State};
 use tokio::sync::{Mutex, mpsc, watch};
 use tokio::task::JoinHandle;
 
 pub const V2_SESSION_CHANGED_EVENT: &str = "v2-session-changed";
 const KV_SESSION_TOKEN_KEY: &str = "session_token";
+const MAX_PENDING_CANCELS: usize = 512;
+const PENDING_CANCEL_TTL: Duration = Duration::from_secs(60);
+
+struct TransferRegistry {
+    active: HashMap<String, watch::Sender<bool>>,
+    /// 先于 register_transfer 到达的取消墓碑（按 TTL + 上限有界清理），彻底消除 early-arrival cancel 竞态
+    pending_cancels: HashMap<String, Instant>,
+}
+
+impl TransferRegistry {
+    fn new() -> Self {
+        Self {
+            active: HashMap::new(),
+            pending_cancels: HashMap::new(),
+        }
+    }
+
+    fn prune_expired(&mut self, now: Instant) {
+        self.pending_cancels.retain(|_, created_at| {
+            now.saturating_duration_since(*created_at) < PENDING_CANCEL_TTL
+        });
+        while self.pending_cancels.len() >= MAX_PENDING_CANCELS {
+            if let Some(oldest_key) = self
+                .pending_cancels
+                .iter()
+                .min_by_key(|(_, ts)| *ts)
+                .map(|(k, _)| k.clone())
+            {
+                self.pending_cancels.remove(&oldest_key);
+            } else {
+                break;
+            }
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -75,6 +113,7 @@ pub struct V2SessionManager {
     epoch_atomic: AtomicU64,
     inner: Mutex<V2SessionInner>,
     epoch_tx: watch::Sender<u64>,
+    transfers: std::sync::Mutex<TransferRegistry>,
     http_client: reqwest::Client,
     streaming_client: reqwest::Client,
 }
@@ -109,9 +148,70 @@ impl V2SessionManager {
                 ws_state: "DISCONNECTED".to_string(),
             }),
             epoch_tx,
+            transfers: std::sync::Mutex::new(TransferRegistry::new()),
             http_client,
             streaming_client,
         })
+    }
+
+    pub fn register_transfer(&self, transfer_id: &str) -> watch::Receiver<bool> {
+        if let Ok(mut reg) = self.transfers.lock() {
+            reg.prune_expired(Instant::now());
+            if reg.pending_cancels.remove(transfer_id).is_some() {
+                let (_tx, rx) = watch::channel(true);
+                return rx;
+            }
+            let (tx, rx) = watch::channel(false);
+            if let Some(prev) = reg.active.insert(transfer_id.to_string(), tx) {
+                let _ = prev.send(true);
+            }
+            return rx;
+        }
+        let (_tx, rx) = watch::channel(false);
+        rx
+    }
+
+    pub fn unregister_transfer(&self, transfer_id: &str) {
+        if let Ok(mut reg) = self.transfers.lock() {
+            reg.active.remove(transfer_id);
+        }
+    }
+
+    pub fn cancel_transfer(&self, transfer_id: &str) -> bool {
+        if transfer_id.trim().is_empty() {
+            return false;
+        }
+        if let Ok(mut reg) = self.transfers.lock() {
+            let now = Instant::now();
+            reg.prune_expired(now);
+            if let Some(tx) = reg.active.remove(transfer_id) {
+                let _ = tx.send(true);
+                return true;
+            }
+            reg.pending_cancels.insert(transfer_id.to_string(), now);
+            return true;
+        }
+        false
+    }
+
+    pub fn cancel_all_transfers(&self) {
+        if let Ok(mut reg) = self.transfers.lock() {
+            for (_, tx) in reg.active.drain() {
+                let _ = tx.send(true);
+            }
+            reg.pending_cancels.clear();
+        }
+    }
+
+    pub async fn wait_transfer_cancelled(rx: &mut watch::Receiver<bool>) {
+        loop {
+            if *rx.borrow_and_update() {
+                return;
+            }
+            if rx.changed().await.is_err() {
+                return;
+            }
+        }
     }
 
     pub fn http_client(&self) -> &reqwest::Client {
@@ -359,6 +459,7 @@ impl V2SessionManager {
             let next = guard.epoch;
             self.epoch_atomic.store(next, Ordering::SeqCst);
             self.epoch_tx.send_replace(next);
+            self.cancel_all_transfers();
             guard.ws_state = "DISCONNECTED".to_string();
             (next, guard.binding.take(), guard.ws_handle.take())
         };
@@ -370,8 +471,16 @@ impl V2SessionManager {
             let _ = prev.db.close().await;
         }
 
-        // 在门锁外打开并校验目标账号 SQLite
+        // 在门锁外打开并校验目标账号 SQLite，并清理该账号 tmp/ 中遗留的 .part 临时文件
         let db = open_and_verify_v2_db(&paths, &normalized_deployment, account_id).await?;
+        let swept = sweep_stale_part_files(&paths.tmp_dir);
+        if swept > 0 {
+            tracing::info!(
+                swept_parts = swept,
+                scope_segment = %scope_segment,
+                "[V2Session] swept stale .part files in tmp/"
+            );
+        }
 
         if let Some(token) = access_token.as_ref() {
             // shortcut: SQLite token plaintext, upgrade to OS keyring/Android Keystore when hardening
@@ -459,6 +568,7 @@ impl V2SessionManager {
             let next = guard.epoch;
             self.epoch_atomic.store(next, Ordering::SeqCst);
             self.epoch_tx.send_replace(next);
+            self.cancel_all_transfers();
             guard.ws_state = "DISCONNECTED".to_string();
             (next, guard.binding.take(), guard.ws_handle.take())
         };
@@ -730,6 +840,7 @@ mod tests {
                 owner_id: None,
                 member_epoch: "1".into(),
                 membership_version: "1".into(),
+                join_after_seq: None,
                 pinned: false,
                 muted: false,
                 room_last_seq: "10".into(),

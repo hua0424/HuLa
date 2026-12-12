@@ -32,6 +32,7 @@ export interface WebStoragePort extends StoragePort {
     record: Omit<CachedBlobRecord, 'lastAccessedAt' | 'cachedAt'>,
     epoch: number
   ): Promise<{ cached: boolean; evictedIds: string[] }>
+  deleteBlob(attachmentId: string, epoch: number): Promise<boolean>
   getBlobStats(epoch: number): Promise<{ totalBytes: number; itemCount: number; budgetBytes: number }>
   getActiveDbNames(): { historyDbName: string; blobsDbName: string } | null
   onQuotaWarning(listener: (message: string) => void): () => void
@@ -118,6 +119,46 @@ function txDone(tx: IDBTransaction): Promise<void> {
     tx.oncomplete = () => resolve()
     tx.onerror = () => reject(tx.error ?? new Error('IndexedDB transaction failed'))
     tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'))
+  })
+}
+
+function makeKeyRangeBound(lower: unknown, upper: unknown, lowerOpen = false, upperOpen = false): IDBKeyRange {
+  if (typeof globalThis.IDBKeyRange !== 'undefined' && typeof globalThis.IDBKeyRange.bound === 'function') {
+    return globalThis.IDBKeyRange.bound(lower, upper, lowerOpen, upperOpen)
+  }
+  return { lower, upper, lowerOpen, upperOpen } as unknown as IDBKeyRange
+}
+
+function makeKeyRangeOnly(value: unknown): IDBKeyRange {
+  if (typeof globalThis.IDBKeyRange !== 'undefined' && typeof globalThis.IDBKeyRange.only === 'function') {
+    return globalThis.IDBKeyRange.only(value)
+  }
+  return { lower: value, upper: value, lowerOpen: false, upperOpen: false } as unknown as IDBKeyRange
+}
+
+function walkCursor<T>(
+  req: IDBRequest<IDBCursorWithValue | null>,
+  onEntry: (cursor: IDBCursorWithValue, value: T) => boolean | void
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    req.onsuccess = () => {
+      const cursor = req.result
+      if (!cursor) {
+        resolve()
+        return
+      }
+      try {
+        const shouldContinue = onEntry(cursor, cursor.value as T)
+        if (shouldContinue === false) {
+          resolve()
+          return
+        }
+        cursor.continue()
+      } catch (err) {
+        reject(err)
+      }
+    }
+    req.onerror = () => reject(req.error ?? new Error('IndexedDB cursor failed'))
   })
 }
 
@@ -262,18 +303,23 @@ export function createWebStoragePort(options: CreateWebStoragePortOptions): WebS
     return { history: historyDb, blobs: blobsDb }
   }
 
+  const computeStatsViaCursor = async (blobStore: IDBObjectStore): Promise<BlobStatsRow> => {
+    let totalBytes = 0
+    let itemCount = 0
+    await walkCursor<CachedBlobRecord>(blobStore.openCursor(), (_cursor, item) => {
+      totalBytes += item.byteSize
+      itemCount += 1
+    })
+    return { id: 'stats', totalBytes, itemCount }
+  }
+
   const readBlobStatsInternal = async (blobs: IDBDatabase): Promise<BlobStatsRow> => {
     const tx = blobs.transaction(['blob_stats', 'blobs'], 'readonly')
     const stats = (await idbRequest(tx.objectStore('blob_stats').get('stats'))) as BlobStatsRow | undefined
     if (stats) {
       return stats
     }
-    const all = (await idbRequest(tx.objectStore('blobs').getAll())) as CachedBlobRecord[]
-    return {
-      id: 'stats',
-      totalBytes: all.reduce((sum, item) => sum + item.byteSize, 0),
-      itemCount: all.length
-    }
+    return await computeStatsViaCursor(tx.objectStore('blobs'))
   }
 
   const markAttachmentsEvictedInHistory = async (history: IDBDatabase, evictedIds: string[]) => {
@@ -293,33 +339,43 @@ export function createWebStoragePort(options: CreateWebStoragePortOptions): WebS
   const evictOldestBlobs = async (
     history: IDBDatabase,
     blobs: IDBDatabase,
-    targetFreeToBytes: number
+    targetFreeToBytes: number,
+    excludeAttachmentId?: string
   ): Promise<{ evictedIds: string[]; stats: BlobStatsRow }> => {
     const tx = blobs.transaction(['blobs', 'blob_stats'], 'readwrite')
     const blobStore = tx.objectStore('blobs')
     const statsStore = tx.objectStore('blob_stats')
-    const all = (await idbRequest(blobStore.getAll())) as CachedBlobRecord[]
-    all.sort((a, b) => a.lastAccessedAt - b.lastAccessedAt)
-
-    let totalBytes = all.reduce((sum, item) => sum + item.byteSize, 0)
-    let itemCount = all.length
-    const evictedIds: string[] = []
-
-    for (const candidate of all) {
-      if (totalBytes <= targetFreeToBytes) {
-        break
-      }
-      blobStore.delete(candidate.attachmentId)
-      totalBytes = Math.max(0, totalBytes - candidate.byteSize)
-      itemCount = Math.max(0, itemCount - 1)
-      evictedIds.push(candidate.attachmentId)
+    let stats = (await idbRequest(statsStore.get('stats'))) as BlobStatsRow | undefined
+    if (!stats) {
+      stats = await computeStatsViaCursor(blobStore)
     }
 
-    const stats: BlobStatsRow = { id: 'stats', totalBytes, itemCount }
-    statsStore.put(stats)
+    let totalBytes = stats.totalBytes
+    let itemCount = stats.itemCount
+    const evictedIds: string[] = []
+
+    if (totalBytes > targetFreeToBytes) {
+      const lruIndex = blobStore.index('by_last_accessed')
+      await walkCursor<CachedBlobRecord>(lruIndex.openCursor(null, 'next'), (cursor, candidate) => {
+        if (totalBytes <= targetFreeToBytes) {
+          return false
+        }
+        if (excludeAttachmentId && candidate.attachmentId === excludeAttachmentId) {
+          return true
+        }
+        cursor.delete()
+        totalBytes = Math.max(0, totalBytes - candidate.byteSize)
+        itemCount = Math.max(0, itemCount - 1)
+        evictedIds.push(candidate.attachmentId)
+        return totalBytes > targetFreeToBytes
+      })
+    }
+
+    const nextStats: BlobStatsRow = { id: 'stats', totalBytes, itemCount }
+    statsStore.put(nextStats)
     await txDone(tx)
     await markAttachmentsEvictedInHistory(history, evictedIds)
-    return { evictedIds, stats }
+    return { evictedIds, stats: nextStats }
   }
 
   return {
@@ -409,15 +465,69 @@ export function createWebStoragePort(options: CreateWebStoragePortOptions): WebS
         .sort((a, b) => {
           if (a.pinned !== b.pinned) return a.pinned ? -1 : 1
           if (a.updatedAt !== b.updatedAt) return a.updatedAt > b.updatedAt ? -1 : 1
-          return a.roomId.localeCompare(b.roomId)
+          if (a.roomId === b.roomId) return 0
+          return a.roomId < b.roomId ? -1 : 1
         })
     },
 
     async deleteRoom(roomId: string, epoch: number): Promise<void> {
-      const { history } = requireDbs(epoch)
-      const tx = history.transaction('rooms', 'readwrite')
-      tx.objectStore('rooms').delete(roomId)
-      await txDone(tx)
+      const { history, blobs } = requireDbs(epoch)
+      const historyTx = history.transaction(
+        ['rooms', 'messages', 'read_positions', 'outbox', 'attachment_meta'],
+        'readwrite'
+      )
+      historyTx.objectStore('rooms').delete(roomId)
+      historyTx.objectStore('read_positions').delete(roomId)
+      const msgRange = makeKeyRangeBound([roomId, ''], [roomId, '\uffff'], false, false)
+      const roomOnlyRange = makeKeyRangeOnly(roomId)
+      await Promise.all([
+        walkCursor<StoredMessageRow>(
+          historyTx.objectStore('messages').index('by_room_seq').openCursor(msgRange, 'next'),
+          (cursor) => {
+            cursor.delete()
+          }
+        ),
+        walkCursor<LocalOutboxRecord>(
+          historyTx.objectStore('outbox').index('by_room').openCursor(roomOnlyRange, 'next'),
+          (cursor) => {
+            cursor.delete()
+          }
+        ),
+        walkCursor<LocalAttachmentRecord>(
+          historyTx.objectStore('attachment_meta').index('by_room').openCursor(roomOnlyRange, 'next'),
+          (cursor) => {
+            cursor.delete()
+          }
+        )
+      ])
+      await txDone(historyTx)
+      assertStillCurrent(epoch, 'webStorage.deleteRoom.afterHistory')
+
+      const blobsTx = blobs.transaction(['blobs', 'blob_stats'], 'readwrite')
+      const blobStore = blobsTx.objectStore('blobs')
+      const statsStore = blobsTx.objectStore('blob_stats')
+      let deletedBytes = 0
+      let deletedCount = 0
+      await walkCursor<CachedBlobRecord>(
+        blobStore.index('by_room').openCursor(roomOnlyRange, 'next'),
+        (cursor, item) => {
+          cursor.delete()
+          deletedBytes += item.byteSize
+          deletedCount += 1
+        }
+      )
+      const existingStats = (await idbRequest(statsStore.get('stats'))) as BlobStatsRow | undefined
+      if (existingStats) {
+        statsStore.put({
+          id: 'stats',
+          totalBytes: Math.max(0, existingStats.totalBytes - deletedBytes),
+          itemCount: Math.max(0, existingStats.itemCount - deletedCount)
+        })
+      } else if (deletedCount > 0) {
+        const recalculated = await computeStatsViaCursor(blobStore)
+        statsStore.put(recalculated)
+      }
+      await txDone(blobsTx)
       assertStillCurrent(epoch, 'webStorage.deleteRoom.after')
     },
 
@@ -441,16 +551,36 @@ export function createWebStoragePort(options: CreateWebStoragePortOptions): WebS
       const { history } = requireDbs(epoch)
       if (params.limit <= 0) return []
       const tx = history.transaction('messages', 'readonly')
-      const all = (await idbRequest(tx.objectStore('messages').getAll())) as StoredMessageRow[]
-      assertStillCurrent(epoch, 'webStorage.listRoomMessages.after')
+      const idx = tx.objectStore('messages').index('by_room_seq')
       const beforePad = params.beforeSeq ? padSeqForIdb(params.beforeSeq) : null
-      const filtered = all
-        .filter((row) => row.roomId === params.roomId && (beforePad === null || row.seqPad < beforePad))
-        .sort((a, b) => {
-          if (a.seqPad !== b.seqPad) return a.seqPad < b.seqPad ? -1 : 1
-          return a.messageId.localeCompare(b.messageId)
-        })
-      return filtered.slice(-params.limit).map(({ seqPad: _unused, ...msg }) => msg)
+      const range = makeKeyRangeBound(
+        [params.roomId, ''],
+        beforePad !== null ? [params.roomId, beforePad] : [params.roomId, '\uffff'],
+        false,
+        beforePad !== null
+      )
+      const collected: LocalMessageRecord[] = []
+      await walkCursor<StoredMessageRow>(idx.openCursor(range, 'prev'), (_cursor, row) => {
+        const { seqPad: _unused, ...msg } = row
+        collected.push(msg)
+        return collected.length < params.limit
+      })
+      assertStillCurrent(epoch, 'webStorage.listRoomMessages.after')
+      collected.reverse()
+      return collected
+    },
+
+    async deleteRoomMessagesUpToSeq(roomId: string, maxSeqInclusive: string, epoch: number): Promise<void> {
+      const { history } = requireDbs(epoch)
+      const maxPad = padSeqForIdb(maxSeqInclusive)
+      const tx = history.transaction('messages', 'readwrite')
+      const idx = tx.objectStore('messages').index('by_room_seq')
+      const range = makeKeyRangeBound([roomId, ''], [roomId, maxPad], false, false)
+      await walkCursor<StoredMessageRow>(idx.openCursor(range, 'next'), (cursor) => {
+        cursor.delete()
+      })
+      await txDone(tx)
+      assertStillCurrent(epoch, 'webStorage.deleteRoomMessagesUpToSeq.after')
     },
 
     async putOutboxItem(item: LocalOutboxRecord, epoch: number): Promise<void> {
@@ -472,9 +602,16 @@ export function createWebStoragePort(options: CreateWebStoragePortOptions): WebS
     async listOutboxItems(roomId: string | undefined, epoch: number): Promise<LocalOutboxRecord[]> {
       const { history } = requireDbs(epoch)
       const tx = history.transaction('outbox', 'readonly')
-      const all = (await idbRequest(tx.objectStore('outbox').getAll())) as LocalOutboxRecord[]
+      const store = tx.objectStore('outbox')
+      const items: LocalOutboxRecord[] = []
+      const cursorReq = roomId
+        ? store.index('by_room').openCursor(makeKeyRangeOnly(roomId), 'next')
+        : store.openCursor(null, 'next')
+      await walkCursor<LocalOutboxRecord>(cursorReq, (_cursor, row) => {
+        items.push(row)
+      })
       assertStillCurrent(epoch, 'webStorage.listOutboxItems.after')
-      return all.filter((item) => (roomId ? item.roomId === roomId : true)).sort((a, b) => a.createdAt - b.createdAt)
+      return items.sort((a, b) => a.createdAt - b.createdAt)
     },
 
     async upsertContacts(contacts: LocalContactRecord[], epoch: number): Promise<void> {
@@ -495,6 +632,26 @@ export function createWebStoragePort(options: CreateWebStoragePortOptions): WebS
       const all = (await idbRequest(tx.objectStore('contacts').getAll())) as LocalContactRecord[]
       assertStillCurrent(epoch, 'webStorage.listContacts.after')
       return all.sort((a, b) => a.username.localeCompare(b.username))
+    },
+
+    async deleteContact(userId: string, epoch: number): Promise<void> {
+      const { history } = requireDbs(epoch)
+      const tx = history.transaction('contacts', 'readwrite')
+      tx.objectStore('contacts').delete(userId)
+      await txDone(tx)
+      assertStillCurrent(epoch, 'webStorage.deleteContact.after')
+    },
+
+    async replaceContacts(contacts: LocalContactRecord[], epoch: number): Promise<void> {
+      const { history } = requireDbs(epoch)
+      const tx = history.transaction('contacts', 'readwrite')
+      const store = tx.objectStore('contacts')
+      store.clear()
+      for (const c of contacts) {
+        store.put({ ...c })
+      }
+      await txDone(tx)
+      assertStillCurrent(epoch, 'webStorage.replaceContacts.after')
     },
 
     async upsertReadPosition(roomId: string, readSeq: string, memberEpoch: string, epoch: number): Promise<void> {
@@ -615,7 +772,7 @@ export function createWebStoragePort(options: CreateWebStoragePortOptions): WebS
       const evictedIds: string[] = []
       if (currentStats.totalBytes + deltaBytes > budget) {
         const target = Math.max(0, budget - deltaBytes)
-        const evicted = await evictOldestBlobs(history, blobs, target)
+        const evicted = await evictOldestBlobs(history, blobs, target, record.attachmentId)
         assertStillCurrent(epoch, 'webStorage.putBlob.afterEvict')
         evictedIds.push(...evicted.evictedIds)
       }
@@ -627,10 +784,9 @@ export function createWebStoragePort(options: CreateWebStoragePortOptions): WebS
         const statsStore = tx.objectStore('blob_stats')
         const existing = (await idbRequest(blobStore.get(record.attachmentId))) as CachedBlobRecord | undefined
         assertStillCurrent(epoch, 'webStorage.putBlob.inWrite')
-        const stats = ((await idbRequest(statsStore.get('stats'))) as BlobStatsRow | undefined) ?? {
-          id: 'stats',
-          totalBytes: 0,
-          itemCount: 0
+        let stats = (await idbRequest(statsStore.get('stats'))) as BlobStatsRow | undefined
+        if (!stats) {
+          stats = await computeStatsViaCursor(blobStore)
         }
         const now = Date.now()
         const nextRow: CachedBlobRecord = {
@@ -659,7 +815,7 @@ export function createWebStoragePort(options: CreateWebStoragePortOptions): WebS
         // 配额满时激进淘汰 blobs 库 50% 旧条目后重试一次，绝不影响 history 文本库
         const latest = await readBlobStatsInternal(blobs)
         assertStillCurrent(epoch, 'webStorage.putBlob.quotaAfterStats')
-        const evicted = await evictOldestBlobs(history, blobs, Math.floor(latest.totalBytes * 0.5))
+        const evicted = await evictOldestBlobs(history, blobs, Math.floor(latest.totalBytes * 0.5), record.attachmentId)
         assertStillCurrent(epoch, 'webStorage.putBlob.quotaAfterEvict')
         evictedIds.push(...evicted.evictedIds)
         try {
@@ -676,6 +832,35 @@ export function createWebStoragePort(options: CreateWebStoragePortOptions): WebS
           throw retryErr
         }
       }
+    },
+
+    async deleteBlob(attachmentId: string, epoch: number): Promise<boolean> {
+      const { history, blobs } = requireDbs(epoch)
+      const tx = blobs.transaction(['blobs', 'blob_stats'], 'readwrite')
+      const blobStore = tx.objectStore('blobs')
+      const statsStore = tx.objectStore('blob_stats')
+      const existing = (await idbRequest(blobStore.get(attachmentId))) as CachedBlobRecord | undefined
+      assertStillCurrent(epoch, 'webStorage.deleteBlob.afterRead')
+      if (!existing) {
+        await txDone(tx)
+        assertStillCurrent(epoch, 'webStorage.deleteBlob.after')
+        return false
+      }
+      let stats = (await idbRequest(statsStore.get('stats'))) as BlobStatsRow | undefined
+      if (!stats) {
+        stats = await computeStatsViaCursor(blobStore)
+      }
+      blobStore.delete(attachmentId)
+      statsStore.put({
+        id: 'stats',
+        totalBytes: Math.max(0, stats.totalBytes - existing.byteSize),
+        itemCount: Math.max(0, stats.itemCount - 1)
+      })
+      await txDone(tx)
+      assertStillCurrent(epoch, 'webStorage.deleteBlob.afterDelete')
+      await markAttachmentsEvictedInHistory(history, [attachmentId])
+      assertStillCurrent(epoch, 'webStorage.deleteBlob.after')
+      return true
     },
 
     async getBlobStats(epoch: number) {
