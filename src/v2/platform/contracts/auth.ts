@@ -1,3 +1,5 @@
+import type { WindowNotice } from '@/v2/platform/contracts/window'
+
 export type ClientType = 'WINDOWS' | 'ANDROID' | 'H5'
 
 export type AccountType = 'HUMAN' | 'AICLAW'
@@ -57,7 +59,7 @@ export interface AuthPort {
   restoreSession(): Promise<V2Session | null>
   login(input: LoginInput): Promise<V2Session>
   register?(input: RegisterInput): Promise<V2Account>
-  logout(reason?: LogoutReason): Promise<void>
+  logout(reason?: LogoutReason, notice?: WindowNotice): Promise<void>
   onSessionChanged(listener: (session: V2Session | null, epoch: number) => void): () => void
   /** 仅原生端返回 Bearer Token；H5 始终返回 null */
   getAccessToken(): Promise<string | null>

@@ -87,17 +87,43 @@ pub async fn v2_http_request(
 
     let started = Instant::now();
     let path_for_log = url.path().to_string();
-    let response = match req.send().await {
-        Ok(resp) => resp,
-        Err(err) => {
-            log_network(
-                method.as_str(),
-                &path_for_log,
-                None,
-                started.elapsed().as_millis() as u64,
-                Some(&err.to_string()),
-            );
-            return Err(format!("NETWORK_ERROR: {err}"));
+    let mut cancel_rx = state.v2_session.subscribe_epoch_cancel();
+
+    let response = if input.require_auth {
+        tokio::select! {
+            _ = crate::v2::session::V2SessionManager::wait_epoch_cancelled(&mut cancel_rx, input.session_epoch) => {
+                return Err(format!("SESSION_EPOCH_STALE: http aborted epoch={}", input.session_epoch));
+            }
+            res = req.send() => match res {
+                Ok(resp) => resp,
+                Err(err) => {
+                    if state.v2_session.current_epoch() != input.session_epoch {
+                        return Err(format!("SESSION_EPOCH_STALE: http aborted epoch={}", input.session_epoch));
+                    }
+                    log_network(
+                        method.as_str(),
+                        &path_for_log,
+                        None,
+                        started.elapsed().as_millis() as u64,
+                        Some(&err.to_string()),
+                    );
+                    return Err(format!("NETWORK_ERROR: {err}"));
+                }
+            }
+        }
+    } else {
+        match req.send().await {
+            Ok(resp) => resp,
+            Err(err) => {
+                log_network(
+                    method.as_str(),
+                    &path_for_log,
+                    None,
+                    started.elapsed().as_millis() as u64,
+                    Some(&err.to_string()),
+                );
+                return Err(format!("NETWORK_ERROR: {err}"));
+            }
         }
     };
 
@@ -109,17 +135,41 @@ pub async fn v2_http_request(
         .map(|s| s.to_string())
         .unwrap_or(request_id);
 
-    let body_text = match response.text().await {
-        Ok(text) => text,
-        Err(err) => {
-            log_network(
-                method.as_str(),
-                &path_for_log,
-                Some(status),
-                started.elapsed().as_millis() as u64,
-                Some(&err.to_string()),
-            );
-            return Err(format!("NETWORK_BODY_ERROR: {err}"));
+    let body_text = if input.require_auth {
+        tokio::select! {
+            _ = crate::v2::session::V2SessionManager::wait_epoch_cancelled(&mut cancel_rx, input.session_epoch) => {
+                return Err(format!("SESSION_EPOCH_STALE: http body aborted epoch={}", input.session_epoch));
+            }
+            res = response.text() => match res {
+                Ok(text) => text,
+                Err(err) => {
+                    if state.v2_session.current_epoch() != input.session_epoch {
+                        return Err(format!("SESSION_EPOCH_STALE: http body aborted epoch={}", input.session_epoch));
+                    }
+                    log_network(
+                        method.as_str(),
+                        &path_for_log,
+                        Some(status),
+                        started.elapsed().as_millis() as u64,
+                        Some(&err.to_string()),
+                    );
+                    return Err(format!("NETWORK_BODY_ERROR: {err}"));
+                }
+            }
+        }
+    } else {
+        match response.text().await {
+            Ok(text) => text,
+            Err(err) => {
+                log_network(
+                    method.as_str(),
+                    &path_for_log,
+                    Some(status),
+                    started.elapsed().as_millis() as u64,
+                    Some(&err.to_string()),
+                );
+                return Err(format!("NETWORK_BODY_ERROR: {err}"));
+            }
         }
     };
 

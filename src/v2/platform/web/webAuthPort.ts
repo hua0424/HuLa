@@ -172,6 +172,19 @@ export function createWebAuthPort(options: CreateWebAuthPortOptions): WebAuthPor
         const nextEpoch = options.sessionEpoch.bump('web_restore')
         options.objectUrlRegistry.revokeAll()
         await options.storage.closeScope(nextEpoch - 1).catch(() => {})
+        if (!options.sessionEpoch.isCurrent(nextEpoch)) {
+          return null
+        }
+
+        await options.storage.openScope({
+          deploymentKey: options.deploymentKey,
+          accountId: account.id,
+          sessionEpoch: nextEpoch
+        })
+        if (!options.sessionEpoch.isCurrent(nextEpoch)) {
+          await options.storage.closeScope(nextEpoch).catch(() => {})
+          return null
+        }
 
         currentCsrfToken = csrfToken ?? null
         currentSession = {
@@ -183,18 +196,17 @@ export function createWebAuthPort(options: CreateWebAuthPortOptions): WebAuthPor
           clientType: 'H5',
           csrfToken: currentCsrfToken
         }
-
-        await options.storage.openScope({
-          deploymentKey: options.deploymentKey,
-          accountId: account.id,
-          sessionEpoch: nextEpoch
-        })
         notify(auth.getSession(), nextEpoch)
         return auth.getSession()
       } catch (error) {
+        if (error instanceof SessionEpochStaleError) {
+          return null
+        }
         if (error instanceof V2HttpError && error.status === 401) {
-          currentSession = null
-          currentCsrfToken = null
+          if (options.sessionEpoch.isCurrent(epochBefore)) {
+            currentSession = null
+            currentCsrfToken = null
+          }
           return null
         }
         throw error
@@ -220,9 +232,22 @@ export function createWebAuthPort(options: CreateWebAuthPortOptions): WebAuthPor
       }
 
       const nextEpoch = options.sessionEpoch.bump(currentSession ? 'switch' : 'login')
+      currentSession = null
+      currentCsrfToken = null
       options.objectUrlRegistry.revokeAll()
       await options.ws.disconnect('login_switch').catch(() => {})
       await options.storage.closeScope(nextEpoch - 1).catch(() => {})
+      options.sessionEpoch.assertCurrent(nextEpoch, 'webAuth.login.beforeOpenScope')
+
+      await options.storage.openScope({
+        deploymentKey: options.deploymentKey,
+        accountId: account.id,
+        sessionEpoch: nextEpoch
+      })
+      if (!options.sessionEpoch.isCurrent(nextEpoch)) {
+        await options.storage.closeScope(nextEpoch).catch(() => {})
+        throw new SessionEpochStaleError(nextEpoch, options.sessionEpoch.current, 'webAuth.login.afterOpenScope')
+      }
 
       currentCsrfToken = csrfToken ?? null
       currentSession = {
@@ -234,12 +259,6 @@ export function createWebAuthPort(options: CreateWebAuthPortOptions): WebAuthPor
         clientType: 'H5',
         csrfToken: currentCsrfToken
       }
-
-      await options.storage.openScope({
-        deploymentKey: options.deploymentKey,
-        accountId: account.id,
-        sessionEpoch: nextEpoch
-      })
       notify(auth.getSession(), nextEpoch)
       return auth.getSession()!
     },

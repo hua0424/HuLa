@@ -283,11 +283,21 @@ export function createMockPlatform(options: MockPlatformOptions = {}): MockPlatf
 
     async upsertReadPosition(roomId: string, readSeq: string, memberEpoch: string, epoch: number): Promise<void> {
       const partition = requirePartition(epoch)
+      const nextRead = BigInt(readSeq)
+      const nextEpoch = BigInt(memberEpoch)
       const existing = partition.readPositions.get(roomId)
-      if (existing && existing.memberEpoch === memberEpoch && BigInt(readSeq) <= BigInt(existing.readSeq)) {
-        return
+      if (existing) {
+        const existingEpoch = BigInt(existing.memberEpoch)
+        const existingRead = BigInt(existing.readSeq)
+        if (nextEpoch < existingEpoch || (nextEpoch === existingEpoch && nextRead <= existingRead)) {
+          return
+        }
       }
-      partition.readPositions.set(roomId, { roomId, readSeq, memberEpoch })
+      partition.readPositions.set(roomId, {
+        roomId,
+        readSeq: nextRead.toString(),
+        memberEpoch: nextEpoch.toString()
+      })
     },
 
     async getReadPosition(roomId: string, epoch: number): Promise<LocalReadPositionRecord | null> {
@@ -671,7 +681,7 @@ export function createMockPlatform(options: MockPlatformOptions = {}): MockPlatf
       }
     },
 
-    async logout(reason: LogoutReason = 'user'): Promise<void> {
+    async logout(reason: LogoutReason = 'user', notice?: WindowNotice): Promise<void> {
       const nextEpoch = sessionEpoch.bump(`logout:${reason}`)
       await ws.disconnect(`logout:${reason}`)
       file.revokeAllObjectUrls()
@@ -680,6 +690,18 @@ export function createMockPlatform(options: MockPlatformOptions = {}): MockPlatf
       currentAccessToken = null
       currentCsrfToken = null
       notifySessionChanged(null, nextEpoch)
+      if (runtime.isWindows) {
+        const effectiveNotice =
+          notice ??
+          (reason === 'expired' || reason === 'kicked'
+            ? {
+                code: reason === 'kicked' ? 'SESSION_REVOKED' : 'AUTH_EXPIRED',
+                message: reason === 'kicked' ? '会话已在其他设备注销或失效' : '登录状态已过期，请重新登录',
+                level: 'warning' as const
+              }
+            : undefined)
+        await windowPort.openLoginAndCloseHome(effectiveNotice)
+      }
     },
 
     onSessionChanged(listener): () => void {

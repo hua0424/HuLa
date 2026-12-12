@@ -39,17 +39,19 @@ export interface FilePort {
     roomId: string
     file: PickedFile
     sessionEpoch: number
+    signal?: AbortSignal
     onProgress?: (loaded: number, total: number) => void
   }): Promise<UploadedAttachment>
-  uploadAvatar(params: { file: PickedFile; sessionEpoch: number }): Promise<{ avatarUrl: string }>
+  uploadAvatar(params: { file: PickedFile; sessionEpoch: number; signal?: AbortSignal }): Promise<{ avatarUrl: string }>
   resolveAttachmentPreviewUrl(params: {
     attachmentId: string
     roomId: string
     fileName: string
     contentType: string
     sessionEpoch: number
+    signal?: AbortSignal
   }): Promise<AttachmentPreviewResult>
-  openOrSaveAttachment(attachmentId: string, sessionEpoch: number): Promise<void>
+  openOrSaveAttachment(attachmentId: string, sessionEpoch: number, signal?: AbortSignal): Promise<void>
   /** H5 释放当前或历史全部受管 ObjectURL；原生端为 no-op */
   revokeAllObjectUrls(): void
 }

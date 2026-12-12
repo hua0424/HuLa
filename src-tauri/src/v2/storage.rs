@@ -12,6 +12,16 @@ fn parse_seq_num(seq: &str) -> Result<i64, String> {
         .map_err(|_| format!("无效的 seq 整数: {seq}"))
 }
 
+fn parse_unsigned_seq(seq: &str) -> Result<u128, String> {
+    let trimmed = seq.trim();
+    if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(format!("无效的无符号 seq 整数: {seq}"));
+    }
+    trimmed
+        .parse::<u128>()
+        .map_err(|_| format!("无效的无符号 seq 整数: {seq}"))
+}
+
 pub async fn upsert_rooms_db(
     db: &DatabaseConnection,
     rooms: &[V2RoomRecord],
@@ -406,10 +416,45 @@ pub async fn upsert_read_position_db(
     read_seq: &str,
     member_epoch: &str,
 ) -> Result<(), String> {
-    let read_seq_num = parse_seq_num(read_seq)?;
+    let next_read = parse_unsigned_seq(read_seq)?;
+    let next_epoch = parse_unsigned_seq(member_epoch)?;
+    let next_read_str = next_read.to_string();
+    let next_epoch_str = next_epoch.to_string();
+    let read_seq_num = next_read.min(i64::MAX as u128) as i64;
     let now_ms = chrono::Utc::now().timestamp_millis();
-    // 单条原子 UPSERT：同 member_epoch 仅在 read_seq_num 严格更大时更新；member_epoch 变更时重置。
-    db.execute(Statement::from_sql_and_values(
+
+    // 事务内以无符号整数语义严格比较 (member_epoch, read_seq)：
+    // - 禁止任何字典序字符串比较（如 "9" vs "10"）
+    // - 忽略过期的更小 member_epoch
+    // - 同 member_epoch 仅在 read_seq 严格增大时推进；更大 member_epoch 允许重置
+    let tx = db.begin().await.map_err(|e| format!("开启事务失败: {e}"))?;
+    let existing = tx
+        .query_one(Statement::from_sql_and_values(
+            DbBackend::Sqlite,
+            "SELECT read_seq, member_epoch FROM v2_read_positions WHERE room_id = ?",
+            vec![Value::from(room_id.to_string())],
+        ))
+        .await
+        .map_err(|e| format!("查询 v2_read_positions 失败: {e}"))?;
+
+    if let Some(row) = existing {
+        let existing_read_str: String = row.try_get("", "read_seq").map_err(|e| e.to_string())?;
+        let existing_epoch_str: String =
+            row.try_get("", "member_epoch").map_err(|e| e.to_string())?;
+        let existing_read = parse_unsigned_seq(&existing_read_str)?;
+        let existing_epoch = parse_unsigned_seq(&existing_epoch_str)?;
+
+        if next_epoch < existing_epoch
+            || (next_epoch == existing_epoch && next_read <= existing_read)
+        {
+            tx.commit()
+                .await
+                .map_err(|e| format!("提交事务失败: {e}"))?;
+            return Ok(());
+        }
+    }
+
+    tx.execute(Statement::from_sql_and_values(
         DbBackend::Sqlite,
         "INSERT INTO v2_read_positions (room_id, read_seq, read_seq_num, member_epoch, synced_at)
          VALUES (?, ?, ?, ?, ?)
@@ -417,20 +462,18 @@ pub async fn upsert_read_position_db(
             read_seq = excluded.read_seq,
             read_seq_num = excluded.read_seq_num,
             member_epoch = excluded.member_epoch,
-            synced_at = excluded.synced_at
-         WHERE excluded.member_epoch != v2_read_positions.member_epoch
-            OR excluded.read_seq_num > v2_read_positions.read_seq_num",
+            synced_at = excluded.synced_at",
         vec![
             Value::from(room_id.to_string()),
-            Value::from(read_seq.to_string()),
+            Value::from(next_read_str),
             Value::from(read_seq_num),
-            Value::from(member_epoch.to_string()),
+            Value::from(next_epoch_str),
             Value::from(now_ms),
         ],
     ))
     .await
     .map_err(|e| format!("更新 v2_read_positions 失败: {e}"))?;
-    Ok(())
+    tx.commit().await.map_err(|e| format!("提交事务失败: {e}"))
 }
 
 pub async fn get_read_position_db(
@@ -851,9 +894,10 @@ mod tests {
         let seqs2: Vec<&str> = page2.iter().map(|m| m.seq.as_str()).collect();
         assert_eq!(seqs2, vec!["2"]);
 
-        // 已读游标同 member_epoch 单调取大；member_epoch 变更时重置
+        // 已读游标同 member_epoch 单调取大；更大 member_epoch 允许重置；过期的更小 member_epoch 忽略；严格数值比较 "9" < "10"
+        upsert_read_position_db(&db, "r1", "9", "1").await.unwrap();
         upsert_read_position_db(&db, "r1", "10", "1").await.unwrap();
-        upsert_read_position_db(&db, "r1", "5", "1").await.unwrap();
+        upsert_read_position_db(&db, "r1", "9", "1").await.unwrap();
         assert_eq!(
             get_read_position_db(&db, "r1")
                 .await
@@ -863,9 +907,26 @@ mod tests {
             "10"
         );
         upsert_read_position_db(&db, "r1", "2", "2").await.unwrap();
+        // 过期更小 member_epoch="1" 不得覆盖已升级的 member_epoch="2"
+        upsert_read_position_db(&db, "r1", "99", "1").await.unwrap();
         let updated = get_read_position_db(&db, "r1").await.unwrap().unwrap();
         assert_eq!(updated.read_seq, "2");
         assert_eq!(updated.member_epoch, "2");
+        // 大整数 64-bit seq 精确数值比较（非字典序）
+        upsert_read_position_db(&db, "r1", "9007199254740993", "2")
+            .await
+            .unwrap();
+        upsert_read_position_db(&db, "r1", "9007199254740992", "2")
+            .await
+            .unwrap();
+        assert_eq!(
+            get_read_position_db(&db, "r1")
+                .await
+                .unwrap()
+                .unwrap()
+                .read_seq,
+            "9007199254740993"
+        );
 
         db.close().await.unwrap();
         let _ = std::fs::remove_dir_all(&root);

@@ -231,8 +231,17 @@
       </div>
     </div>
 
-    <div v-if="showV2DiagnosticsEntry" class="w-full text-center pb-6px">
+    <div class="w-full text-center pb-6px flex items-center justify-center gap-12px">
       <button
+        type="button"
+        data-testid="v2-login-entry"
+        aria-label="进入 aichat V2 登录"
+        class="text-11px color-#2563eb bg-transparent border-0 cursor-pointer underline"
+        @click="router.push('/v2/login')">
+        进入 aichat V2
+      </button>
+      <button
+        v-if="showV2DiagnosticsEntry"
         type="button"
         data-testid="v2-diagnostics-entry"
         aria-label="打开 V2 诊断页"

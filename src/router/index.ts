@@ -611,6 +611,21 @@ const getCommonRoutes = (): Array<RouteRecordRaw> => [
     name: 'modal-remoteLogin',
     component: () => import('@/views/loginWindow/RemoteLoginModal.vue')
   },
+  {
+    path: '/v2',
+    name: 'v2Root',
+    redirect: '/v2/login'
+  },
+  {
+    path: '/v2/login',
+    name: 'v2Login',
+    component: () => import('@/v2/views/V2AuthView.vue')
+  },
+  {
+    path: '/v2/chat',
+    name: 'v2Chat',
+    component: () => import('@/v2/views/V2ShellView.vue')
+  },
   ...(import.meta.env.VITE_ENABLE_V2_DIAGNOSTICS === 'true'
     ? [
         {
@@ -652,12 +667,13 @@ router.beforeEach(async (to: RouteLocationNormalized, _from: RouteLocationNormal
     const isSplashPage = to.path === '/mobile/splashscreen'
     const isForgetPage = to.path === '/mobile/MobileForgetPassword'
     const isAgreementPage = to.path === '/mobile/serviceAgreement' || to.path === '/mobile/privacyAgreement'
+    const isV2M1Page = to.path === '/v2' || to.path === '/v2/login' || to.path === '/v2/chat'
     const isV2DiagnosticsPage =
       import.meta.env.VITE_ENABLE_V2_DIAGNOSTICS === 'true' && isV2DiagnosticsRouteAllowed(to.path)
 
-    // 闪屏页及仅测试构建显式启用的 V2 诊断页白名单
+    // 闪屏页、V2 独立登录/私聊路由（由 V2 会话守卫自行校验登录态）及仅测试构建启用的 V2 诊断页
     console.log('路由守卫to->', to.path)
-    if (isSplashPage || isForgetPage || isAgreementPage || isV2DiagnosticsPage) {
+    if (isSplashPage || isForgetPage || isAgreementPage || isV2M1Page || isV2DiagnosticsPage) {
       return next()
     }
 

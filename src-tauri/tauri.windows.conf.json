@@ -60,16 +60,16 @@
       {
         "title": "登录",
         "label": "login",
-        "url": "/login",
+        "url": "/v2/login",
         "fullscreen": false,
         "resizable": false,
         "center": true,
-        "width": 320,
-        "height": 490,
+        "width": 420,
+        "height": 580,
         "skipTaskbar": false,
-        "transparent": true,
-        "visible": false,
-        "decorations": false
+        "transparent": false,
+        "visible": true,
+        "decorations": true
       }
     ],
     "security": {
