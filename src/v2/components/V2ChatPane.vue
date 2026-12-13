@@ -582,7 +582,7 @@ const formatOutboxError = (errorCode: string | null): string => {
 const classifyAttachmentLoadError = (error: unknown): { code: string; message: string; retryable: boolean } => {
   if (error instanceof V2HttpError) {
     if (error.status === 410 || error.code === 'ATTACHMENT_EXPIRED') {
-      return { code: 'ATTACHMENT_EXPIRED', message: '附件已过期（超过 72 小时，未缓存到本地）', retryable: false }
+      return { code: 'ATTACHMENT_EXPIRED', message: '附件已过期，未缓存到本地', retryable: false }
     }
     if (error.status === 404 || error.code === 'ATTACHMENT_NOT_FOUND') {
       return { code: 'ATTACHMENT_NOT_FOUND', message: '附件不存在或当前无权访问', retryable: false }

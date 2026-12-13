@@ -719,7 +719,9 @@ describe('v2 #541 M2 Group Chat, Preferences, Notifications, Attachments & Soft-
     // 410 ATTACHMENT_EXPIRED 提示且不展示重试按钮
     await wrapper.get('[data-testid="v2-attachment-load-att_410"]').trigger('click')
     await flushPromises()
-    expect(wrapper.get('[data-testid="v2-attachment-error-att_410"]').text()).toContain('72 小时')
+    const expiredImgErrorText = wrapper.get('[data-testid="v2-attachment-error-att_410"]').text()
+    expect(expiredImgErrorText).toContain('附件已过期，未缓存到本地')
+    expect(expiredImgErrorText).not.toContain('72 小时')
     expect(wrapper.find('[data-testid="v2-attachment-retry-att_410"]').exists()).toBe(false)
 
     // 群设置面板正常挂载并展示群主控件
@@ -1099,7 +1101,9 @@ describe('v2 #541 M2 Group Chat, Preferences, Notifications, Attachments & Soft-
     resolveSpy.mockRejectedValueOnce(new V2HttpError(410, 'ATTACHMENT_EXPIRED', 'expired', 'req-410'))
     await wrapper.get('[data-testid="v2-attachment-open-att_file_410"]').trigger('click')
     await flushPromises()
-    expect(wrapper.get('[data-testid="v2-attachment-error-att_file_410"]').text()).toContain('72 小时')
+    const expiredFileErrorText = wrapper.get('[data-testid="v2-attachment-error-att_file_410"]').text()
+    expect(expiredFileErrorText).toContain('附件已过期，未缓存到本地')
+    expect(expiredFileErrorText).not.toContain('72 小时')
     expect((wrapper.get('[data-testid="v2-attachment-open-att_file_410"]').element as HTMLButtonElement).disabled).toBe(
       true
     )
