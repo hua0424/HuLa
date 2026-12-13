@@ -208,7 +208,7 @@ fn fallback_http_error_body(status: u16, request_id: &str, raw_body: &str) -> St
     let (code, message) = match status {
         401 => ("AUTH_EXPIRED", "会话已过期，请重新登录"),
         404 => ("ATTACHMENT_NOT_FOUND", "附件不存在或无权访问"),
-        410 => ("ATTACHMENT_EXPIRED", "附件已过期（超过 72 小时）"),
+        410 => ("ATTACHMENT_EXPIRED", "附件已过期，未缓存到本地"),
         413 => ("ATTACHMENT_TOO_LARGE", "附件大小超出 50 MiB 上限"),
         503 => ("ATTACHMENT_UNAVAILABLE", "附件存储暂不可用，请稍后重试"),
         _ => {
@@ -1628,6 +1628,11 @@ mod tests {
                 "expected {expected_code} for status {status}, got {:?}",
                 out.error_body
             );
+            if status == 410 {
+                let body = out.error_body.as_deref().unwrap_or("");
+                assert!(body.contains("附件已过期，未缓存到本地"), "got {body}");
+                assert!(!body.contains("72 小时"), "got {body}");
+            }
         }
 
         // 5) 下载进行中 Future 被直接 abort -> RAII TempPartGuard::drop 必须立即删除 .part

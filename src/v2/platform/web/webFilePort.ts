@@ -66,7 +66,7 @@ function normalizeAttachmentHttpError(status: number, text: string, requestId: s
     return parsed
   }
   if (status === 410) {
-    return new V2HttpError(410, 'ATTACHMENT_EXPIRED', '附件已过期（超过 72 小时）', requestId)
+    return new V2HttpError(410, 'ATTACHMENT_EXPIRED', '附件已过期，未缓存到本地', requestId)
   }
   if (status === 404) {
     return new V2HttpError(404, 'ATTACHMENT_NOT_FOUND', '附件不存在或无权访问', requestId)

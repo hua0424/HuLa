@@ -486,15 +486,20 @@ describe('v2/platform/web/webFilePort (P0-4 cancel/timeout & P1-4 CSRF recovery)
       [503, 'ATTACHMENT_UNAVAILABLE']
     ] as const) {
       nextStatus = status
-      await expect(
-        filePort.resolveAttachmentPreviewUrl({
+      const err = await filePort
+        .resolveAttachmentPreviewUrl({
           attachmentId: `att_${status}`,
           roomId: 'r1',
           fileName: 'doc.pdf',
           contentType: 'application/pdf',
           sessionEpoch: epoch1
         })
-      ).rejects.toMatchObject({ status, code: expectedCode })
+        .catch((e) => e)
+      expect(err).toMatchObject({ status, code: expectedCode })
+      if (status === 410) {
+        expect(err.message).toBe('附件已过期，未缓存到本地')
+        expect(err.message).not.toContain('72 小时')
+      }
     }
 
     registry.dispose()
