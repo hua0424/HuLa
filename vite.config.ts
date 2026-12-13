@@ -6,7 +6,6 @@ import { internalIpV4 } from 'internal-ip'
 import os from 'os'
 import postcsspxtorem from 'postcss-pxtorem'
 import AutoImport from 'unplugin-auto-import/vite' //自动导入
-import { NaiveUiResolver, VantResolver } from 'unplugin-vue-components/resolvers'
 import Components from 'unplugin-vue-components/vite' //组件注册
 import { type ConfigEnv, defineConfig, loadEnv } from 'vite'
 import VueSetupExtend from 'vite-plugin-vue-setup-extend'
@@ -93,8 +92,6 @@ export default defineConfig(({ mode }: ConfigEnv) => {
       alias: {
         // 配置主路径别名@
         '@': fileURLToPath(new URL('./src', import.meta.url)),
-        // 配置移动端路径别名#
-        '#': fileURLToPath(new URL('./src/mobile', import.meta.url)),
         // 配置路径别名~(根路径)
         '~': fileURLToPath(new URL('.', import.meta.url))
       }
@@ -129,18 +126,12 @@ export default defineConfig(({ mode }: ConfigEnv) => {
       vueJsx(), // 开启jsx功能
       UnoCSS(), // 开启UnoCSS
       AutoImport({
-        imports: [
-          'vue',
-          'vue-router',
-          'pinia',
-          { 'naive-ui': ['useDialog', 'useMessage', 'useNotification', 'useLoadingBar', 'useModal'] }
-        ],
+        imports: ['vue', 'vue-router', 'pinia'],
         dts: 'src/typings/auto-imports.d.ts'
       }),
       /**自动导入组件，但是不会自动导入jsx和tsx*/
       Components({
         dirs: componentsDirs, // 根据平台加载对应组件目录
-        resolvers: [NaiveUiResolver(), VantResolver()],
         dts: componentsDtsPath
       })
     ],
@@ -188,7 +179,7 @@ export default defineConfig(({ mode }: ConfigEnv) => {
         // 3. tell vite to ignore watching `src-tauri`
         ignored: ['**/src-tauri/**']
       },
-      // Web 模式下代理 V2 (/api/v2, /ws/chat) 与 legacy (/api) 到后端
+      // Web 模式下代理 V2 (/api/v2, /ws/chat) 到后端
       ...(isWebPlatform
         ? {
             proxy: {
@@ -202,14 +193,6 @@ export default defineConfig(({ mode }: ConfigEnv) => {
                 changeOrigin: true,
                 ws: true,
                 configure: preserveBrowserOrigin
-              },
-              '/api': {
-                target: 'http://localhost:18080',
-                changeOrigin: true,
-                ws: true,
-                headers: {
-                  Origin: 'http://localhost:18080'
-                }
               }
             }
           }

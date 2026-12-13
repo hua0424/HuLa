@@ -1,4 +1,4 @@
-use crate::im_request_client::log_network;
+use crate::v2::network_log::log_network;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 use std::collections::HashMap;

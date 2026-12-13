@@ -1,1 +1,1 @@
-pub use super::im_user::Entity as ImUserEntity;
+pub use super::v2;

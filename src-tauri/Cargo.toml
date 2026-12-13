@@ -15,10 +15,10 @@ members = [".", "entity", "migration"]
 entity = { path = "entity" }
 
 [profile.dev]
-opt-level = 1          
-debug = true           
-overflow-checks = true 
-incremental = true     
+opt-level = 1
+debug = true
+overflow-checks = true
+incremental = true
 
 [profile.release]
 panic = "abort"    # 崩溃时直接终止
@@ -53,34 +53,18 @@ tauri = { version = "2.9.5", features = [
     "unstable",
 ] }
 tauri-plugin-os = "2"
-tauri-plugin-shell = "2"
-tauri-plugin-http = { version = "2", features = [
-    "unsafe-headers",
-    "rustls-tls",
-] }
 tauri-plugin-process = "2"
 tauri-plugin-fs = "2"
 tauri-plugin-dialog = "2"
-tauri-plugin-upload = "2"
-tauri-plugin-global-shortcut = "2"
 tauri-plugin-clipboard-manager = "2"
-tauri-plugin-sql = { version = "2", features = ["sqlite"] }
 tauri-plugin-notification = "2"
 tauri-plugin-opener = "2"
-# tauri-plugin-devtools = "2"
 tauri-plugin-log = { version = "2", features = ["colored"] }
 tracing = "0.1"
-tracing-subscriber = "0.3.22"
 
-# Tauri 非官方依赖
-tauri-plugin-mic-recorder = "2"
 serde_json = "1"
-sysinfo = "0.37.2"
-async-walkdir = "2.1.0"
-moka = { version = "0.12.11", features = ["future"] }
 serde = { version = "1", features = ["derive"] }
 tokio = { version = "1.48.0", features = ["rt", "rt-multi-thread", "macros"] }
-once_cell = "1.19"
 
 sea-orm = { version = "1.1.19", features = [
     "sqlx-sqlite",
@@ -91,29 +75,18 @@ sea-orm = { version = "1.1.19", features = [
 chrono = "0.4.42"
 
 entity = { path = "entity" }
-migration = { path = "migration" } # depends on your needs
+migration = { path = "migration" }
 anyhow = "1.0.100"
 thiserror = "2.0.17"
-config = { version = "0.15.19", default-features = false, features = ["yaml"] }
-http = "1.4.0"
-lazy_static = "1.5"
-mime_guess = "2.0.5"
-base64 = "0.22.1"
-rodio = "0.21.1"
-image = { version = "0.25.9", features = ["jpeg", "png"] }
 reqwest = { version = "0.12", default-features = false, features = [
     "json",
     "multipart",
     "socks",
     "rustls-tls",
-    "blocking",
     "stream",
 ] }
-futures = "0.3"
 bytes = "1.11"
 dotenv = "0.15.0"
-pulldown-cmark = "0.13"
-md-5 = "0.10"
 sha2 = "0.10"
 
 # WebSocket 相关依赖
@@ -127,7 +100,6 @@ libsqlite3-sys = { version = "0.30.1", features = ["bundled"] }
 [target."cfg(any(target_os = \"android\", target_os = \"ios\"))".dependencies]
 tauri-plugin-safe-area-insets = "0.1.0"
 tauri-plugin-hula = { path = "../tauri-plugin-hula" }
-tauri-plugin-barcode-scanner = "2.4.2"
 
 [target."cfg(target_os = \"ios\")".dependencies]
 objc2 = "0.6.3"
@@ -148,7 +120,6 @@ libc = "0.2"
 tauri-plugin-autostart = "2"
 tauri-plugin-single-instance = "2.3.6"
 tauri-plugin-updater = "2"
-screenshots = "0.8.10"
 
 # mac平台需要依赖
 [target."cfg(target_os =\"macos\")".dependencies]
@@ -157,25 +128,14 @@ objc2 = "0.6.3"
 objc2-core-foundation = "0.3.2"
 objc2-foundation = "0.3.2"
 block2 = "0.6.2"
-core-foundation = "0.10.1"
-core-graphics = "0.25.0"
 libc = "0.2"
 
 # windows平台需要依赖
 [target."cfg(target_os = \"windows\")".dependencies]
 windows = { version = "0.62.2", features = [
-    "Win32_System_Com",
     "Win32_System_Diagnostics_Debug",
-    "Win32_UI_Shell",
-    "Win32_UI_Shell_Common",
-    "Win32_Graphics_Gdi",
     "Win32_Foundation",
-    "Win32_System_Ole",
     "Win32_System_Threading",
-    "Win32_Storage_FileSystem",
-    "Win32_UI_WindowsAndMessaging",
-    "Win32_UI_HiDpi",
-    "Win32_System_Registry",
 ] }
 
 [features]

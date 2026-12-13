@@ -8,7 +8,7 @@ pub trait CustomInit {
 
 /// 构建平台特定的日志插件
 fn build_log_plugin<R: Runtime>() -> TauriPlugin<R> {
-    let builder = tauri_plugin_log::Builder::new()
+    tauri_plugin_log::Builder::new()
         .level(tracing::log::LevelFilter::Info)
         .timezone_strategy(tauri_plugin_log::TimezoneStrategy::UseLocal)
         .level_for("sqlx", tracing::log::LevelFilter::Warn)
@@ -37,31 +37,20 @@ fn build_log_plugin<R: Runtime>() -> TauriPlugin<R> {
             debug: Color::White,
             info: Color::Green,
             trace: Color::White,
-        });
-
-    // #[cfg(desktop)]
-    // {
-    //     builder = builder.skip_logger();
-    // }
-
-    builder.build()
+        })
+        .build()
 }
 
 /// 初始化公共插件（所有平台通用）
 pub fn init_common_plugins<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
     let builder = builder
         .plugin(tauri_plugin_os::init())
-        .plugin(tauri_plugin_http::init())
-        .plugin(tauri_plugin_upload::init())
-        .plugin(tauri_plugin_sql::Builder::new().build())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_process::init())
-        .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_fs::init())
-        .plugin(tauri_plugin_clipboard_manager::init())
-        .plugin(tauri_plugin_mic_recorder::init());
+        .plugin(tauri_plugin_clipboard_manager::init());
 
     // 添加日志插件
     builder.plugin(build_log_plugin())

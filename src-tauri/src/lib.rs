@@ -1,98 +1,40 @@
 // 桌面端依赖
 #[cfg(desktop)]
 mod desktops;
-use crate::common::files_meta::get_files_meta;
 use crate::common::init::CustomInit;
-#[cfg(target_os = "windows")]
-use common_cmd::get_windows_scale_info;
-#[cfg(desktop)]
-use common_cmd::{audio, default_window_icon, screenshot, set_height};
-#[cfg(target_os = "macos")]
-use common_cmd::{
-    hide_title_bar_buttons, set_macos_traffic_lights_spacing, set_window_level_above_menubar,
-    set_window_movable, show_title_bar_buttons,
-};
 #[cfg(target_os = "macos")]
 use desktops::app_event;
 #[cfg(desktop)]
-use desktops::window_payload::{get_window_payload, push_window_payload};
-#[cfg(desktop)]
-use desktops::{common_cmd, directory_scanner, init, tray, video_thumbnail::get_video_thumbnail};
-#[cfg(desktop)]
-use directory_scanner::{cancel_directory_scan, get_directory_usage_info_with_progress};
+use desktops::{init, tray};
 #[cfg(desktop)]
 use init::DesktopCustomInit;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use tauri_plugin_fs::FsExt;
-pub mod command;
+
 pub mod common;
-pub mod configuration;
 pub mod error;
-mod im_request_client;
-pub mod pojo;
-pub mod repository;
-pub mod session;
-pub mod timeout_config;
 pub mod utils;
 pub mod v2;
-mod vo;
-pub mod websocket;
 #[cfg(target_os = "ios")]
 mod webview_helper;
 
-use crate::command::app_state_command::is_app_state_ready;
-use crate::command::request_command::{im_request_command, im_sync_request_command, login_command};
-use crate::command::room_member_command::{
-    cursor_page_room_members, get_room_members, page_room, update_my_room_info,
-};
-use crate::command::setting_command::{get_settings, update_settings};
-use crate::command::user_command::remove_tokens;
-use crate::configuration::{Settings, get_configuration};
 use crate::error::CommonError;
-use serde::{Deserialize, Serialize};
 
 // 移动端依赖
 #[cfg(mobile)]
 mod mobiles;
-#[cfg(target_os = "ios")]
-use mobiles::ios::badge::{request_ios_badge_authorization, set_ios_badge};
 #[cfg(mobile)]
 use mobiles::splash;
 
 #[derive(Debug)]
 pub struct AppData {
-    user_info: Arc<Mutex<UserInfo>>,
-    pub rc: Arc<Mutex<im_request_client::ImRequestClient>>,
-    pub config: Arc<Mutex<Settings>>,
-    frontend_task: Mutex<bool>,
-    backend_task: Mutex<bool>,
-    /// 限制对 SQLite 的写入并发，避免 database is locked
-    pub session: Arc<session::SessionStore>,
-    /// V2 独立会话与隔离 SQLite/WS 管理器（与旧 SessionStore 隔离）
+    /// V2 独立会话与隔离 SQLite/WS 管理器
     pub v2_session: Arc<v2::session::V2SessionManager>,
 }
 
-pub(crate) static APP_STATE_READY: AtomicBool = AtomicBool::new(false);
-
-use crate::command::chat_history_command::query_chat_history;
-use crate::command::contact_command::{hide_contact_command, list_contacts_command};
-use crate::command::database_command::switch_user_database;
-use crate::command::file_manager_command::{
-    debug_message_stats, get_navigation_items, query_files,
-};
-use crate::command::message_command::{
-    calibrate_window, delete_message, delete_room_messages, page_msg, save_msg, send_msg,
-    sync_messages, update_message_recall_status,
-};
-use crate::command::message_mark_command::save_message_mark;
-use crate::command::oauth_command::OauthServerState;
-use crate::command::oauth_command::start_oauth_server;
-
 #[cfg(desktop)]
 use tauri::Listener;
-use tauri::{AppHandle, Emitter, Manager};
-use tokio::sync::Mutex;
+use tauri::{AppHandle, Manager};
 
 pub(crate) fn ensure_startup_dirs(dirs: &[std::path::PathBuf]) -> Result<(), String> {
     for dir in dirs {
@@ -163,12 +105,6 @@ pub fn run() {
 
 #[cfg(desktop)]
 fn setup_desktop() -> Result<(), CommonError> {
-    // 创建一个缓存实例
-    // let cache: Cache<String, String> = Cache::builder()
-    //     // Time to idle (TTI):  30 minutes
-    //     .time_to_idle(Duration::from_secs(30 * 60))
-    //     // Create the cache.
-    //     .build();
     tauri::Builder::default()
         .init_plugin()
         .init_webwindow_event()
@@ -191,73 +127,6 @@ fn setup_desktop() -> Result<(), CommonError> {
             }
         });
     Ok(())
-}
-
-// 异步初始化应用数据
-async fn initialize_app_data(
-    app_handle: tauri::AppHandle,
-) -> Result<
-    (
-        Arc<Mutex<UserInfo>>,
-        Arc<Mutex<im_request_client::ImRequestClient>>,
-        Arc<Mutex<Settings>>,
-    ),
-    CommonError,
-> {
-    // 加载配置
-    let configuration =
-        Arc::new(Mutex::new(get_configuration(&app_handle).map_err(|e| {
-            anyhow::anyhow!("Failed to load configuration: {}", e)
-        })?));
-
-    // No unauthenticated operation needs a database: do not open or migrate legacy default/UID files.
-
-    // 初始化 network.log 的写入目录（与 tauri-plugin-log 的 LogDir 同目录），
-    // 供 im_request_client 记录后端 HTTP 调用，便于测试断言。失败时不阻断启动。
-    match app_handle.path().app_log_dir() {
-        Ok(log_dir) => {
-            if let Err(create_err) = std::fs::create_dir_all(&log_dir) {
-                tracing::warn!(
-                    "Failed to create app_log_dir for network.log: {}",
-                    create_err
-                );
-            }
-            im_request_client::init_network_log_dir(log_dir);
-        }
-        Err(e) => {
-            tracing::warn!("Failed to resolve app_log_dir for network.log: {}", e);
-        }
-    }
-
-    let rc: im_request_client::ImRequestClient = im_request_client::ImRequestClient::new(
-        configuration.lock().await.backend.base_url.clone(),
-    )
-    .map_err(|e| anyhow::anyhow!("Failed to create request client: {}", e))?;
-
-    // 创建用户信息
-    let user_info = UserInfo {
-        token: Default::default(),
-        refresh_token: Default::default(),
-        uid: Default::default(),
-    };
-    let user_info = Arc::new(Mutex::new(user_info));
-
-    Ok((user_info, Arc::new(Mutex::new(rc)), configuration))
-}
-
-#[derive(Serialize, Deserialize, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct UserInfo {
-    pub token: String,
-    pub refresh_token: String,
-    pub uid: String,
-}
-
-pub async fn build_request_client() -> Result<reqwest::Client, CommonError> {
-    let client = reqwest::Client::builder()
-        .build()
-        .map_err(|e| anyhow::anyhow!("Reqwest client error: {}", e))?;
-    Ok(client)
 }
 
 #[cfg(desktop)]
@@ -396,12 +265,6 @@ fn setup_logout_listener(app_handle: tauri::AppHandle) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 fn setup_mobile() {
     splash::show();
-    // 创建一个缓存实例
-    // let cache: Cache<String, String> = Cache::builder()
-    //     // Time to idle (TTI):  30 minutes
-    //     .time_to_idle(Duration::from_secs(30 * 60))
-    //     // Create the cache.
-    //     .build();
 
     if let Err(e) = tauri::Builder::default()
         .init_plugin()
@@ -416,6 +279,7 @@ fn setup_mobile() {
                 }
             }
             common_setup(app_handle)?;
+            splash::hide();
             tracing::info!("Mobile application setup completed successfully");
             Ok(())
         })
@@ -449,6 +313,22 @@ fn common_setup(app_handle: AppHandle) -> Result<(), Box<dyn std::error::Error>>
         report_startup_error("ensure_startup_dirs", &err, fallback_log_dir.as_deref());
     }
 
+    // 初始化 V2 network.log 写入目录（与 tauri-plugin-log 的 LogDir 同目录），供 V2 HTTP 日志与测试断言。
+    match app_handle.path().app_log_dir() {
+        Ok(log_dir) => {
+            if let Err(create_err) = std::fs::create_dir_all(&log_dir) {
+                tracing::warn!(
+                    "Failed to create app_log_dir for network.log: {}",
+                    create_err
+                );
+            }
+            v2::network_log::init_network_log_dir(log_dir);
+        }
+        Err(e) => {
+            tracing::warn!("Failed to resolve app_log_dir for network.log: {}", e);
+        }
+    }
+
     let scope = app_handle.fs_scope();
     if let Err(e) = scope.allow_directory("configuration", false) {
         tracing::warn!("Failed to allow configuration directory: {}", e);
@@ -457,46 +337,11 @@ fn common_setup(app_handle: AppHandle) -> Result<(), Box<dyn std::error::Error>>
     #[cfg(desktop)]
     setup_logout_listener(app_handle.clone());
 
-    // 异步初始化应用数据，避免阻塞主线程
-    match tauri::async_runtime::block_on(initialize_app_data(app_handle.clone())) {
-        Ok((user_info, rc, settings)) => {
-            let write_lock = Arc::new(Mutex::new(()));
-            let session = Arc::new(session::SessionStore::new(write_lock.clone()));
-            let mut session_changes = session.subscribe();
-            let event_handle = app_handle.clone();
-            tauri::async_runtime::spawn(async move {
-                while session_changes.changed().await.is_ok() {
-                    let identity = session_changes.borrow_and_update().clone();
-                    let _ = event_handle.emit("session-binding-changed", identity);
-                }
-            });
-            let v2_session = Arc::new(
-                v2::session::V2SessionManager::new()
-                    .map_err(|e| format!("Failed to initialize V2SessionManager: {e}"))?,
-            );
-            // 使用 manage 方法在运行时添加状态
-            app_handle.manage(AppData {
-                user_info: user_info.clone(),
-                rc: rc,
-                config: settings,
-                frontend_task: Mutex::new(false),
-                // 后端任务默认完成
-                backend_task: Mutex::new(true),
-                session,
-                v2_session,
-            });
-            app_handle.manage(OauthServerState::default());
-            APP_STATE_READY.store(true, Ordering::SeqCst);
-            if let Err(e) = app_handle.emit("app-state-ready", ()) {
-                tracing::warn!("Failed to emit app-state-ready event: {}", e);
-            }
-        }
-        Err(e) => {
-            let msg = format!("Failed to initialize app data: {e}");
-            report_startup_error("initialize_app_data", &msg, fallback_log_dir.as_deref());
-            return Err(msg.into());
-        }
-    }
+    let v2_session = Arc::new(
+        v2::session::V2SessionManager::new()
+            .map_err(|e| format!("Failed to initialize V2SessionManager: {e}"))?,
+    );
+    app_handle.manage(AppData { v2_session });
 
     #[cfg(desktop)]
     if let Err(e) = tray::create_tray(&app_handle) {
@@ -505,127 +350,10 @@ fn common_setup(app_handle: AppHandle) -> Result<(), Box<dyn std::error::Error>>
     Ok(())
 }
 
-// 公共的命令处理器函数
+// 公共的命令处理器函数（仅保留 V2 原生五端口与隔离存储命令）
 fn get_invoke_handlers() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 'static
 {
-    use crate::command::markdown_command::{get_readme_html, parse_markdown};
-    #[cfg(mobile)]
-    use crate::command::set_complete;
-    use crate::command::upload_command::{qiniu_upload_resumable, upload_file_put};
-    use crate::command::user_command::{
-        get_user_tokens, save_user_info, update_token, update_user_last_opt_time,
-    };
-    #[cfg(target_os = "ios")]
-    use crate::mobiles::keyboard::set_webview_keyboard_adjustment;
-    #[cfg(mobile)]
-    use crate::mobiles::splash::hide_splash_screen;
-    use crate::websocket::commands::{
-        ws_disconnect, ws_force_reconnect, ws_get_app_background_state, ws_get_health,
-        ws_get_state, ws_init_connection, ws_is_connected, ws_send_message,
-        ws_set_app_background_state, ws_update_config,
-    };
-
     tauri::generate_handler![
-        // 桌面端特定命令
-        #[cfg(desktop)]
-        default_window_icon,
-        #[cfg(desktop)]
-        screenshot,
-        #[cfg(desktop)]
-        audio,
-        #[cfg(desktop)]
-        set_height,
-        #[cfg(desktop)]
-        get_video_thumbnail,
-        #[cfg(target_os = "macos")]
-        hide_title_bar_buttons,
-        #[cfg(target_os = "macos")]
-        show_title_bar_buttons,
-        #[cfg(target_os = "macos")]
-        set_macos_traffic_lights_spacing,
-        #[cfg(target_os = "macos")]
-        set_window_level_above_menubar,
-        #[cfg(target_os = "macos")]
-        set_window_movable,
-        #[cfg(desktop)]
-        push_window_payload,
-        #[cfg(desktop)]
-        get_window_payload,
-        get_files_meta,
-        #[cfg(desktop)]
-        get_directory_usage_info_with_progress,
-        #[cfg(desktop)]
-        cancel_directory_scan,
-        #[cfg(target_os = "windows")]
-        get_windows_scale_info,
-        // 通用命令（桌面端和移动端都支持）
-        save_user_info,
-        get_user_tokens,
-        update_token,
-        remove_tokens,
-        update_user_last_opt_time,
-        page_room,
-        get_room_members,
-        update_my_room_info,
-        cursor_page_room_members,
-        list_contacts_command,
-        hide_contact_command,
-        page_msg,
-        sync_messages,
-        calibrate_window,
-        send_msg,
-        save_msg,
-        delete_message,
-        delete_room_messages,
-        update_message_recall_status,
-        save_message_mark,
-        // 聊天历史相关命令
-        query_chat_history,
-        // 文件管理相关命令
-        query_files,
-        get_navigation_items,
-        debug_message_stats,
-        // WebSocket 相关命令
-        ws_init_connection,
-        ws_disconnect,
-        ws_send_message,
-        ws_get_state,
-        ws_get_health,
-        ws_force_reconnect,
-        ws_update_config,
-        ws_is_connected,
-        ws_set_app_background_state,
-        ws_get_app_background_state,
-        login_command,
-        im_request_command,
-        im_sync_request_command,
-        get_settings,
-        update_settings,
-        // OAuth
-        start_oauth_server,
-        // Markdown 相关命令
-        parse_markdown,
-        get_readme_html,
-        upload_file_put,
-        qiniu_upload_resumable,
-        #[cfg(mobile)]
-        set_complete,
-        #[cfg(mobile)]
-        hide_splash_screen,
-        #[cfg(target_os = "ios")]
-        set_ios_badge,
-        #[cfg(target_os = "ios")]
-        request_ios_badge_authorization,
-        #[cfg(target_os = "ios")]
-        set_webview_keyboard_adjustment,
-        is_app_state_ready,
-        switch_user_database,
-        command::database_command::get_session_binding,
-        command::local_cache_command::read_thinking_cache,
-        command::local_cache_command::cache_thinking_metadata,
-        command::local_cache_command::cache_thinking_body,
-        command::local_cache_command::read_local_snapshot,
-        command::local_cache_command::cache_local_snapshot,
         // aichat V2 原生五端口与隔离存储命令
         v2::session::v2_session_activate,
         v2::session::v2_session_invalidate,
