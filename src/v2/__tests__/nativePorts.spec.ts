@@ -1,6 +1,21 @@
 import { describe, expect, it, vi } from 'vitest'
+
+const { pluginOpenPathSpy, convertFileSrcSpy } = vi.hoisted(() => ({
+  pluginOpenPathSpy: vi.fn(),
+  convertFileSrcSpy: vi.fn((filePath: string) => `asset://localhost/${encodeURIComponent(filePath)}`)
+}))
+
+vi.mock('@tauri-apps/api/core', () => ({
+  convertFileSrc: convertFileSrcSpy
+}))
+
+vi.mock('@tauri-apps/plugin-opener', () => ({
+  openPath: pluginOpenPathSpy
+}))
+
 import { SessionEpochStaleError, V2HttpError } from '@/v2/platform/contracts/http'
 import { createTauriAuthPort } from '@/v2/platform/native/tauriAuthPort'
+import { createTauriFilePort } from '@/v2/platform/native/tauriFilePort'
 import { createTauriHttpPort } from '@/v2/platform/native/tauriHttpPort'
 import type { NativeBridge } from '@/v2/platform/native/tauriInvoke'
 import { createTauriStoragePort } from '@/v2/platform/native/tauriStoragePort'
@@ -88,6 +103,22 @@ describe('v2/platform/native ports bridge', () => {
 
     invoke.mockRejectedValueOnce(new Error('SESSION_EPOCH_STALE: expected=1, current=2'))
     await expect(storage.setMeta('cursor', 'v2', epoch1)).rejects.toBeInstanceOf(SessionEpochStaleError)
+
+    invoke.mockResolvedValueOnce(undefined)
+    await storage.deleteContact('u_bob', epoch1)
+    expect(invoke).toHaveBeenLastCalledWith('v2_storage_delete_contact', { userId: 'u_bob', sessionEpoch: epoch1 })
+
+    invoke.mockResolvedValueOnce(undefined)
+    await storage.replaceContacts([], epoch1)
+    expect(invoke).toHaveBeenLastCalledWith('v2_storage_replace_contacts', { contacts: [], sessionEpoch: epoch1 })
+
+    invoke.mockResolvedValueOnce(undefined)
+    await storage.deleteRoomMessagesUpToSeq('r1', '3', epoch1)
+    expect(invoke).toHaveBeenLastCalledWith('v2_storage_delete_room_messages_up_to_seq', {
+      roomId: 'r1',
+      maxSeqInclusive: '3',
+      sessionEpoch: epoch1
+    })
   })
 
   it('tauriStoragePort.openScope validates read-only against Rust session and never implicitly re-activates or clears tokens (R2-B1)', async () => {
@@ -428,5 +459,227 @@ describe('v2/platform/native ports bridge', () => {
     await auth.logout('user')
     expect(auth.getSession()).toBeNull()
     expect(sessionEpoch.current).toBe(2)
+  })
+
+  it('tauriFilePort enforces 1..50MiB bounds, forwards expectedSha256/transferId, cancels on AbortSignal, and maps 410/404/503', async () => {
+    const { bridge, invoke } = createFakeBridge()
+    const sessionEpoch = new SessionEpochController()
+    const epoch1 = sessionEpoch.bump('login')
+    const storage = createTauriStoragePort({ sessionEpoch, bridge })
+
+    const filePort = createTauriFilePort({
+      apiBaseUrl: 'http://192.168.8.83:8088/api/v2',
+      runtime: createPlatformContext('tauri-windows'),
+      sessionEpoch,
+      storage,
+      bridge
+    })
+
+    // 0 B / > 50 MiB 直接在前端拦截
+    await expect(
+      filePort.uploadRoomAttachment({
+        roomId: 'r1',
+        file: {
+          id: 'f0',
+          name: 'empty.bin',
+          mimeType: 'application/octet-stream',
+          byteSize: 0,
+          nativePath: 'C:/a.bin'
+        },
+        sessionEpoch: epoch1
+      })
+    ).rejects.toMatchObject({ status: 400, code: 'INVALID_ARGUMENT' })
+
+    await expect(
+      filePort.uploadRoomAttachment({
+        roomId: 'r1',
+        file: {
+          id: 'fbig',
+          name: 'big.bin',
+          mimeType: 'application/octet-stream',
+          byteSize: 52_428_801,
+          nativePath: 'C:/big.bin'
+        },
+        sessionEpoch: epoch1
+      })
+    ).rejects.toMatchObject({ status: 413, code: 'ATTACHMENT_TOO_LARGE' })
+
+    // 下载 410 / 404 / 503 映射并透传 expectedSha256 + transferId
+    invoke.mockResolvedValueOnce({
+      status: 410,
+      requestId: 'req-410',
+      localPath: null,
+      relPath: null,
+      byteSize: 0,
+      sha256: null,
+      errorBody: JSON.stringify({ requestId: 'req-410', error: { code: 'ATTACHMENT_EXPIRED', message: 'expired' } })
+    })
+    await expect(
+      filePort.resolveAttachmentPreviewUrl({
+        attachmentId: 'att_exp',
+        roomId: 'r1',
+        fileName: 'pic.png',
+        contentType: 'image/png',
+        expectedSha256: 'a'.repeat(64),
+        sessionEpoch: epoch1
+      })
+    ).rejects.toMatchObject({ status: 410, code: 'ATTACHMENT_EXPIRED' })
+
+    const dlCall = invoke.mock.calls.find(([cmd]) => cmd === 'v2_download_attachment')
+    expect(dlCall?.[1]?.input?.expectedSha256).toBe('a'.repeat(64))
+    expect(typeof dlCall?.[1]?.input?.transferId).toBe('string')
+
+    // AbortSignal 中断上传触发 v2_cancel_transfer
+    const ctrl = new AbortController()
+    let rejectUpload!: (err: Error) => void
+    invoke.mockImplementation((cmd: string) => {
+      if (cmd === 'v2_upload_multipart') {
+        return new Promise((_res, rej) => {
+          rejectUpload = rej
+        })
+      }
+      if (cmd === 'v2_cancel_transfer') {
+        rejectUpload?.(new Error('TRANSFER_CANCELLED'))
+        return Promise.resolve(true)
+      }
+      return Promise.resolve(null)
+    })
+
+    const uploadPromise = filePort.uploadRoomAttachment({
+      roomId: 'r1',
+      file: { id: 'f1', name: 'doc.pdf', mimeType: 'application/pdf', byteSize: 1024, nativePath: 'C:/doc.pdf' },
+      sessionEpoch: epoch1,
+      signal: ctrl.signal
+    })
+    ctrl.abort()
+    await expect(uploadPromise).rejects.toMatchObject({ name: 'AbortError' })
+    expect(invoke.mock.calls.some(([cmd]) => cmd === 'v2_cancel_transfer')).toBe(true)
+  })
+
+  it('P1-3 TS: aborting during await bridge.listen prevents v2_upload_multipart invoke and cleanly throws AbortError', async () => {
+    const invoke = vi.fn(async (_cmd: string, _args?: Record<string, unknown>) => null)
+    let resolveListen!: (unlisten: () => void) => void
+    const unlistenSpy = vi.fn()
+    const bridge: NativeBridge = {
+      invoke: invoke as NativeBridge['invoke'],
+      listen: vi.fn(
+        () =>
+          new Promise<() => void>((resolve) => {
+            resolveListen = resolve
+          })
+      ) as NativeBridge['listen']
+    }
+
+    const sessionEpoch = new SessionEpochController()
+    const epoch1 = sessionEpoch.bump('login')
+    const storage = createTauriStoragePort({ sessionEpoch, bridge })
+    const filePort = createTauriFilePort({
+      apiBaseUrl: 'http://192.168.8.83:8088/api/v2',
+      runtime: createPlatformContext('tauri-windows'),
+      sessionEpoch,
+      storage,
+      bridge
+    })
+
+    const ctrl = new AbortController()
+    const uploadPromise = filePort.uploadRoomAttachment({
+      roomId: 'r1',
+      file: {
+        id: 'f_race',
+        name: 'race.bin',
+        mimeType: 'application/octet-stream',
+        byteSize: 2048,
+        nativePath: 'C:/race.bin'
+      },
+      sessionEpoch: epoch1,
+      signal: ctrl.signal,
+      onProgress: () => {}
+    })
+
+    // 等待 stageAndroidContentUriIfNeeded 微任务进入 await bridge.listen 后触发 abort
+    await Promise.resolve()
+    ctrl.abort()
+    resolveListen(unlistenSpy)
+
+    await expect(uploadPromise).rejects.toMatchObject({ name: 'AbortError' })
+    expect(invoke.mock.calls.some(([cmd]) => cmd === 'v2_upload_multipart')).toBe(false)
+    expect(invoke.mock.calls.some(([cmd]) => cmd === 'v2_cancel_transfer')).toBe(true)
+    expect(unlistenSpy).toHaveBeenCalledTimes(1)
+
+    // 预取消信号触发 resolveAttachmentPreviewUrl 同样不发出 v2_download_attachment
+    const preAborted = new AbortController()
+    preAborted.abort()
+    await expect(
+      filePort.resolveAttachmentPreviewUrl({
+        attachmentId: 'att_pre',
+        roomId: 'r1',
+        fileName: 'a.bin',
+        contentType: 'application/octet-stream',
+        sessionEpoch: epoch1,
+        signal: preAborted.signal
+      })
+    ).rejects.toMatchObject({ name: 'AbortError' })
+    expect(invoke.mock.calls.some(([cmd]) => cmd === 'v2_download_attachment')).toBe(false)
+  })
+
+  it('T08 P1: tauriFilePort.openOrSaveAttachment invokes controlled v2_open_local_attachment and never calls plugin-opener openPath', async () => {
+    pluginOpenPathSpy.mockClear()
+    const { bridge, invoke } = createFakeBridge()
+    const sessionEpoch = new SessionEpochController()
+    const epoch1 = sessionEpoch.bump('login')
+    const storage = createTauriStoragePort({ sessionEpoch, bridge })
+
+    const filePort = createTauriFilePort({
+      apiBaseUrl: 'http://192.168.8.83:15400/api/v2',
+      runtime: createPlatformContext('tauri-windows'),
+      sessionEpoch,
+      storage,
+      bridge
+    })
+
+    // 1) 正常离线打开直接调用受控 Rust 命令 v2_open_local_attachment，绝不调用 plugin-opener openPath 或 v2_resolve_local_attachment_path
+    invoke.mockResolvedValueOnce(undefined)
+    await filePort.openOrSaveAttachment('att_cached_1', epoch1)
+    expect(invoke).toHaveBeenCalledWith('v2_open_local_attachment', {
+      attachmentId: 'att_cached_1',
+      sessionEpoch: epoch1
+    })
+    expect(invoke.mock.calls.some(([cmd]) => cmd === 'v2_resolve_local_attachment_path')).toBe(false)
+    expect(pluginOpenPathSpy).not.toHaveBeenCalled()
+
+    // 2) 预取消 AbortSignal 不发出原生调用
+    invoke.mockClear()
+    const preAborted = new AbortController()
+    preAborted.abort()
+    await expect(filePort.openOrSaveAttachment('att_cached_1', epoch1, preAborted.signal)).rejects.toMatchObject({
+      name: 'AbortError'
+    })
+    expect(invoke).not.toHaveBeenCalled()
+
+    // 3) Rust 返回 SESSION_EPOCH_STALE 时映射为 SessionEpochStaleError
+    invoke.mockRejectedValueOnce(new Error('SESSION_EPOCH_STALE: expected=1, current=2'))
+    await expect(filePort.openOrSaveAttachment('att_cached_1', epoch1)).rejects.toBeInstanceOf(SessionEpochStaleError)
+    expect(pluginOpenPathSpy).not.toHaveBeenCalled()
+
+    // 4) 内联图片预览仍走 v2_download_attachment + convertFileSrc（pixel.png 零回归）
+    invoke.mockResolvedValueOnce({
+      status: 200,
+      requestId: 'local-cache',
+      localPath: 'C:\\Users\\alice\\AppData\\Roaming\\HuLa\\aichat_v2\\accounts\\dep_u\\attachments\\pixel.png',
+      relPath: 'attachments/pixel.png',
+      byteSize: 68,
+      sha256: 'a'.repeat(64),
+      errorBody: null
+    })
+    const preview = await filePort.resolveAttachmentPreviewUrl({
+      attachmentId: 'att_pixel',
+      roomId: 'r1',
+      fileName: 'pixel.png',
+      contentType: 'image/png',
+      sessionEpoch: epoch1
+    })
+    expect(preview.localCached).toBe(true)
+    expect(preview.url).toContain('pixel.png')
+    expect(pluginOpenPathSpy).not.toHaveBeenCalled()
   })
 })

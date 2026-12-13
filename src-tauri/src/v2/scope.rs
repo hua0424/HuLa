@@ -202,6 +202,36 @@ pub fn safe_remove_temp_file(target: &Path, allowed_tmp_dir: &Path) -> Result<()
     std::fs::remove_file(&canonical).map_err(|e| format!("清理临时文件失败: {e}"))
 }
 
+/// 启动/激活账号时扫描并清理该账号 `tmp/` 目录内遗留的 `.part` 临时分片文件：
+/// - 仅扫描 `tmp_dir` 直接子项，不递归且绝不触碰数据库文件、符号链接或 `attachments/`
+pub fn sweep_stale_part_files(tmp_dir: &Path) -> usize {
+    let Ok(dir_meta) = std::fs::symlink_metadata(tmp_dir) else {
+        return 0;
+    };
+    if is_reparse_or_symlink(&dir_meta) || !dir_meta.is_dir() {
+        return 0;
+    }
+    let Ok(entries) = std::fs::read_dir(tmp_dir) else {
+        return 0;
+    };
+    let mut removed = 0usize;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let is_part = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|n| n.to_ascii_lowercase().ends_with(".part"))
+            .unwrap_or(false);
+        if !is_part || is_protected_db_filename(&path) {
+            continue;
+        }
+        if safe_remove_temp_file(&path, tmp_dir).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
 pub fn build_account_scope_segment(
     deployment_key: &str,
     account_id: &str,
@@ -360,6 +390,40 @@ mod tests {
         std::fs::write(&legit_tmp, b"temp-payload").unwrap();
         safe_remove_temp_file(&legit_tmp, &paths.tmp_dir).unwrap();
         assert!(!legit_tmp.exists());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn sweep_stale_part_files_removes_only_regular_part_files_in_tmp() {
+        let root = std::env::temp_dir().join(format!("hula_v2_sweep_{}", uuid::Uuid::new_v4()));
+        let paths =
+            AccountPaths::from_data_root(&root, "http://127.0.0.1:8088", "usr_sweep").unwrap();
+        paths.ensure_dirs().unwrap();
+
+        // 应保留的文件：主库、WAL/SHM、attachments 内文件、tmp 内非 .part 文件
+        std::fs::write(&paths.db_path, b"db").unwrap();
+        let wal = paths.root.join("aichat_v2.sqlite-wal");
+        std::fs::write(&wal, b"wal").unwrap();
+        let att_file = paths.attachments_dir.join("att_keep.part");
+        std::fs::write(&att_file, b"keep-att").unwrap();
+        let keep_non_part = paths.tmp_dir.join("up_active.bin");
+        std::fs::write(&keep_non_part, b"keep-non-part").unwrap();
+
+        // 应清理的 .part 残留文件
+        let stale1 = paths.tmp_dir.join("dl_stale_1.part");
+        let stale2 = paths.tmp_dir.join("dl_stale_2.PART");
+        std::fs::write(&stale1, b"half").unwrap();
+        std::fs::write(&stale2, b"half2").unwrap();
+
+        let removed = sweep_stale_part_files(&paths.tmp_dir);
+        assert_eq!(removed, 2);
+        assert!(!stale1.exists());
+        assert!(!stale2.exists());
+        assert!(paths.db_path.exists());
+        assert!(wal.exists());
+        assert!(att_file.exists());
+        assert!(keep_non_part.exists());
 
         let _ = std::fs::remove_dir_all(&root);
     }

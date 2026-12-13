@@ -1,5 +1,19 @@
 <template>
-  <section class="flex flex-col h-full min-h-0 bg-#f8fafc" data-testid="v2-chat-pane">
+  <section
+    class="flex flex-col h-full min-h-0 bg-#f8fafc relative"
+    data-testid="v2-chat-pane"
+    @dragover.prevent="isDragOver = true"
+    @dragleave.prevent="isDragOver = false"
+    @drop.prevent="handleDropFiles">
+    <div
+      v-if="isDragOver && room"
+      class="absolute inset-0 z-20 bg-#2563eb/12 border-2 border-dashed border-#2563eb flex items-center justify-center pointer-events-none"
+      data-testid="v2-chat-drop-overlay">
+      <span class="px-14px py-8px rounded-8px bg-#ffffff text-#1d4ed8 text-13px font-600 shadow-sm">
+        松开鼠标上传图片或文件（≤50 MiB）
+      </span>
+    </div>
+
     <header
       class="flex items-center justify-between gap-8px px-12px py-10px bg-#ffffff border-b border-solid border-#e5e7eb shrink-0">
       <div class="flex items-center gap-8px min-w-0">
@@ -14,27 +28,38 @@
         </button>
         <div class="min-w-0">
           <h2 class="text-14px font-600 m-0 text-#111827 truncate" data-testid="v2-chat-title">
+            <span v-if="room?.roomType === 'GROUP'" class="text-11px text-#0f766e mr-4px">[群]</span>
             {{ room ? room.displayName : '请选择一个会话' }}
           </h2>
           <p v-if="room" class="text-11px text-#6b7280 m-0 mt-2px">
             已读 seq={{ room.readSeq }} / 最新 seq={{ room.roomLastSeq }}
+            <span v-if="room.muted" class="ml-6px text-#9ca3af">· 已免打扰</span>
           </p>
         </div>
       </div>
 
-      <button
-        v-if="room"
-        type="button"
-        class="px-10px py-4px rounded-6px border border-solid border-#d1d5db bg-#ffffff text-12px text-#374151 cursor-pointer shrink-0"
-        data-testid="v2-chat-mark-read"
-        aria-label="标记当前会话已读"
-        @click="$emit('mark-read')">
-        标记已读
-      </button>
+      <div v-if="room" class="flex items-center gap-6px shrink-0">
+        <button
+          type="button"
+          class="px-10px py-4px rounded-6px border border-solid border-#d1d5db bg-#ffffff text-12px text-#374151 cursor-pointer"
+          data-testid="v2-chat-settings-toggle"
+          aria-label="打开或关闭会话设置"
+          @click="$emit('toggle-settings')">
+          {{ room.roomType === 'GROUP' ? '群设置' : '设置' }}
+        </button>
+        <button
+          type="button"
+          class="px-10px py-4px rounded-6px border border-solid border-#d1d5db bg-#ffffff text-12px text-#374151 cursor-pointer"
+          data-testid="v2-chat-mark-read"
+          aria-label="标记当前会话已读"
+          @click="$emit('mark-read')">
+          标记已读
+        </button>
+      </div>
     </header>
 
     <div v-if="!room" class="flex-1 flex items-center justify-center text-13px text-#6b7280 p-16px">
-      选择左侧私聊会话开始对话
+      选择左侧会话开始对话
     </div>
 
     <template v-else>
@@ -57,31 +82,182 @@
         </div>
 
         <div
-          v-for="item in timeline"
+          v-for="item in visibleTimeline"
           :key="item.key"
           class="flex flex-col"
           :class="item.isSelf ? 'items-end' : 'items-start'"
           :data-testid="`v2-msg-bubble-${item.messageId ?? item.clientMessageId}`">
+          <!-- 群聊发送者名称（优先群昵称 nicknameInRoom，回退个人 displayName） -->
+          <div
+            v-if="room.roomType === 'GROUP' && !item.isSelf"
+            class="text-11px text-#4b5563 mb-2px px-4px"
+            :data-testid="`v2-msg-sender-${item.messageId ?? item.clientMessageId}`">
+            {{ resolveSenderLabel(item.senderId) }}
+          </div>
+
           <div
             class="max-w-78% rounded-12px px-12px py-8px text-13px leading-1.5 whitespace-pre-wrap break-words"
             :class="
               item.isSelf ? 'bg-#2563eb text-#ffffff' : 'bg-#ffffff text-#111827 border border-solid border-#e5e7eb'
             ">
-            {{ item.text }}
+            <!-- 引用回复预览 -->
+            <div
+              v-if="item.inReplyTo"
+              class="mb-6px px-8px py-4px rounded-6px text-11px border-l-2 border-solid"
+              :class="
+                item.isSelf ? 'bg-#1d4ed8/50 border-#bfdbfe text-#eff6ff' : 'bg-#f3f4f6 border-#9ca3af text-#4b5563'
+              "
+              :data-testid="`v2-msg-quote-${item.messageId ?? item.clientMessageId}`">
+              {{ formatQuotedMessage(item.inReplyTo) }}
+            </div>
+
+            <!-- 群 @mentions 展示 -->
+            <div
+              v-if="item.mentions.length > 0"
+              class="flex flex-wrap gap-4px mb-4px"
+              :data-testid="`v2-msg-mentions-${item.messageId ?? item.clientMessageId}`">
+              <span
+                v-for="uid in item.mentions"
+                :key="uid"
+                class="px-5px py-1px rounded-4px text-11px font-600"
+                :class="item.isSelf ? 'bg-#1d4ed8 text-#dbeafe' : 'bg-#eff6ff text-#1d4ed8'">
+                @{{ resolveSenderLabel(uid) }}
+              </span>
+            </div>
+
+            <!-- TEXT 正文 -->
+            <template v-if="item.kind === 'TEXT'">
+              {{ item.text }}
+            </template>
+
+            <!-- IMAGE 附件展示（原生走 asset://，H5 走受管 ObjectURL + IDB blobs 离线可读） -->
+            <template v-else-if="item.kind === 'IMAGE'">
+              <div class="flex flex-col gap-6px" :data-testid="`v2-msg-image-${getAttachmentId(item)}`">
+                <template v-if="getAttachmentBody(item)">
+                  <div
+                    v-if="attachmentErrorById[getAttachmentBody(item)!.attachmentId]"
+                    class="text-12px p-6px rounded-6px"
+                    :class="item.isSelf ? 'bg-#1e3a8a text-#fef2f2' : 'bg-#fef2f2 text-#b91c1c'"
+                    :data-testid="`v2-attachment-error-${getAttachmentBody(item)!.attachmentId}`">
+                    <div>{{ attachmentErrorById[getAttachmentBody(item)!.attachmentId].message }}</div>
+                    <button
+                      v-if="attachmentErrorById[getAttachmentBody(item)!.attachmentId].retryable"
+                      type="button"
+                      class="mt-4px px-8px py-2px rounded-4px border border-solid border-current bg-transparent text-11px cursor-pointer"
+                      :data-testid="`v2-attachment-retry-${getAttachmentBody(item)!.attachmentId}`"
+                      @click="loadAttachmentPreview(getAttachmentBody(item)!)">
+                      重试加载
+                    </button>
+                  </div>
+                  <img
+                    v-else-if="attachmentPreviewById[getAttachmentBody(item)!.attachmentId]"
+                    :src="attachmentPreviewById[getAttachmentBody(item)!.attachmentId].url"
+                    :alt="getAttachmentBody(item)!.fileName"
+                    class="max-w-240px max-h-240px rounded-8px object-contain cursor-pointer"
+                    :data-testid="`v2-attachment-img-${getAttachmentBody(item)!.attachmentId}`"
+                    @click="openAttachment(getAttachmentBody(item)!)" />
+                  <div v-else class="flex items-center gap-6px">
+                    <button
+                      type="button"
+                      class="px-10px py-6px rounded-6px border border-solid border-current bg-transparent text-12px cursor-pointer"
+                      :data-testid="`v2-attachment-load-${getAttachmentBody(item)!.attachmentId}`"
+                      :disabled="loadingAttachments[getAttachmentBody(item)!.attachmentId]"
+                      @click="loadAttachmentPreview(getAttachmentBody(item)!)">
+                      {{
+                        loadingAttachments[getAttachmentBody(item)!.attachmentId]
+                          ? '正在加载图片...'
+                          : `查看图片：${getAttachmentBody(item)!.fileName}`
+                      }}
+                    </button>
+                    <button
+                      v-if="loadingAttachments[getAttachmentBody(item)!.attachmentId]"
+                      type="button"
+                      class="px-8px py-4px rounded-6px border border-solid border-current bg-transparent text-11px cursor-pointer"
+                      :data-testid="`v2-attachment-cancel-${getAttachmentBody(item)!.attachmentId}`"
+                      aria-label="取消下载附件"
+                      @click="cancelAttachmentDownload(getAttachmentBody(item)!.attachmentId)">
+                      取消
+                    </button>
+                  </div>
+                  <div class="flex items-center justify-between gap-8px text-11px opacity-85">
+                    <span class="truncate">{{ getAttachmentBody(item)!.fileName }}</span>
+                    <span>{{ formatByteSize(getAttachmentBody(item)!.byteSize) }}</span>
+                  </div>
+                </template>
+                <span v-else>{{ item.text }}</span>
+              </div>
+            </template>
+
+            <!-- FILE 附件展示 -->
+            <template v-else>
+              <div class="flex flex-col gap-6px" :data-testid="`v2-msg-file-${getAttachmentId(item)}`">
+                <template v-if="getAttachmentBody(item)">
+                  <div class="font-600 break-all">{{ getAttachmentBody(item)!.fileName }}</div>
+                  <div class="text-11px opacity-85">
+                    {{ formatByteSize(getAttachmentBody(item)!.byteSize) }} ·
+                    {{ getAttachmentBody(item)!.contentType }}
+                  </div>
+                  <div
+                    v-if="attachmentErrorById[getAttachmentBody(item)!.attachmentId]"
+                    class="text-11px p-6px rounded-6px"
+                    :class="item.isSelf ? 'bg-#1e3a8a text-#fef2f2' : 'bg-#fef2f2 text-#b91c1c'"
+                    :data-testid="`v2-attachment-error-${getAttachmentBody(item)!.attachmentId}`">
+                    {{ attachmentErrorById[getAttachmentBody(item)!.attachmentId].message }}
+                  </div>
+                  <div class="flex items-center gap-6px">
+                    <button
+                      type="button"
+                      class="px-8px py-3px rounded-4px border border-solid border-current bg-transparent text-11px cursor-pointer disabled:opacity-50"
+                      :data-testid="`v2-attachment-open-${getAttachmentBody(item)!.attachmentId}`"
+                      :disabled="
+                        loadingAttachments[getAttachmentBody(item)!.attachmentId] ||
+                        attachmentErrorById[getAttachmentBody(item)!.attachmentId]?.retryable === false
+                      "
+                      @click="openAttachment(getAttachmentBody(item)!)">
+                      {{
+                        loadingAttachments[getAttachmentBody(item)!.attachmentId]
+                          ? '下载中...'
+                          : attachmentPreviewById[getAttachmentBody(item)!.attachmentId]?.localCached
+                            ? isNativePlatform
+                              ? '离线打开'
+                              : '离线打开 / 保存'
+                            : '下载 / 打开'
+                      }}
+                    </button>
+                    <button
+                      v-if="loadingAttachments[getAttachmentBody(item)!.attachmentId]"
+                      type="button"
+                      class="px-8px py-3px rounded-4px border border-solid border-current bg-transparent text-11px cursor-pointer"
+                      :data-testid="`v2-attachment-cancel-${getAttachmentBody(item)!.attachmentId}`"
+                      aria-label="取消下载附件"
+                      @click="cancelAttachmentDownload(getAttachmentBody(item)!.attachmentId)">
+                      取消
+                    </button>
+                  </div>
+                </template>
+                <span v-else>{{ item.text }}</span>
+              </div>
+            </template>
           </div>
+
           <div class="flex items-center gap-6px mt-3px text-11px text-#6b7280">
             <span v-if="item.seq">seq {{ item.seq }}</span>
+            <button
+              v-if="item.messageId && item.status === 'SENT'"
+              type="button"
+              class="px-5px py-1px rounded-4px border-0 bg-transparent text-#6b7280 hover:text-#2563eb text-11px cursor-pointer"
+              :data-testid="`v2-msg-reply-${item.messageId}`"
+              aria-label="引用回复该消息"
+              @click="selectReplyTarget(item)">
+              回复
+            </button>
             <span v-if="item.status === 'SENDING'" data-testid="v2-msg-status-sending">发送中...</span>
             <template v-else-if="item.status === 'FAILED'">
               <span class="text-#dc2626" data-testid="v2-msg-status-failed">
-                {{
-                  item.errorCode === 'SEND_KEY_CONFLICT'
-                    ? '发送键冲突 (409 SEND_KEY_CONFLICT)'
-                    : `发送失败 (${item.errorCode || 'NETWORK_ERROR'})`
-                }}
+                {{ formatOutboxError(item.errorCode) }}
               </span>
               <button
-                v-if="item.clientMessageId && item.errorCode !== 'SEND_KEY_CONFLICT'"
+                v-if="item.clientMessageId && isRetryableOutboxError(item.errorCode)"
                 type="button"
                 class="px-6px py-1px rounded-4px border border-solid border-#dc2626 bg-#ffffff text-#dc2626 text-11px cursor-pointer"
                 :data-testid="`v2-msg-retry-${item.clientMessageId}`"
@@ -104,23 +280,127 @@
       </div>
 
       <footer
-        class="bg-#ffffff border-t border-solid border-#e5e7eb p-10px shrink-0"
+        class="bg-#ffffff border-t border-solid border-#e5e7eb p-10px shrink-0 flex flex-col gap-6px"
         style="padding-bottom: max(10px, env(safe-area-inset-bottom))"
         data-testid="v2-chat-composer">
-        <div v-if="sendError" class="text-12px text-#dc2626 mb-6px" data-testid="v2-chat-send-error">
-          {{ sendError }}
+        <!-- 在途上传进度与取消 -->
+        <div
+          v-for="up in roomUploads"
+          :key="up.uploadId"
+          class="flex items-center justify-between gap-8px px-8px py-5px rounded-6px bg-#eff6ff text-#1d4ed8 text-11px"
+          :data-testid="`v2-upload-progress-${up.uploadId}`">
+          <span class="truncate">
+            正在上传 {{ up.fileName }} ({{
+              up.total > 0 ? Math.min(100, Math.round((up.loaded / up.total) * 100)) : 0
+            }}%)
+          </span>
+          <button
+            type="button"
+            class="px-6px py-2px rounded-4px border border-solid border-#2563eb bg-#ffffff text-#2563eb text-11px cursor-pointer shrink-0"
+            :data-testid="`v2-upload-cancel-${up.uploadId}`"
+            aria-label="取消上传"
+            @click="$emit('cancel-upload', up.uploadId)">
+            取消
+          </button>
         </div>
+
+        <!-- 待引用消息预览条 -->
+        <div
+          v-if="activeReplyTarget"
+          class="flex items-center justify-between gap-8px px-8px py-5px rounded-6px bg-#f3f4f6 text-12px text-#374151"
+          data-testid="v2-composer-reply-bar">
+          <span class="truncate">
+            回复 {{ resolveSenderLabel(activeReplyTarget.senderId) }}: {{ activeReplyTarget.text }}
+          </span>
+          <button
+            type="button"
+            class="px-6px py-1px rounded-4px border border-solid border-#d1d5db bg-#ffffff text-11px cursor-pointer shrink-0"
+            data-testid="v2-composer-reply-clear"
+            aria-label="取消引用回复"
+            @click="clearReplyTarget">
+            取消
+          </button>
+        </div>
+
+        <!-- 群 @mentions 已选列表与选择器 -->
+        <div v-if="selectedMentions.length > 0" class="flex flex-wrap gap-4px" data-testid="v2-selected-mentions">
+          <span
+            v-for="uid in selectedMentions"
+            :key="uid"
+            class="inline-flex items-center gap-4px px-6px py-2px rounded-full bg-#dbeafe text-#1d4ed8 text-11px"
+            :data-testid="`v2-mention-chip-${uid}`">
+            @{{ resolveSenderLabel(uid) }}
+            <button
+              type="button"
+              class="border-0 bg-transparent text-#1d4ed8 cursor-pointer p-0 text-11px"
+              aria-label="移除提及成员"
+              @click="removeMention(uid)">
+              ×
+            </button>
+          </span>
+        </div>
+
+        <div
+          v-if="showMentionPicker && room.roomType === 'GROUP'"
+          class="flex flex-wrap gap-4px p-6px rounded-6px bg-#f8fafc border border-solid border-#e5e7eb"
+          data-testid="v2-mention-picker">
+          <span v-if="mentionableMembers.length === 0" class="text-11px text-#6b7280">暂无可 @ 的群成员</span>
+          <button
+            v-for="member in mentionableMembers"
+            :key="member.userId"
+            type="button"
+            class="px-8px py-3px rounded-4px border border-solid border-#d1d5db bg-#ffffff text-11px text-#111827 cursor-pointer"
+            :data-testid="`v2-mention-option-${member.userId}`"
+            @click="addMention(member.userId)">
+            @{{ resolveRoomDisplayName(member.nicknameInRoom, member.user.displayName) }}
+          </button>
+        </div>
+
+        <div v-if="sendError || localError" class="text-12px text-#dc2626" data-testid="v2-chat-send-error">
+          {{ sendError || localError }}
+        </div>
+
+        <!-- 附件与 @ 工具栏 -->
+        <div class="flex items-center gap-6px">
+          <button
+            type="button"
+            class="px-8px py-3px rounded-6px border border-solid border-#d1d5db bg-#ffffff text-11px text-#374151 cursor-pointer"
+            data-testid="v2-composer-pick-image"
+            aria-label="发送图片"
+            @click="pickAndUpload('image')">
+            图片
+          </button>
+          <button
+            type="button"
+            class="px-8px py-3px rounded-6px border border-solid border-#d1d5db bg-#ffffff text-11px text-#374151 cursor-pointer"
+            data-testid="v2-composer-pick-file"
+            aria-label="发送文件"
+            @click="pickAndUpload('file')">
+            文件
+          </button>
+          <button
+            v-if="room.roomType === 'GROUP'"
+            type="button"
+            class="px-8px py-3px rounded-6px border border-solid border-#d1d5db bg-#ffffff text-11px text-#374151 cursor-pointer"
+            data-testid="v2-mention-toggle"
+            aria-label="选择群成员提及"
+            @click="showMentionPicker = !showMentionPicker">
+            @提及
+          </button>
+        </div>
+
         <div class="flex items-end gap-8px">
           <textarea
             v-model="draft"
             rows="2"
             class="flex-1 resize-none rounded-8px border border-solid border-#d1d5db p-8px text-13px text-#111827 bg-#ffffff box-border outline-none"
-            placeholder="输入消息（Enter 发送，Shift+Enter 换行）"
+            placeholder="输入消息（Enter 发送，Shift+Enter 换行；支持粘贴或拖放图片/文件）"
             data-testid="v2-composer-input"
             aria-label="消息输入框"
             @compositionstart="imeGuard.onCompositionStart()"
             @compositionend="imeGuard.onCompositionEnd()"
-            @keydown="handleKeydown" />
+            @keydown="handleKeydown"
+            @paste="handlePasteFiles" />
           <button
             type="button"
             class="px-14px py-8px rounded-8px bg-#2563eb text-#ffffff border-0 text-13px font-600 cursor-pointer shrink-0 disabled:opacity-50"
@@ -137,9 +417,24 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { getV2CoreContext } from '@/v2/core/context'
 import { createImeComposerGuard } from '@/v2/core/ime'
-import type { V2RoomView, V2TimelineItem } from '@/v2/core/types'
+import { isSeqAfterJoinBoundary, resolveQuotedMessagePreview } from '@/v2/core/seq'
+import type { V2InFlightUpload } from '@/v2/core/stores/chat'
+import {
+  type AttachmentMessageBody,
+  isAttachmentMessageBody,
+  normalizeMentions,
+  type RoomMemberDto,
+  resolveRoomDisplayName,
+  type V2RoomView,
+  type V2TimelineItem
+} from '@/v2/core/types'
+import type { PublicUser } from '@/v2/platform/contracts/auth'
+import { MAX_ATTACHMENT_BYTES, type PickedFile } from '@/v2/platform/contracts/file'
+import { SessionEpochStaleError, V2HttpError } from '@/v2/platform/contracts/http'
+import { filesToPickedFiles } from '@/v2/platform/web/webFilePort'
 
 const props = defineProps<{
   room: V2RoomView | null
@@ -148,11 +443,22 @@ const props = defineProps<{
   loadingHistory: boolean
   showBack?: boolean
   sendError?: string | null
+  members?: RoomMemberDto[]
+  usersById?: Record<string, PublicUser>
+  currentUserId?: string
+  blockedUserIds?: string[]
+  inFlightUploads?: V2InFlightUpload[]
 }>()
 
 const emit = defineEmits<{
   (e: 'back'): void
-  (e: 'send', text: string): void
+  (e: 'send', text: string, meta?: { inReplyTo?: string | null; mentions?: string[] }): void
+  (
+    e: 'upload-file',
+    payload: { file: PickedFile; kind?: 'IMAGE' | 'FILE'; inReplyTo?: string | null; mentions?: string[] }
+  ): void
+  (e: 'cancel-upload', uploadId: string): void
+  (e: 'toggle-settings'): void
   (e: 'retry', clientMessageId: string): void
   (e: 'discard', clientMessageId: string): void
   (e: 'load-earlier'): void
@@ -160,10 +466,320 @@ const emit = defineEmits<{
 }>()
 
 const draft = ref('')
+const localError = ref<string | null>(null)
+const isDragOver = ref(false)
+const showMentionPicker = ref(false)
+const selectedMentions = ref<string[]>([])
+const activeReplyTarget = ref<V2TimelineItem | null>(null)
 const scrollContainerRef = ref<HTMLElement | null>(null)
 const imeGuard = createImeComposerGuard()
 
-const lastTailKey = computed(() => (props.timeline.length > 0 ? props.timeline[props.timeline.length - 1].key : null))
+const isNativePlatform = ref(false)
+const attachmentPreviewById = ref<Record<string, { url: string; localCached: boolean }>>({})
+const attachmentErrorById = ref<Record<string, { code: string; message: string; retryable: boolean }>>({})
+const loadingAttachments = ref<Record<string, boolean>>({})
+const attachmentAbortControllers = new Map<string, AbortController>()
+const inFlightPreviewPromises = new Map<string, Promise<void>>()
+let unsubEpochChange: (() => void) | null = null
+
+const blockedSet = computed(() => new Set(props.blockedUserIds ?? []))
+
+const visibleTimeline = computed<V2TimelineItem[]>(() => {
+  const joinAfterSeq = props.room?.joinAfterSeq
+  return props.timeline.filter((item) => {
+    if (blockedSet.value.size > 0 && blockedSet.value.has(item.senderId)) {
+      return false
+    }
+    if (item.seq && !isSeqAfterJoinBoundary(item.seq, joinAfterSeq)) {
+      return false
+    }
+    return true
+  })
+})
+
+const lastTailKey = computed(() =>
+  visibleTimeline.value.length > 0 ? visibleTimeline.value[visibleTimeline.value.length - 1].key : null
+)
+
+const roomUploads = computed(() => {
+  if (!props.room || !props.inFlightUploads) return []
+  return props.inFlightUploads.filter((u) => u.roomId === props.room!.roomId)
+})
+
+const membersByUserId = computed<Record<string, RoomMemberDto>>(() => {
+  const map: Record<string, RoomMemberDto> = {}
+  for (const m of props.members ?? []) {
+    map[m.userId] = m
+  }
+  return map
+})
+
+const mentionableMembers = computed(() => {
+  return (props.members ?? []).filter((m) => m.userId !== props.currentUserId && !blockedSet.value.has(m.userId))
+})
+
+const timelineByMessageId = computed<Record<string, V2TimelineItem>>(() => {
+  const map: Record<string, V2TimelineItem> = {}
+  for (const item of visibleTimeline.value) {
+    if (item.messageId) {
+      map[item.messageId] = item
+    }
+  }
+  return map
+})
+
+const resolveSenderLabel = (userId: string): string => {
+  const member = membersByUserId.value[userId]
+  if (member) {
+    return resolveRoomDisplayName(member.nicknameInRoom, member.user.displayName)
+  }
+  const user = props.usersById?.[userId]
+  return user?.displayName || user?.username || userId
+}
+
+const formatQuotedMessage = (replyToId: string): string => {
+  return resolveQuotedMessagePreview({
+    replyToMessageId: replyToId,
+    visibleTimelineById: timelineByMessageId.value,
+    blockedUserIds: blockedSet.value,
+    joinAfterSeq: props.room?.joinAfterSeq,
+    resolveSenderLabel
+  })
+}
+
+const getAttachmentBody = (item: V2TimelineItem): AttachmentMessageBody | null => {
+  return isAttachmentMessageBody(item.body) ? item.body : null
+}
+
+const getAttachmentId = (item: V2TimelineItem): string => {
+  const body = item.body as Partial<AttachmentMessageBody> | null
+  return body?.attachmentId ?? item.messageId ?? item.clientMessageId ?? 'att'
+}
+
+const formatByteSize = (bytes: number): string => {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`
+}
+
+const isRetryableOutboxError = (errorCode: string | null): boolean => {
+  return (
+    errorCode !== 'SEND_KEY_CONFLICT' && errorCode !== 'ATTACHMENT_ALREADY_BOUND' && errorCode !== 'ATTACHMENT_EXPIRED'
+  )
+}
+
+const formatOutboxError = (errorCode: string | null): string => {
+  if (errorCode === 'SEND_KEY_CONFLICT') return '发送键冲突 (409 SEND_KEY_CONFLICT)'
+  if (errorCode === 'ATTACHMENT_ALREADY_BOUND') return '附件已被绑定 (409 ATTACHMENT_ALREADY_BOUND)'
+  if (errorCode === 'ATTACHMENT_EXPIRED') return '附件已过期，请重新上传 (410 ATTACHMENT_EXPIRED)'
+  if (errorCode === 'ATTACHMENT_NOT_FOUND') return '附件不存在或无权绑定 (404 ATTACHMENT_NOT_FOUND)'
+  if (errorCode === 'MEMBER_EPOCH_STALE') return '成员代次已变更，请刷新后重发 (409 MEMBER_EPOCH_STALE)'
+  if (errorCode === 'USER_BLOCKED') return '因屏蔽关系无法发送 (403 USER_BLOCKED)'
+  if (errorCode === 'ROOM_FORBIDDEN') return '无权访问该房间 (404 ROOM_FORBIDDEN)'
+  return `发送失败 (${errorCode || 'NETWORK_ERROR'})`
+}
+
+const classifyAttachmentLoadError = (error: unknown): { code: string; message: string; retryable: boolean } => {
+  if (error instanceof V2HttpError) {
+    if (error.status === 410 || error.code === 'ATTACHMENT_EXPIRED') {
+      return { code: 'ATTACHMENT_EXPIRED', message: '附件已过期（超过 72 小时，未缓存到本地）', retryable: false }
+    }
+    if (error.status === 404 || error.code === 'ATTACHMENT_NOT_FOUND') {
+      return { code: 'ATTACHMENT_NOT_FOUND', message: '附件不存在或当前无权访问', retryable: false }
+    }
+    if (error.status === 503 || error.code === 'ATTACHMENT_UNAVAILABLE') {
+      return { code: 'ATTACHMENT_UNAVAILABLE', message: '附件存储暂不可用，请稍后重试', retryable: true }
+    }
+    return { code: error.code, message: `${error.code}: ${error.message}`, retryable: true }
+  }
+  return {
+    code: 'DOWNLOAD_ERROR',
+    message: error instanceof Error ? error.message : String(error),
+    retryable: true
+  }
+}
+
+const ensureAttachmentAbortController = (attachmentId: string): AbortController => {
+  const existing = attachmentAbortControllers.get(attachmentId)
+  if (existing && !existing.signal.aborted) {
+    return existing
+  }
+  const next = new AbortController()
+  attachmentAbortControllers.set(attachmentId, next)
+  return next
+}
+
+const cancelAttachmentDownload = (attachmentId: string) => {
+  const ctrl = attachmentAbortControllers.get(attachmentId)
+  if (ctrl) {
+    attachmentAbortControllers.delete(attachmentId)
+    ctrl.abort()
+  }
+  inFlightPreviewPromises.delete(attachmentId)
+  if (loadingAttachments.value[attachmentId]) {
+    const nextLoading = { ...loadingAttachments.value }
+    delete nextLoading[attachmentId]
+    loadingAttachments.value = nextLoading
+  }
+}
+
+const loadAttachmentPreview = async (body: AttachmentMessageBody): Promise<void> => {
+  if (!props.room) return
+  const existingPromise = inFlightPreviewPromises.get(body.attachmentId)
+  if (existingPromise) {
+    await existingPromise
+    return
+  }
+
+  let ctx: ReturnType<typeof getV2CoreContext>
+  try {
+    ctx = getV2CoreContext()
+  } catch {
+    return
+  }
+  const epoch = ctx.platform.sessionEpoch.current
+  const roomId = props.room.roomId
+  const ctrl = ensureAttachmentAbortController(body.attachmentId)
+  const signal = ctrl.signal
+
+  loadingAttachments.value = { ...loadingAttachments.value, [body.attachmentId]: true }
+  if (attachmentErrorById.value[body.attachmentId]) {
+    const nextErr = { ...attachmentErrorById.value }
+    delete nextErr[body.attachmentId]
+    attachmentErrorById.value = nextErr
+  }
+
+  let run!: Promise<void>
+  run = (async () => {
+    try {
+      const res = await ctx.platform.file.resolveAttachmentPreviewUrl({
+        attachmentId: body.attachmentId,
+        roomId,
+        fileName: body.fileName,
+        contentType: body.contentType,
+        expiresAt: body.expiresAt,
+        expectedSha256: body.sha256,
+        sessionEpoch: epoch,
+        signal
+      })
+      if (signal.aborted || !ctx.platform.sessionEpoch.isCurrent(epoch) || props.room?.roomId !== roomId) return
+      attachmentPreviewById.value = {
+        ...attachmentPreviewById.value,
+        [body.attachmentId]: res
+      }
+    } catch (error) {
+      if (
+        signal.aborted ||
+        error instanceof SessionEpochStaleError ||
+        (error instanceof Error && error.name === 'AbortError')
+      ) {
+        return
+      }
+      if (!ctx.platform.sessionEpoch.isCurrent(epoch) || props.room?.roomId !== roomId) return
+      attachmentErrorById.value = {
+        ...attachmentErrorById.value,
+        [body.attachmentId]: classifyAttachmentLoadError(error)
+      }
+    } finally {
+      if (inFlightPreviewPromises.get(body.attachmentId) === run) {
+        inFlightPreviewPromises.delete(body.attachmentId)
+      }
+      if (attachmentAbortControllers.get(body.attachmentId) === ctrl) {
+        attachmentAbortControllers.delete(body.attachmentId)
+      }
+      const nextLoading = { ...loadingAttachments.value }
+      delete nextLoading[body.attachmentId]
+      loadingAttachments.value = nextLoading
+    }
+  })()
+
+  inFlightPreviewPromises.set(body.attachmentId, run)
+  await run
+}
+
+const openAttachment = async (body: AttachmentMessageBody) => {
+  if (!props.room) return
+  let ctx: ReturnType<typeof getV2CoreContext>
+  try {
+    ctx = getV2CoreContext()
+  } catch {
+    return
+  }
+  const epoch = ctx.platform.sessionEpoch.current
+  const roomId = props.room.roomId
+  const ctrl = ensureAttachmentAbortController(body.attachmentId)
+  const signal = ctrl.signal
+
+  if (!attachmentPreviewById.value[body.attachmentId]) {
+    await loadAttachmentPreview(body)
+  }
+  if (
+    signal.aborted ||
+    !ctx.platform.sessionEpoch.isCurrent(epoch) ||
+    props.room?.roomId !== roomId ||
+    !attachmentPreviewById.value[body.attachmentId]
+  ) {
+    return
+  }
+  try {
+    await ctx.platform.file.openOrSaveAttachment(body.attachmentId, epoch, signal)
+  } catch (error) {
+    if (
+      signal.aborted ||
+      error instanceof SessionEpochStaleError ||
+      (error instanceof Error && error.name === 'AbortError')
+    ) {
+      return
+    }
+    if (!ctx.platform.sessionEpoch.isCurrent(epoch) || props.room?.roomId !== roomId) return
+    attachmentErrorById.value = {
+      ...attachmentErrorById.value,
+      [body.attachmentId]: classifyAttachmentLoadError(error)
+    }
+  } finally {
+    if (attachmentAbortControllers.get(body.attachmentId) === ctrl) {
+      attachmentAbortControllers.delete(body.attachmentId)
+    }
+  }
+}
+
+const abortAndResetPreviews = () => {
+  for (const ctrl of attachmentAbortControllers.values()) {
+    ctrl.abort()
+  }
+  attachmentAbortControllers.clear()
+  inFlightPreviewPromises.clear()
+  attachmentPreviewById.value = {}
+  attachmentErrorById.value = {}
+  loadingAttachments.value = {}
+}
+
+onMounted(() => {
+  try {
+    const ctx = getV2CoreContext()
+    isNativePlatform.value = ctx.platform.runtime.isNative
+    unsubEpochChange = ctx.platform.sessionEpoch.onChange(() => {
+      abortAndResetPreviews()
+    })
+  } catch {
+    // 组件在无 V2CoreContext 的纯展示单测中挂载时忽略
+  }
+})
+
+onBeforeUnmount(() => {
+  unsubEpochChange?.()
+  unsubEpochChange = null
+  abortAndResetPreviews()
+})
+
+watch(blockedSet, (nextBlocked) => {
+  if (activeReplyTarget.value && nextBlocked.has(activeReplyTarget.value.senderId)) {
+    activeReplyTarget.value = null
+  }
+  if (selectedMentions.value.some((uid) => nextBlocked.has(uid))) {
+    selectedMentions.value = selectedMentions.value.filter((uid) => !nextBlocked.has(uid))
+  }
+})
 
 const scrollToBottom = async () => {
   await nextTick()
@@ -185,15 +801,25 @@ const preserveScrollAnchor = async (prevScrollHeight: number, prevScrollTop: num
 }
 
 watch(
-  () => [props.room?.roomId ?? null, lastTailKey.value, props.timeline.length] as const,
+  () => [props.room?.roomId ?? null, lastTailKey.value, visibleTimeline.value.length] as const,
   ([nextRoom, nextTailKey, nextLen], [prevRoom, prevTailKey, prevLen]) => {
     if (!nextRoom) {
       draft.value = ''
+      localError.value = null
+      activeReplyTarget.value = null
+      selectedMentions.value = []
+      showMentionPicker.value = false
+      abortAndResetPreviews()
       return
     }
     const switchedRoom = nextRoom !== prevRoom
     if (switchedRoom) {
       draft.value = ''
+      localError.value = null
+      activeReplyTarget.value = null
+      selectedMentions.value = []
+      showMentionPicker.value = false
+      abortAndResetPreviews()
       void scrollToBottom()
       // 仅当新切入会话已渲染出可见消息时才触发已读，避免消息尚未加载且用户立刻切走时误标旧房已读
       if (nextLen > 0) {
@@ -217,11 +843,103 @@ watch(
   }
 )
 
+const selectReplyTarget = (item: V2TimelineItem) => {
+  activeReplyTarget.value = item
+}
+
+const clearReplyTarget = () => {
+  activeReplyTarget.value = null
+}
+
+const addMention = (userId: string) => {
+  selectedMentions.value = normalizeMentions([...selectedMentions.value, userId])
+  showMentionPicker.value = false
+}
+
+const removeMention = (userId: string) => {
+  selectedMentions.value = selectedMentions.value.filter((id) => id !== userId)
+}
+
+const pickAndUpload = async (accept: 'image' | 'file') => {
+  if (!props.room) return
+  localError.value = null
+  try {
+    const ctx = getV2CoreContext()
+    const files = await ctx.platform.file.pickFiles({
+      accept,
+      multiple: false,
+      maxBytes: MAX_ATTACHMENT_BYTES
+    })
+    if (files.length === 0) return
+    const inReplyTo = activeReplyTarget.value?.messageId ?? undefined
+    const mentions = selectedMentions.value.length > 0 ? [...selectedMentions.value] : undefined
+    activeReplyTarget.value = null
+    selectedMentions.value = []
+    emit('upload-file', {
+      file: files[0],
+      kind: accept === 'image' ? 'IMAGE' : 'FILE',
+      ...(inReplyTo ? { inReplyTo } : {}),
+      ...(mentions ? { mentions } : {})
+    })
+  } catch (error) {
+    localError.value = error instanceof Error ? error.message : String(error)
+  }
+}
+
+const dispatchWebFiles = (files: FileList | File[]) => {
+  if (!props.room || files.length === 0) return
+  localError.value = null
+  try {
+    const picked = filesToPickedFiles(files, MAX_ATTACHMENT_BYTES)
+    const inReplyTo = activeReplyTarget.value?.messageId ?? undefined
+    const mentions = selectedMentions.value.length > 0 ? [...selectedMentions.value] : undefined
+    activeReplyTarget.value = null
+    selectedMentions.value = []
+    for (const file of picked) {
+      emit('upload-file', {
+        file,
+        ...(inReplyTo ? { inReplyTo } : {}),
+        ...(mentions ? { mentions } : {})
+      })
+    }
+  } catch (error) {
+    localError.value = error instanceof Error ? error.message : String(error)
+  }
+}
+
+const handlePasteFiles = (event: ClipboardEvent) => {
+  const files = event.clipboardData?.files
+  if (!files || files.length === 0) return
+  event.preventDefault()
+  dispatchWebFiles(files)
+}
+
+const handleDropFiles = (event: DragEvent) => {
+  isDragOver.value = false
+  const files = event.dataTransfer?.files
+  if (!files || files.length === 0) return
+  dispatchWebFiles(files)
+}
+
 const submitDraft = () => {
   const text = draft.value
   if (!text.trim()) return
+  const inReplyTo = activeReplyTarget.value?.messageId ?? undefined
+  const mentions = normalizeMentions(selectedMentions.value)
   draft.value = ''
-  emit('send', text)
+  localError.value = null
+  activeReplyTarget.value = null
+  selectedMentions.value = []
+  showMentionPicker.value = false
+
+  if (inReplyTo || mentions.length > 0) {
+    emit('send', text, {
+      ...(inReplyTo ? { inReplyTo } : {}),
+      ...(mentions.length > 0 ? { mentions } : {})
+    })
+  } else {
+    emit('send', text)
+  }
 }
 
 const handleKeydown = (event: KeyboardEvent) => {

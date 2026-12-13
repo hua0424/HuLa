@@ -3,17 +3,20 @@ import { computed, ref } from 'vue'
 import { getV2CoreContext, registerV2EpochResetHandler } from '@/v2/core/context'
 import { mergeNotificationsByVersion, parseSeqBigInt } from '@/v2/core/seq'
 import { V2_STORE_OPTIONS } from '@/v2/core/storeOptions'
+import { useV2ChatStore } from '@/v2/core/stores/chat'
 import type {
   ContactItemDto,
   ContactRequestDecision,
   NotificationItemDto,
-  NotificationsChangedFramePayload
+  NotificationsChangedFramePayload,
+  RoomInviteDecision
 } from '@/v2/core/types'
 import type { PublicUser } from '@/v2/platform/contracts/auth'
 import { SessionEpochStaleError, V2HttpError } from '@/v2/platform/contracts/http'
 import type { LocalContactRecord } from '@/v2/platform/contracts/storage'
 
 const MAX_REFRESH_GAP_PAGES = 20
+const BLOCKED_USERS_META_KEY = 'v2_blocked_user_ids'
 
 export const useV2ContactsStore = defineStore(
   'v2-contacts',
@@ -31,6 +34,7 @@ export const useV2ContactsStore = defineStore(
     const searchingUsers = ref(false)
 
     let contactsSyncGen = 0
+    let contactsMutationSeq = 0
     let searchGen = 0
     let notificationsGen = 0
     let notificationsLoadSeq = 0
@@ -74,9 +78,13 @@ export const useV2ContactsStore = defineStore(
       const ctx = getV2CoreContext()
       const epoch = expectedEpoch ?? ctx.platform.sessionEpoch.current
       if (!ctx.platform.sessionEpoch.isCurrent(epoch)) return
+      const startMutationSeq = contactsMutationSeq
       try {
-        const stored = await ctx.platform.storage.listContacts(epoch)
-        if (!ctx.platform.sessionEpoch.isCurrent(epoch)) return
+        const [stored, rawBlocked] = await Promise.all([
+          ctx.platform.storage.listContacts(epoch),
+          ctx.platform.storage.getMeta(BLOCKED_USERS_META_KEY, epoch).catch(() => null)
+        ])
+        if (!ctx.platform.sessionEpoch.isCurrent(epoch) || contactsMutationSeq !== startMutationSeq) return
         const restored: ContactItemDto[] = stored.map((row) => ({
           user: {
             id: row.userId,
@@ -89,6 +97,24 @@ export const useV2ContactsStore = defineStore(
         }))
         contacts.value = restored
         cacheUsers(restored.map((item) => item.user))
+
+        let restoredBlocked: string[] = []
+        let hasValidBlockedMeta = false
+        if (rawBlocked !== null) {
+          try {
+            const parsed = JSON.parse(rawBlocked)
+            if (Array.isArray(parsed)) {
+              restoredBlocked = parsed.filter((id): id is string => typeof id === 'string' && id.length > 0)
+              hasValidBlockedMeta = true
+            }
+          } catch {
+            // ignore corrupted meta and fall back to contact rows
+          }
+        }
+        if (!hasValidBlockedMeta) {
+          restoredBlocked = stored.filter((row) => row.blocked).map((row) => row.userId)
+        }
+        blockedUserIds.value = Array.from(new Set(restoredBlocked))
       } catch (error) {
         if (error instanceof SessionEpochStaleError) return
         throw error
@@ -100,26 +126,41 @@ export const useV2ContactsStore = defineStore(
       const epoch = expectedEpoch ?? ctx.platform.sessionEpoch.current
       if (!ctx.platform.sessionEpoch.isCurrent(epoch)) return []
       const gen = ++contactsSyncGen
+      const startMutationSeq = contactsMutationSeq
       loadingContacts.value = true
       try {
         const collected: ContactItemDto[] = []
+        const seenCursors = new Set<string>()
         let cursor: string | undefined
+        let completedAuthoritatively = false
         for (let page = 0; page < 20; page += 1) {
           const resp = await ctx.api.listContacts({ cursor, limit: 50 }, epoch)
           ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Contacts.syncContacts')
           collected.push(...resp.data.items)
-          if (!resp.data.nextCursor) {
+          const nextCursor = resp.data.nextCursor
+          const pageHasMore = (resp.data as { hasMore?: boolean }).hasMore
+          if (!nextCursor && pageHasMore !== true) {
+            completedAuthoritatively = true
             break
           }
-          cursor = resp.data.nextCursor
+          if (!nextCursor || seenCursors.has(nextCursor)) {
+            break
+          }
+          seenCursors.add(nextCursor)
+          cursor = nextCursor
         }
-        if (gen !== contactsSyncGen || !ctx.platform.sessionEpoch.isCurrent(epoch)) {
+        if (
+          !completedAuthoritatively ||
+          gen !== contactsSyncGen ||
+          contactsMutationSeq !== startMutationSeq ||
+          !ctx.platform.sessionEpoch.isCurrent(epoch)
+        ) {
           return contacts.value
         }
         contacts.value = collected
         cacheUsers(collected.map((item) => item.user))
         const blockedSet = new Set(blockedUserIds.value)
-        await ctx.platform.storage.upsertContacts(toLocalContacts(collected, blockedSet), epoch).catch(() => {})
+        await ctx.platform.storage.replaceContacts(toLocalContacts(collected, blockedSet), epoch).catch(() => {})
         return collected
       } catch (error) {
         if (error instanceof SessionEpochStaleError) return []
@@ -190,6 +231,7 @@ export const useV2ContactsStore = defineStore(
       const resp = await ctx.api.sendContactRequest({ targetUserId, greeting }, epoch)
       ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Contacts.sendFriendRequest')
       if (resp.data.autoAccepted && resp.data.contact) {
+        contactsMutationSeq += 1
         await syncContacts(epoch)
       }
       return resp.data
@@ -198,7 +240,19 @@ export const useV2ContactsStore = defineStore(
     const decideFriendRequest = async (requestId: string, decision: ContactRequestDecision) => {
       const ctx = getV2CoreContext()
       const epoch = ctx.platform.sessionEpoch.current
-      const resp = await ctx.api.decideContactRequest(requestId, decision, epoch)
+      let resp: Awaited<ReturnType<typeof ctx.api.decideContactRequest>>
+      try {
+        resp = await ctx.api.decideContactRequest(requestId, decision, epoch)
+      } catch (error) {
+        if (
+          error instanceof V2HttpError &&
+          (error.status === 409 || error.status === 404) &&
+          ctx.platform.sessionEpoch.isCurrent(epoch)
+        ) {
+          await refreshNotifications(epoch).catch(() => {})
+        }
+        throw error
+      }
       ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Contacts.decideFriendRequest')
 
       const nextStatus = resp.data.contactRequest.status
@@ -206,21 +260,62 @@ export const useV2ContactsStore = defineStore(
         (item) => item.kind === 'CONTACT_REQUEST' && item.subjectId === requestId
       )
       if (matching.length > 0) {
-        // 以 +1 乐观版本归并（保留既有 seenAt），防止并发中的旧刷新页把刚决策的状态回退为 PENDING
+        // 仅在状态实际变化时以 +1 乐观版本归并（保留既有 seenAt），避免同决定重放导致本地版本超前
         const patched = matching.map((item) => ({
           ...item,
           status: nextStatus,
-          version: (parseSeqBigInt(item.version || '0') + 1n).toString()
+          version: item.status !== nextStatus ? (parseSeqBigInt(item.version || '0') + 1n).toString() : item.version
         }))
         notifications.value = mergeNotificationsByVersion(notifications.value, patched)
       }
 
       if (decision === 'accept') {
+        contactsMutationSeq += 1
         await syncContacts(epoch)
         ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Contacts.decideFriendRequest.afterContacts')
       }
       await refreshNotifications(epoch)
       return resp.data.contactRequest
+    }
+
+    const decideRoomInvite = async (inviteId: string, decision: RoomInviteDecision) => {
+      const ctx = getV2CoreContext()
+      const epoch = ctx.platform.sessionEpoch.current
+      let resp: Awaited<ReturnType<typeof ctx.api.decideRoomInvite>>
+      try {
+        resp = await ctx.api.decideRoomInvite(inviteId, decision, epoch)
+      } catch (error) {
+        if (
+          error instanceof V2HttpError &&
+          (error.status === 409 || error.status === 404) &&
+          ctx.platform.sessionEpoch.isCurrent(epoch)
+        ) {
+          // 跨端幂等收敛：409 INVITE_ALREADY_DECIDED / 409 INVITE_EXPIRED / 404 INVITE_NOT_FOUND 后重拉通知收敛状态
+          await refreshNotifications(epoch).catch(() => {})
+        }
+        throw error
+      }
+      ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Contacts.decideRoomInvite')
+
+      const nextStatus = resp.data.status
+      const matching = notifications.value.filter((item) => item.kind === 'ROOM_INVITE' && item.subjectId === inviteId)
+      if (matching.length > 0) {
+        const patched = matching.map((item) => ({
+          ...item,
+          status: nextStatus,
+          version: item.status !== nextStatus ? (parseSeqBigInt(item.version || '0') + 1n).toString() : item.version
+        }))
+        notifications.value = mergeNotificationsByVersion(notifications.value, patched)
+      }
+
+      if (decision === 'accept' && nextStatus === 'ACCEPTED') {
+        await useV2ChatStore()
+          .syncRooms(epoch)
+          .catch(() => {})
+        ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Contacts.decideRoomInvite.afterRooms')
+      }
+      await refreshNotifications(epoch)
+      return resp.data
     }
 
     const updateRemark = async (peerUserId: string, remark: string) => {
@@ -229,11 +324,17 @@ export const useV2ContactsStore = defineStore(
       const resp = await ctx.api.updateContactRemark(peerUserId, remark, epoch)
       ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Contacts.updateRemark')
       const normalized = resp.data.remark === '' ? null : resp.data.remark
-      contacts.value = contacts.value.map((item) =>
-        item.user.id === peerUserId ? { ...item, remark: normalized } : item
-      )
-      const blockedSet = new Set(blockedUserIds.value)
-      await ctx.platform.storage.upsertContacts(toLocalContacts(contacts.value, blockedSet), epoch).catch(() => {})
+      let updatedContact: ContactItemDto | null = null
+      contacts.value = contacts.value.map((item) => {
+        if (item.user.id !== peerUserId) return item
+        updatedContact = { ...item, remark: normalized }
+        return updatedContact
+      })
+      if (updatedContact) {
+        contactsMutationSeq += 1
+        const blockedSet = new Set(blockedUserIds.value)
+        await ctx.platform.storage.upsertContacts(toLocalContacts([updatedContact], blockedSet), epoch).catch(() => {})
+      }
       return resp.data
     }
 
@@ -242,7 +343,9 @@ export const useV2ContactsStore = defineStore(
       const epoch = ctx.platform.sessionEpoch.current
       await ctx.api.deleteContact(peerUserId, epoch)
       ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Contacts.deleteContact')
+      contactsMutationSeq += 1
       contacts.value = contacts.value.filter((item) => item.user.id !== peerUserId)
+      await ctx.platform.storage.deleteContact(peerUserId, epoch).catch(() => {})
     }
 
     /**
@@ -437,7 +540,13 @@ export const useV2ContactsStore = defineStore(
       await refreshNotifications(epoch)
       if (!ctx.platform.sessionEpoch.isCurrent(epoch)) return
       if (payload.status === 'ACCEPTED') {
-        await syncContacts(epoch)
+        if (payload.kind === 'ROOM_INVITE') {
+          await useV2ChatStore()
+            .syncRooms(epoch)
+            .catch(() => {})
+        } else {
+          await syncContacts(epoch)
+        }
       }
     }
 
@@ -448,8 +557,14 @@ export const useV2ContactsStore = defineStore(
       try {
         const resp = await ctx.api.listBlocks(epoch)
         ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Contacts.syncBlocks')
-        blockedUserIds.value = resp.data.items.filter((item) => item.blocked).map((item) => item.userId)
-        return blockedUserIds.value
+        const ids = resp.data.items.filter((item) => item.blocked).map((item) => item.userId)
+        blockedUserIds.value = ids
+        await ctx.platform.storage.setMeta(BLOCKED_USERS_META_KEY, JSON.stringify(ids), epoch).catch(() => {})
+        if (!ctx.platform.sessionEpoch.isCurrent(epoch)) return []
+        if (ids.length > 0) {
+          void resolveUsers(ids, epoch).catch(() => {})
+        }
+        return ids
       } catch (error) {
         if (error instanceof SessionEpochStaleError) return []
         throw error
@@ -467,11 +582,32 @@ export const useV2ContactsStore = defineStore(
       } else {
         next.delete(userId)
       }
+      contactsMutationSeq += 1
       blockedUserIds.value = Array.from(next)
+      const targetContact = contacts.value.find((item) => item.user.id === userId)
+      const persistTasks: Array<Promise<unknown>> = [
+        ctx.platform.storage.setMeta(BLOCKED_USERS_META_KEY, JSON.stringify(blockedUserIds.value), epoch)
+      ]
+      if (targetContact) {
+        persistTasks.push(ctx.platform.storage.upsertContacts(toLocalContacts([targetContact], next), epoch))
+      }
+      await Promise.allSettled(persistTasks)
+      if (!ctx.platform.sessionEpoch.isCurrent(epoch)) return
+      const chatStore = useV2ChatStore()
+      chatStore.onBlockStateChanged(userId, blocked)
+      const activeId = chatStore.activeRoomId
+      const tasks: Array<Promise<unknown>> = [refreshNotifications(epoch), chatStore.syncRooms(epoch)]
+      if (activeId && chatStore.roomsById[activeId]) {
+        tasks.push(chatStore.loadRoomMessagesPage(activeId, { limit: 50, expectedEpoch: epoch }))
+      }
+      void Promise.allSettled(tasks)
     }
+
+    const isUserBlocked = (userId: string): boolean => blockedUserIds.value.includes(userId)
 
     const reset = () => {
       contactsSyncGen += 1
+      contactsMutationSeq += 1
       searchGen += 1
       notificationsGen += 1
       notificationsLoadSeq += 1
@@ -511,6 +647,7 @@ export const useV2ContactsStore = defineStore(
       searchUsers,
       sendFriendRequest,
       decideFriendRequest,
+      decideRoomInvite,
       updateRemark,
       deleteContact,
       refreshNotifications,
@@ -519,6 +656,7 @@ export const useV2ContactsStore = defineStore(
       handleNotificationsChanged,
       syncBlocks,
       setBlocked,
+      isUserBlocked,
       reset
     }
   },

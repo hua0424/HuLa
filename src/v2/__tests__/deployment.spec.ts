@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   buildAccountScopeSegment,
   computeDeploymentHash,
@@ -9,6 +9,9 @@ import {
 } from '@/v2/config/deployment'
 
 describe('v2/config/deployment', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs()
+  })
   describe('normalizeDeploymentKey', () => {
     it('normalizes scheme, host, default port, and trailing slash consistently with Rust', () => {
       expect(normalizeDeploymentKey('HTTP://EXAMPLE.COM:80/api/v2/')).toBe('http://example.com/api/v2')
@@ -116,6 +119,61 @@ describe('v2/config/deployment', () => {
       expect(resolveV2ApiUrl('http://localhost:8088/api/v2', '/api/v2/auth/login')).toBe(
         'http://localhost:8088/api/v2/auth/login'
       )
+    })
+
+    it('supports Windows 15400 build-time env overrides with isolated deploymentHash', () => {
+      vi.stubEnv('VITE_V2_API_BASE_URL', 'http://127.0.0.1:15400/api/v2')
+      vi.stubEnv('VITE_V2_WS_URL', 'ws://127.0.0.1:15400/ws/chat')
+
+      const win15400 = resolveV2Endpoints({ runtimePlatform: 'tauri-windows' })
+      expect(win15400.apiBaseUrl).toBe('http://127.0.0.1:15400/api/v2')
+      expect(win15400.wsUrl).toBe('ws://127.0.0.1:15400/ws/chat')
+      expect(win15400.deploymentKey).toBe('http://127.0.0.1:15400/api/v2')
+      expect(win15400.deploymentHash).toBe(computeDeploymentHash('http://127.0.0.1:15400/api/v2'))
+      expect(win15400.deploymentHash).not.toBe(computeDeploymentHash('http://localhost:8088/api/v2'))
+      expect(buildAccountScopeSegment(win15400.deploymentKey, 'usr_alice')).not.toBe(
+        buildAccountScopeSegment('http://localhost:8088/api/v2', 'usr_alice')
+      )
+    })
+
+    it('resolves H5 same-origin on http://127.0.0.1:15400 to root-relative /api/v2 and ws://127.0.0.1:15400/ws/chat', () => {
+      vi.stubEnv('VITE_V2_API_BASE_URL', '')
+      vi.stubEnv('VITE_V2_WS_URL', '')
+
+      const h5SameOrigin = resolveV2Endpoints({
+        runtimePlatform: 'web',
+        location: { origin: 'http://127.0.0.1:15400', protocol: 'http:', host: '127.0.0.1:15400' }
+      })
+      expect(h5SameOrigin.apiBaseUrl).toBe('/api/v2')
+      expect(h5SameOrigin.wsUrl).toBe('ws://127.0.0.1:15400/ws/chat')
+      expect(h5SameOrigin.deploymentKey).toBe('http://127.0.0.1:15400/api/v2')
+      expect(h5SameOrigin.deploymentHash).toBe(computeDeploymentHash('http://127.0.0.1:15400/api/v2'))
+      expect(resolveV2ApiUrl(h5SameOrigin.apiBaseUrl, '/api/v2/auth/session')).toBe('/api/v2/auth/session')
+    })
+
+    it('supports locked ci15400 build-time env overrides (192.168.8.83:15400) for Windows and same-origin for H5', () => {
+      vi.stubEnv('VITE_V2_API_BASE_URL', 'http://192.168.8.83:15400/api/v2')
+      vi.stubEnv('VITE_V2_WS_URL', 'ws://192.168.8.83:15400/ws/chat')
+
+      const winCi15400 = resolveV2Endpoints({ runtimePlatform: 'tauri-windows' })
+      expect(winCi15400.apiBaseUrl).toBe('http://192.168.8.83:15400/api/v2')
+      expect(winCi15400.wsUrl).toBe('ws://192.168.8.83:15400/ws/chat')
+      expect(winCi15400.deploymentKey).toBe('http://192.168.8.83:15400/api/v2')
+      expect(winCi15400.deploymentHash).toBe(computeDeploymentHash('http://192.168.8.83:15400/api/v2'))
+      expect(winCi15400.deploymentHash).not.toBe(computeDeploymentHash('http://localhost:8088/api/v2'))
+      expect(winCi15400.deploymentHash).not.toBe(computeDeploymentHash('http://127.0.0.1:15400/api/v2'))
+
+      vi.stubEnv('VITE_V2_API_BASE_URL', '')
+      vi.stubEnv('VITE_V2_WS_URL', '')
+
+      const h5Ci15400 = resolveV2Endpoints({
+        runtimePlatform: 'web',
+        location: { origin: 'http://192.168.8.83:15400', protocol: 'http:', host: '192.168.8.83:15400' }
+      })
+      expect(h5Ci15400.apiBaseUrl).toBe('/api/v2')
+      expect(h5Ci15400.wsUrl).toBe('ws://192.168.8.83:15400/ws/chat')
+      expect(h5Ci15400.deploymentKey).toBe('http://192.168.8.83:15400/api/v2')
+      expect(h5Ci15400.deploymentHash).toBe(winCi15400.deploymentHash)
     })
   })
 })

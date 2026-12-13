@@ -4,25 +4,37 @@ import {
   type BatchUsersResponseDto,
   type BlockItemDto,
   type BlockListResponseDto,
+  buildCreateGroupPayload,
+  buildNicknameInRoomPatchPayload,
   buildProfilePatchPayload,
   buildRemarkPatchPayload,
   buildRoomPreferencesPayload,
   buildSendMessagePayload,
+  buildUpdateRoomPayload,
   type ContactListPageDto,
   type ContactRequestCreateResponseDto,
   type ContactRequestDecision,
   type ContactRequestDto,
+  type CreateGroupResponseDto,
   type DirectRoomResponseDto,
+  type LeaveRoomResponseDto,
+  type NicknameInRoomResponseDto,
   type NotificationListPageDto,
   type NotificationSeenResponseDto,
   type ProfilePatchResponseDto,
   type ReadPositionResponseDto,
   type RemarkPatchResponseDto,
+  type RemoveRoomMemberResponseDto,
+  type RoomInviteDecision,
+  type RoomInviteDecisionResponseDto,
+  type RoomInviteResponseDto,
   type RoomListPageDto,
+  type RoomMembersPageDto,
   type RoomMessagesPageDto,
   type RoomPreferencesResponseDto,
   type SendMessagePayload,
   type SendMessageResponseDto,
+  type UpdateRoomResponseDto,
   type UserSearchPageDto
 } from '@/v2/core/types'
 import type { HttpPort, HttpRequestOptions, HttpResponse } from '@/v2/platform/contracts/http'
@@ -288,6 +300,116 @@ export function createV2ApiClient(options: V2ApiClientOptions) {
         method: 'POST',
         path: '/api/v2/rooms/direct',
         body: { peerUserId },
+        sessionEpoch
+      })
+    },
+
+    async createGroupRoom(
+      input: { name: string; avatarUrl?: string | null },
+      sessionEpoch?: number
+    ): Promise<HttpResponse<CreateGroupResponseDto>> {
+      const body = buildCreateGroupPayload(input)
+      return await request<CreateGroupResponseDto>({
+        method: 'POST',
+        path: '/api/v2/rooms/groups',
+        body,
+        sessionEpoch
+      })
+    },
+
+    async updateRoom(
+      roomId: string,
+      patch: { name?: string; avatarUrl?: string | null },
+      sessionEpoch?: number
+    ): Promise<HttpResponse<UpdateRoomResponseDto>> {
+      const body = buildUpdateRoomPayload(patch)
+      return await request<UpdateRoomResponseDto>({
+        method: 'PATCH',
+        path: `/api/v2/rooms/${encodeURIComponent(roomId)}`,
+        body,
+        sessionEpoch
+      })
+    },
+
+    async listRoomMembers(
+      roomId: string,
+      params: { cursor?: string; limit?: number } = {},
+      sessionEpoch?: number
+    ): Promise<HttpResponse<RoomMembersPageDto>> {
+      return await request<RoomMembersPageDto>({
+        method: 'GET',
+        path: `/api/v2/rooms/${encodeURIComponent(roomId)}/members`,
+        query: {
+          ...(params.cursor ? { cursor: params.cursor } : {}),
+          limit: Math.min(100, Math.max(1, params.limit ?? 100))
+        },
+        sessionEpoch
+      })
+    },
+
+    async inviteRoomMember(
+      roomId: string,
+      targetUserId: string,
+      sessionEpoch?: number
+    ): Promise<HttpResponse<RoomInviteResponseDto>> {
+      return await request<RoomInviteResponseDto>({
+        method: 'POST',
+        path: `/api/v2/rooms/${encodeURIComponent(roomId)}/invites`,
+        body: { targetUserId },
+        sessionEpoch
+      })
+    },
+
+    async decideRoomInvite(
+      inviteId: string,
+      decision: RoomInviteDecision,
+      sessionEpoch?: number
+    ): Promise<HttpResponse<RoomInviteDecisionResponseDto>> {
+      return await request<RoomInviteDecisionResponseDto>({
+        method: 'PUT',
+        path: `/api/v2/room-invites/${encodeURIComponent(inviteId)}/decision`,
+        body: { decision },
+        sessionEpoch
+      })
+    },
+
+    async leaveRoom(
+      roomId: string,
+      memberEpoch: string,
+      sessionEpoch?: number
+    ): Promise<HttpResponse<LeaveRoomResponseDto>> {
+      return await request<LeaveRoomResponseDto>({
+        method: 'POST',
+        path: `/api/v2/rooms/${encodeURIComponent(roomId)}/leave`,
+        body: { memberEpoch: memberEpoch.trim() },
+        sessionEpoch
+      })
+    },
+
+    async removeRoomMember(
+      roomId: string,
+      userId: string,
+      sessionEpoch?: number
+    ): Promise<HttpResponse<RemoveRoomMemberResponseDto>> {
+      // 按裁定：DELETE 路径不含目标代次，客户端绝不自动重试跨目标退群/重入
+      return await request<RemoveRoomMemberResponseDto>({
+        method: 'DELETE',
+        path: `/api/v2/rooms/${encodeURIComponent(roomId)}/members/${encodeURIComponent(userId)}`,
+        sessionEpoch
+      })
+    },
+
+    async updateMyRoomNickname(
+      roomId: string,
+      memberEpoch: string,
+      nicknameInRoom: string,
+      sessionEpoch?: number
+    ): Promise<HttpResponse<NicknameInRoomResponseDto>> {
+      const body = buildNicknameInRoomPatchPayload(memberEpoch, nicknameInRoom)
+      return await request<NicknameInRoomResponseDto>({
+        method: 'PATCH',
+        path: `/api/v2/rooms/${encodeURIComponent(roomId)}/members/me`,
+        body,
         sessionEpoch
       })
     },

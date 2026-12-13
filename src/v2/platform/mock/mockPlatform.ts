@@ -211,13 +211,26 @@ export function createMockPlatform(options: MockPlatformOptions = {}): MockPlatf
         .sort((a, b) => {
           if (a.pinned !== b.pinned) return a.pinned ? -1 : 1
           if (a.updatedAt !== b.updatedAt) return a.updatedAt > b.updatedAt ? -1 : 1
-          return a.roomId.localeCompare(b.roomId)
+          if (a.roomId === b.roomId) return 0
+          return a.roomId < b.roomId ? -1 : 1
         })
     },
 
     async deleteRoom(roomId: string, epoch: number): Promise<void> {
       const partition = requirePartition(epoch)
       partition.rooms.delete(roomId)
+      partition.messages.delete(roomId)
+      partition.readPositions.delete(roomId)
+      for (const [cid, item] of partition.outbox.entries()) {
+        if (item.roomId === roomId) {
+          partition.outbox.delete(cid)
+        }
+      }
+      for (const [aid, att] of partition.attachments.entries()) {
+        if (att.roomId === roomId) {
+          partition.attachments.delete(aid)
+        }
+      }
     },
 
     async upsertMessages(messages: LocalMessageRecord[], epoch: number): Promise<void> {
@@ -251,6 +264,18 @@ export function createMockPlatform(options: MockPlatformOptions = {}): MockPlatf
       return slice.map((item) => ({ ...item }))
     },
 
+    async deleteRoomMessagesUpToSeq(roomId: string, maxSeqInclusive: string, epoch: number): Promise<void> {
+      const partition = requirePartition(epoch)
+      const roomMap = partition.messages.get(roomId)
+      if (!roomMap) return
+      const boundary = BigInt(maxSeqInclusive.trim())
+      for (const [messageId, msg] of roomMap.entries()) {
+        if (BigInt(msg.seq) <= boundary) {
+          roomMap.delete(messageId)
+        }
+      }
+    },
+
     async putOutboxItem(item: LocalOutboxRecord, epoch: number): Promise<void> {
       const partition = requirePartition(epoch)
       partition.outbox.set(item.clientMessageId, { ...item })
@@ -279,6 +304,19 @@ export function createMockPlatform(options: MockPlatformOptions = {}): MockPlatf
     async listContacts(epoch: number): Promise<LocalContactRecord[]> {
       const partition = requirePartition(epoch)
       return Array.from(partition.contacts.values()).map((item) => ({ ...item }))
+    },
+
+    async deleteContact(userId: string, epoch: number): Promise<void> {
+      const partition = requirePartition(epoch)
+      partition.contacts.delete(userId)
+    },
+
+    async replaceContacts(contacts: LocalContactRecord[], epoch: number): Promise<void> {
+      const partition = requirePartition(epoch)
+      partition.contacts.clear()
+      for (const contact of contacts) {
+        partition.contacts.set(contact.userId, { ...contact })
+      }
     },
 
     async upsertReadPosition(roomId: string, readSeq: string, memberEpoch: string, epoch: number): Promise<void> {

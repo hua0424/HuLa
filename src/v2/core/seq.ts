@@ -3,10 +3,18 @@ import {
   type NotificationItemDto,
   type OutgoingMessageBody,
   type ServerMessageBody,
+  type ServerMessageDto,
   type V2RoomView,
   type V2TimelineItem
 } from '@/v2/core/types'
 import type { LocalMessageRecord, LocalOutboxRecord } from '@/v2/platform/contracts/storage'
+
+export const MASKED_QUOTED_MESSAGE_PLACEHOLDER = '引用消息不可见或已裁剪'
+
+function toStringSet(input?: ReadonlySet<string> | readonly string[] | null): ReadonlySet<string> {
+  if (!input) return new Set()
+  return input instanceof Set ? input : new Set(input)
+}
 
 const NUMERIC_SEQ_RE = /^\d+$/
 
@@ -16,6 +24,29 @@ export function parseSeqBigInt(seq: string): bigint {
     throw new Error(`Invalid numeric sequence: ${seq}`)
   }
   return BigInt(trimmed)
+}
+
+export function normalizeJoinAfterSeq(raw?: string | null): string {
+  if (typeof raw !== 'string') return '0'
+  const trimmed = raw.trim()
+  if (!trimmed || !NUMERIC_SEQ_RE.test(trimmed)) return '0'
+  return BigInt(trimmed).toString()
+}
+
+export function isSeqAfterJoinBoundary(seq: string | null | undefined, joinAfterSeq?: string | null): boolean {
+  const boundary = parseSeqBigInt(normalizeJoinAfterSeq(joinAfterSeq))
+  if (boundary <= 0n) return true
+  if (typeof seq !== 'string' || !NUMERIC_SEQ_RE.test(seq.trim())) return true
+  return parseSeqBigInt(seq) > boundary
+}
+
+export function filterMessagesAfterJoinBoundary(
+  messages: LocalMessageRecord[],
+  joinAfterSeq?: string | null
+): LocalMessageRecord[] {
+  const boundary = parseSeqBigInt(normalizeJoinAfterSeq(joinAfterSeq))
+  if (boundary <= 0n) return messages
+  return messages.filter((msg) => parseSeqBigInt(msg.seq) > boundary)
 }
 
 export function compareSeq(a: string, b: string): -1 | 0 | 1 {
@@ -178,12 +209,23 @@ function safeParseJson<T>(raw: string | null, fallback: T): T {
 export function buildRoomTimeline(
   messages: LocalMessageRecord[],
   outbox: LocalOutboxRecord[],
-  currentUserId: string
+  currentUserId: string,
+  options?: {
+    blockedUserIds?: ReadonlySet<string> | readonly string[]
+    hiddenMessageIds?: ReadonlySet<string> | readonly string[]
+    joinAfterSeq?: string | null
+  }
 ): V2TimelineItem[] {
-  const { remaining } = reconcileOutboxWithMessages(outbox, messages)
+  const visibleBoundaryMessages = filterMessagesAfterJoinBoundary(messages, options?.joinAfterSeq)
+  const { remaining } = reconcileOutboxWithMessages(outbox, visibleBoundaryMessages)
+  const blockedSet = toStringSet(options?.blockedUserIds)
+  const hiddenSet = toStringSet(options?.hiddenMessageIds)
   const items: V2TimelineItem[] = []
 
-  for (const msg of messages) {
+  for (const msg of visibleBoundaryMessages) {
+    if (blockedSet.has(msg.senderId) || hiddenSet.has(msg.messageId)) {
+      continue
+    }
     const body = safeParseJson<ServerMessageBody>(msg.bodyJson, { text: '' })
     const mentions = safeParseJson<string[]>(msg.mentionsJson, [])
     const committedMs = Date.parse(msg.committedAt)
@@ -236,10 +278,82 @@ export function buildRoomTimeline(
 }
 
 /**
+ * 解析第三人消息的 inReplyTo 引用预览：
+ * - 若目标消息缺失、已被屏蔽或发送者在屏蔽集合内，统一返回中性占位文案，绝不泄露正文、发送者或附件文件名。
+ */
+export function resolveQuotedMessagePreview(params: {
+  replyToMessageId: string
+  visibleTimelineById: Record<string, V2TimelineItem>
+  blockedUserIds?: ReadonlySet<string> | readonly string[]
+  joinAfterSeq?: string | null
+  resolveSenderLabel: (userId: string) => string
+}): string {
+  const blockedSet = toStringSet(params.blockedUserIds)
+  const target = params.visibleTimelineById[params.replyToMessageId]
+  if (!target || blockedSet.has(target.senderId) || !isSeqAfterJoinBoundary(target.seq, params.joinAfterSeq)) {
+    return MASKED_QUOTED_MESSAGE_PLACEHOLDER
+  }
+  const sender = params.resolveSenderLabel(target.senderId)
+  const snippet = target.text.length > 80 ? `${target.text.slice(0, 80)}...` : target.text
+  return `回复 ${sender}: ${snippet}`
+}
+
+/**
+ * 计算会话列表的可见摘要 previewText（视图投影层屏蔽过滤，绝不删除本地缓存）：
+ * - 跳过所有已屏蔽发送者或被服务端隐藏的消息（含本地缓存与 RoomSummary.previewMessage）
+ * - 自动回退到同会话最新一条可见消息；若均不可见则返回空串（UI 展示“暂无消息”）
+ */
+export function resolveVisibleRoomPreviewText(params: {
+  messages: LocalMessageRecord[]
+  previewMessage?: ServerMessageDto | null
+  blockedUserIds?: ReadonlySet<string> | readonly string[]
+  hiddenMessageIds?: ReadonlySet<string> | readonly string[]
+  joinAfterSeq?: string | null
+}): string {
+  const blockedSet = toStringSet(params.blockedUserIds)
+  const hiddenSet = toStringSet(params.hiddenMessageIds)
+
+  let latestLocal: LocalMessageRecord | null = null
+  for (let i = params.messages.length - 1; i >= 0; i -= 1) {
+    const candidate = params.messages[i]
+    if (
+      isSeqAfterJoinBoundary(candidate.seq, params.joinAfterSeq) &&
+      !blockedSet.has(candidate.senderId) &&
+      !hiddenSet.has(candidate.messageId)
+    ) {
+      latestLocal = candidate
+      break
+    }
+  }
+
+  const serverPreview =
+    params.previewMessage &&
+    isSeqAfterJoinBoundary(params.previewMessage.seq, params.joinAfterSeq) &&
+    !blockedSet.has(params.previewMessage.senderId) &&
+    !hiddenSet.has(params.previewMessage.messageId)
+      ? params.previewMessage
+      : null
+
+  if (latestLocal && serverPreview) {
+    if (compareSeq(serverPreview.seq, latestLocal.seq) > 0) {
+      return formatMessagePreviewText(serverPreview.kind, serverPreview.body)
+    }
+    return formatMessagePreviewText(latestLocal.kind, safeParseJson(latestLocal.bodyJson, {}))
+  }
+  if (latestLocal) {
+    return formatMessagePreviewText(latestLocal.kind, safeParseJson(latestLocal.bodyJson, {}))
+  }
+  if (serverPreview) {
+    return formatMessagePreviewText(serverPreview.kind, serverPreview.body)
+  }
+  return ''
+}
+
+/**
  * 本地优先未读数计算（01-architecture §4.5 + P1-4 离线空洞兜底）：
  * - 若 readSeq >= roomLastSeq，未读数恒为 0
  * - 仅当本地已持久化的 (readSeq, roomLastSeq] 区间连续无空洞（从 readSeq+1 连续递增到 roomLastSeq）时，
- *   直接按本机非本人消息条数作为精确未读数
+ *   直接按本机非本人且未被屏蔽的可见消息条数作为精确未读数
  * - 若存在离线空洞（例如本地仅有 [1..10, 51] 而缺失 11..50）或尾部未覆盖，回退 `max(localUnreadNonSelf, serverUnreadCount)`，绝不低估未读
  */
 export function computeRoomUnreadCount(params: {
@@ -249,26 +363,39 @@ export function computeRoomUnreadCount(params: {
   currentUserId: string
   serverUnreadCount: number
   hasMoreHistory?: boolean
+  blockedUserIds?: ReadonlySet<string> | readonly string[]
+  hiddenMessageIds?: ReadonlySet<string> | readonly string[]
+  directPeerUserId?: string | null
+  joinAfterSeq?: string | null
 }): number {
-  const read = parseSeqBigInt(params.readSeq || '0')
+  const blockedSet = toStringSet(params.blockedUserIds)
+  const hiddenSet = toStringSet(params.hiddenMessageIds)
+  if (params.directPeerUserId && blockedSet.has(params.directPeerUserId)) {
+    return 0
+  }
+
+  const joinBoundary = parseSeqBigInt(normalizeJoinAfterSeq(params.joinAfterSeq))
+  const rawRead = parseSeqBigInt(params.readSeq || '0')
+  const read = rawRead > joinBoundary ? rawRead : joinBoundary
   const last = parseSeqBigInt(params.roomLastSeq || '0')
   if (last === 0n || read >= last) {
     return 0
   }
 
-  if (params.messages.length === 0) {
+  const boundedMessages = filterMessagesAfterJoinBoundary(params.messages, params.joinAfterSeq)
+  if (boundedMessages.length === 0) {
     return Math.max(0, params.serverUnreadCount)
   }
 
   let localUnreadNonSelf = 0
   const unreadSeqs: bigint[] = []
-  for (const msg of params.messages) {
+  for (const msg of boundedMessages) {
     const seq = parseSeqBigInt(msg.seq)
     if (seq > read) {
       if (seq <= last) {
         unreadSeqs.push(seq)
       }
-      if (msg.senderId !== params.currentUserId) {
+      if (msg.senderId !== params.currentUserId && !blockedSet.has(msg.senderId) && !hiddenSet.has(msg.messageId)) {
         localUnreadNonSelf += 1
       }
     }
@@ -303,7 +430,8 @@ export function sortRooms<T extends Pick<V2RoomView, 'pinned' | 'updatedAt' | 'r
   return [...rooms].sort((a, b) => {
     if (a.pinned !== b.pinned) return a.pinned ? -1 : 1
     if (a.updatedAt !== b.updatedAt) return a.updatedAt > b.updatedAt ? -1 : 1
-    return a.roomId.localeCompare(b.roomId)
+    if (a.roomId === b.roomId) return 0
+    return a.roomId < b.roomId ? -1 : 1
   })
 }
 

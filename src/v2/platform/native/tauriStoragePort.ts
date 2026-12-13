@@ -90,6 +90,10 @@ export function createTauriStoragePort(options: CreateTauriStoragePortOptions): 
       return await callScoped<LocalMessageRecord[]>('v2_storage_list_room_messages', epoch, { params })
     },
 
+    async deleteRoomMessagesUpToSeq(roomId: string, maxSeqInclusive: string, epoch: number): Promise<void> {
+      await callScoped<void>('v2_storage_delete_room_messages_up_to_seq', epoch, { roomId, maxSeqInclusive })
+    },
+
     async putOutboxItem(item: LocalOutboxRecord, epoch: number): Promise<void> {
       await callScoped<void>('v2_storage_put_outbox_item', epoch, { item })
     },
@@ -108,6 +112,14 @@ export function createTauriStoragePort(options: CreateTauriStoragePortOptions): 
 
     async listContacts(epoch: number): Promise<LocalContactRecord[]> {
       return await callScoped<LocalContactRecord[]>('v2_storage_list_contacts', epoch)
+    },
+
+    async deleteContact(userId: string, epoch: number): Promise<void> {
+      await callScoped<void>('v2_storage_delete_contact', epoch, { userId })
+    },
+
+    async replaceContacts(contacts: LocalContactRecord[], epoch: number): Promise<void> {
+      await callScoped<void>('v2_storage_replace_contacts', epoch, { contacts })
     },
 
     async upsertReadPosition(roomId: string, readSeq: string, memberEpoch: string, epoch: number): Promise<void> {

@@ -20,6 +20,7 @@ export interface LocalRoomRecord {
   ownerId: string | null
   memberEpoch: string
   membershipVersion: string
+  joinAfterSeq?: string | null
   pinned: boolean
   muted: boolean
   roomLastSeq: string
@@ -106,6 +107,7 @@ export interface StoragePort {
   // 消息（按 (roomId, messageId) 去重、BigInt(seq) 升序分页读取）
   upsertMessages(messages: LocalMessageRecord[], epoch: number): Promise<void>
   listRoomMessages(params: ListRoomMessagesParams, epoch: number): Promise<LocalMessageRecord[]>
+  deleteRoomMessagesUpToSeq(roomId: string, maxSeqInclusive: string, epoch: number): Promise<void>
 
   // 待发队列（24h clientMessageId 幂等恢复）
   putOutboxItem(item: LocalOutboxRecord, epoch: number): Promise<void>
@@ -115,6 +117,8 @@ export interface StoragePort {
   // 联系人与已读游标
   upsertContacts(contacts: LocalContactRecord[], epoch: number): Promise<void>
   listContacts(epoch: number): Promise<LocalContactRecord[]>
+  deleteContact(userId: string, epoch: number): Promise<void>
+  replaceContacts(contacts: LocalContactRecord[], epoch: number): Promise<void>
   upsertReadPosition(roomId: string, readSeq: string, memberEpoch: string, epoch: number): Promise<void>
   getReadPosition(roomId: string, epoch: number): Promise<LocalReadPositionRecord | null>
 

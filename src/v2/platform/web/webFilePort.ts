@@ -4,6 +4,7 @@ import {
   type FilePort,
   MAX_ATTACHMENT_BYTES,
   MAX_AVATAR_BYTES,
+  MIN_ATTACHMENT_BYTES,
   type PickedFile,
   type UploadedAttachment
 } from '@/v2/platform/contracts/file'
@@ -33,6 +34,68 @@ export interface CreateWebFilePortOptions {
   createXhr?: () => XMLHttpRequest
 }
 
+export function filesToPickedFiles(files: FileList | File[], maxBytes: number = MAX_ATTACHMENT_BYTES): PickedFile[] {
+  const list = Array.from(files)
+  const picked: PickedFile[] = []
+  for (const f of list) {
+    if (f.size < MIN_ATTACHMENT_BYTES) {
+      throw new V2HttpError(400, 'INVALID_ARGUMENT', '空文件 (0 B) 不允许上传', generateRequestId())
+    }
+    if (f.size > maxBytes) {
+      throw new V2HttpError(
+        413,
+        'ATTACHMENT_TOO_LARGE',
+        `文件大小超出限制 (${f.size} > ${maxBytes})`,
+        generateRequestId()
+      )
+    }
+    picked.push({
+      id: generateRequestId(),
+      name: f.name || 'attachment.bin',
+      mimeType: f.type || 'application/octet-stream',
+      byteSize: f.size,
+      webFile: f
+    })
+  }
+  return picked
+}
+
+function normalizeAttachmentHttpError(status: number, text: string, requestId: string): V2HttpError {
+  const parsed = parseV2ErrorBody(status, text, requestId)
+  if (!parsed.code.startsWith('HTTP_')) {
+    return parsed
+  }
+  if (status === 410) {
+    return new V2HttpError(410, 'ATTACHMENT_EXPIRED', '附件已过期（超过 72 小时）', requestId)
+  }
+  if (status === 404) {
+    return new V2HttpError(404, 'ATTACHMENT_NOT_FOUND', '附件不存在或无权访问', requestId)
+  }
+  if (status === 503) {
+    return new V2HttpError(503, 'ATTACHMENT_UNAVAILABLE', '附件存储暂不可用，请稍后重试', requestId)
+  }
+  if (status === 413) {
+    return new V2HttpError(413, 'ATTACHMENT_TOO_LARGE', '附件大小超出 50 MiB 上限', requestId)
+  }
+  return parsed
+}
+
+function normalizeExpectedSha256(raw?: string | null): string | null {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim().toLowerCase()
+  return /^[0-9a-f]{64}$/.test(trimmed) ? trimmed : null
+}
+
+async function computeBlobSha256Hex(blob: Blob): Promise<string | null> {
+  const subtle = globalThis.crypto?.subtle
+  if (!subtle || typeof subtle.digest !== 'function') {
+    return null
+  }
+  const buffer = await blob.arrayBuffer()
+  const digest = await subtle.digest('SHA-256', buffer)
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('')
+}
+
 export function createWebFilePort(options: CreateWebFilePortOptions): FilePort {
   const apiBaseUrl = options.apiBaseUrl ?? DEFAULT_V2_API_PATH
   const fetchFn: typeof fetch = options.fetchImpl ?? ((...args) => globalThis.fetch(...args))
@@ -47,6 +110,365 @@ export function createWebFilePort(options: CreateWebFilePortOptions): FilePort {
     const err = new Error(message)
     err.name = 'AbortError'
     return err
+  }
+
+  interface ResolvedPreviewEntry {
+    url: string
+    localCached: boolean
+    fileName: string
+  }
+
+  interface InFlightDownloadEntry {
+    controller: AbortController
+    waiters: number
+    promise: Promise<ResolvedPreviewEntry>
+  }
+
+  const inFlightDownloads = new Map<string, InFlightDownloadEntry>()
+  const resolvedPreviews = new Map<string, ResolvedPreviewEntry>()
+
+  const getDownloadKey = (sessionEpoch: number, attachmentId: string): string => `${sessionEpoch}:${attachmentId}`
+
+  options.sessionEpoch.onChange(() => {
+    for (const entry of inFlightDownloads.values()) {
+      entry.controller.abort()
+    }
+    inFlightDownloads.clear()
+    resolvedPreviews.clear()
+  })
+
+  const raceWithSignal = <T>(
+    promise: Promise<T>,
+    signal: AbortSignal,
+    sessionEpoch: number,
+    abortMessage: string,
+    onAbort?: () => void
+  ): Promise<T> => {
+    if (signal.aborted) {
+      onAbort?.()
+      void promise.catch(() => {})
+      if (!options.sessionEpoch.isCurrent(sessionEpoch)) {
+        return Promise.reject(new SessionEpochStaleError(sessionEpoch, options.sessionEpoch.current, 'webFile.aborted'))
+      }
+      return Promise.reject(createAbortError(abortMessage))
+    }
+
+    return new Promise<T>((resolve, reject) => {
+      let settled = false
+      const onSignalAbort = () => {
+        if (settled) return
+        settled = true
+        onAbort?.()
+        if (!options.sessionEpoch.isCurrent(sessionEpoch)) {
+          reject(new SessionEpochStaleError(sessionEpoch, options.sessionEpoch.current, 'webFile.aborted'))
+        } else {
+          reject(createAbortError(abortMessage))
+        }
+      }
+      signal.addEventListener('abort', onSignalAbort, { once: true })
+      promise.then(
+        (value) => {
+          if (settled) return
+          settled = true
+          signal.removeEventListener('abort', onSignalAbort)
+          resolve(value)
+        },
+        (error) => {
+          if (settled) return
+          settled = true
+          signal.removeEventListener('abort', onSignalAbort)
+          reject(error)
+        }
+      )
+    })
+  }
+
+  const awaitSingleFlight = (
+    key: string,
+    entry: InFlightDownloadEntry,
+    sessionEpoch: number,
+    callerSignal?: AbortSignal
+  ): Promise<ResolvedPreviewEntry> => {
+    if (!options.sessionEpoch.isCurrent(sessionEpoch)) {
+      return Promise.reject(
+        new SessionEpochStaleError(sessionEpoch, options.sessionEpoch.current, 'webFile.singleFlightStale')
+      )
+    }
+    if (callerSignal?.aborted) {
+      return Promise.reject(createAbortError('下载已取消'))
+    }
+
+    entry.waiters += 1
+
+    return new Promise<ResolvedPreviewEntry>((resolve, reject) => {
+      let settled = false
+
+      const finish = (fn: () => void) => {
+        if (settled) return
+        settled = true
+        callerSignal?.removeEventListener('abort', onCallerAbort)
+        entry.waiters = Math.max(0, entry.waiters - 1)
+        fn()
+      }
+
+      const onCallerAbort = () => {
+        finish(() => {
+          if (entry.waiters === 0) {
+            if (inFlightDownloads.get(key) === entry) {
+              inFlightDownloads.delete(key)
+            }
+            entry.controller.abort()
+          }
+          if (!options.sessionEpoch.isCurrent(sessionEpoch)) {
+            reject(new SessionEpochStaleError(sessionEpoch, options.sessionEpoch.current, 'webFile.downloadAborted'))
+          } else {
+            reject(createAbortError('下载已取消'))
+          }
+        })
+      }
+
+      callerSignal?.addEventListener('abort', onCallerAbort, { once: true })
+
+      entry.promise.then(
+        (result) => {
+          finish(() => {
+            if (!options.sessionEpoch.isCurrent(sessionEpoch)) {
+              reject(new SessionEpochStaleError(sessionEpoch, options.sessionEpoch.current, 'webFile.downloadStale'))
+              return
+            }
+            if (callerSignal?.aborted) {
+              reject(createAbortError('下载已取消'))
+              return
+            }
+            resolve(result)
+          })
+        },
+        (error) => {
+          finish(() => {
+            if (!options.sessionEpoch.isCurrent(sessionEpoch)) {
+              reject(new SessionEpochStaleError(sessionEpoch, options.sessionEpoch.current, 'webFile.downloadStale'))
+              return
+            }
+            if (callerSignal?.aborted) {
+              reject(createAbortError('下载已取消'))
+              return
+            }
+            reject(error)
+          })
+        }
+      )
+    })
+  }
+
+  const resolveAttachmentPreviewEntry = async (params: {
+    attachmentId: string
+    roomId: string
+    fileName: string
+    contentType: string
+    expiresAt?: string | null
+    expectedSha256?: string | null
+    sessionEpoch: number
+    signal?: AbortSignal
+  }): Promise<ResolvedPreviewEntry> => {
+    options.sessionEpoch.assertCurrent(params.sessionEpoch, 'webFile.resolveAttachmentPreviewUrl')
+    if (params.signal?.aborted) {
+      throw createAbortError('下载已取消')
+    }
+
+    const key = getDownloadKey(params.sessionEpoch, params.attachmentId)
+    const existingResolved = resolvedPreviews.get(key)
+    if (existingResolved) {
+      if (options.objectUrlRegistry.has(existingResolved.url)) {
+        return existingResolved
+      }
+      resolvedPreviews.delete(key)
+    }
+
+    const existingFlight = inFlightDownloads.get(key)
+    if (existingFlight) {
+      return await awaitSingleFlight(key, existingFlight, params.sessionEpoch, params.signal)
+    }
+
+    const cached = await options.storage.getBlob(params.attachmentId, params.sessionEpoch)
+    options.sessionEpoch.assertCurrent(params.sessionEpoch, 'webFile.resolveAttachmentPreviewUrl.afterCache')
+    if (params.signal?.aborted) {
+      throw createAbortError('下载已取消')
+    }
+
+    // await getBlob 期间可能有并发调用已完成或已启动单飞，优先复用避免重复 HTTP GET
+    const resolvedAfterCache = resolvedPreviews.get(key)
+    if (resolvedAfterCache && options.objectUrlRegistry.has(resolvedAfterCache.url)) {
+      return resolvedAfterCache
+    }
+    if (cached) {
+      const url = options.objectUrlRegistry.create(cached.blob, params.sessionEpoch)
+      const entry: ResolvedPreviewEntry = { url, localCached: true, fileName: params.fileName }
+      resolvedPreviews.set(key, entry)
+      return entry
+    }
+    const flightAfterCache = inFlightDownloads.get(key)
+    if (flightAfterCache) {
+      return await awaitSingleFlight(key, flightAfterCache, params.sessionEpoch, params.signal)
+    }
+
+    const controller = new AbortController()
+    const scopedSignal = options.sessionEpoch.createScopedSignal(params.sessionEpoch, controller.signal)
+    const requestId = generateRequestId()
+
+    const flightPromise: Promise<ResolvedPreviewEntry> = (async () => {
+      let resp: Response
+      try {
+        resp = await fetchFn(
+          resolveV2ApiUrl(apiBaseUrl, `/api/v2/attachments/${encodeURIComponent(params.attachmentId)}/content`),
+          {
+            method: 'GET',
+            credentials: 'include',
+            cache: 'no-store',
+            headers: { 'X-Request-Id': requestId },
+            signal: scopedSignal
+          }
+        )
+      } catch (error) {
+        if (!options.sessionEpoch.isCurrent(params.sessionEpoch)) {
+          throw new SessionEpochStaleError(params.sessionEpoch, options.sessionEpoch.current, 'webFile.downloadAborted')
+        }
+        if (controller.signal.aborted) {
+          throw createAbortError('下载已取消')
+        }
+        throw error
+      }
+
+      options.sessionEpoch.assertCurrent(params.sessionEpoch, 'webFile.resolveAttachmentPreviewUrl.afterFetch')
+      if (controller.signal.aborted) {
+        void resp.body?.cancel?.().catch(() => {})
+        throw createAbortError('下载已取消')
+      }
+
+      if (resp.status >= 400) {
+        const text = await raceWithSignal(resp.text(), scopedSignal, params.sessionEpoch, '下载已取消', () => {
+          void resp.body?.cancel?.().catch(() => {})
+        })
+        options.sessionEpoch.assertCurrent(params.sessionEpoch, 'webFile.resolveAttachmentPreviewUrl.afterErrorBody')
+        if (controller.signal.aborted) {
+          throw createAbortError('下载已取消')
+        }
+        const httpErr = normalizeAttachmentHttpError(resp.status, text, resp.headers.get('x-request-id') || requestId)
+        if (resp.status === 401) {
+          options.onUnauthorized?.(httpErr, params.sessionEpoch)
+        }
+        throw httpErr
+      }
+
+      let blob: Blob
+      try {
+        blob = await raceWithSignal(resp.blob(), scopedSignal, params.sessionEpoch, '下载已取消', () => {
+          void resp.body?.cancel?.().catch(() => {})
+        })
+      } catch (error) {
+        if (!options.sessionEpoch.isCurrent(params.sessionEpoch)) {
+          throw new SessionEpochStaleError(params.sessionEpoch, options.sessionEpoch.current, 'webFile.blobAborted')
+        }
+        if (controller.signal.aborted) {
+          throw createAbortError('下载已取消')
+        }
+        throw error
+      }
+
+      options.sessionEpoch.assertCurrent(params.sessionEpoch, 'webFile.resolveAttachmentPreviewUrl.afterBlob')
+      if (controller.signal.aborted) {
+        throw createAbortError('下载已取消')
+      }
+
+      const expectedSha = normalizeExpectedSha256(params.expectedSha256)
+      if (expectedSha) {
+        const actualSha = await raceWithSignal(
+          computeBlobSha256Hex(blob),
+          scopedSignal,
+          params.sessionEpoch,
+          '下载已取消'
+        )
+        options.sessionEpoch.assertCurrent(params.sessionEpoch, 'webFile.resolveAttachmentPreviewUrl.afterSha256')
+        if (controller.signal.aborted) {
+          throw createAbortError('下载已取消')
+        }
+        if (actualSha && actualSha !== expectedSha) {
+          throw new Error(`DOWNLOAD_SHA256_MISMATCH: expected=${expectedSha}, actual=${actualSha}`)
+        }
+      }
+
+      const putResult = await options.storage.putBlob(
+        {
+          attachmentId: params.attachmentId,
+          roomId: params.roomId,
+          contentType: params.contentType || blob.type || 'application/octet-stream',
+          byteSize: blob.size,
+          blob
+        },
+        params.sessionEpoch
+      )
+      options.sessionEpoch.assertCurrent(params.sessionEpoch, 'webFile.resolveAttachmentPreviewUrl.afterPutBlob')
+      if (controller.signal.aborted) {
+        if (putResult.cached) {
+          await options.storage.deleteBlob(params.attachmentId, params.sessionEpoch).catch(() => {})
+        }
+        throw createAbortError('下载已取消')
+      }
+
+      await options.storage.upsertAttachmentMeta(
+        {
+          attachmentId: params.attachmentId,
+          roomId: params.roomId,
+          fileName: params.fileName,
+          contentType: params.contentType || blob.type || 'application/octet-stream',
+          byteSize: blob.size,
+          sha256: params.expectedSha256 ?? null,
+          localPathOrKey: putResult.cached ? params.attachmentId : null,
+          cachedLocally: putResult.cached,
+          expiresAt: params.expiresAt ?? null,
+          downloadedAt: Date.now()
+        },
+        params.sessionEpoch
+      )
+      options.sessionEpoch.assertCurrent(params.sessionEpoch, 'webFile.resolveAttachmentPreviewUrl.afterMeta')
+      if (controller.signal.aborted) {
+        if (putResult.cached) {
+          await options.storage.deleteBlob(params.attachmentId, params.sessionEpoch).catch(() => {})
+        }
+        throw createAbortError('下载已取消')
+      }
+
+      const url = options.objectUrlRegistry.create(blob, params.sessionEpoch)
+      if (!options.sessionEpoch.isCurrent(params.sessionEpoch) || controller.signal.aborted) {
+        options.objectUrlRegistry.revoke(url)
+        if (!options.sessionEpoch.isCurrent(params.sessionEpoch)) {
+          throw new SessionEpochStaleError(params.sessionEpoch, options.sessionEpoch.current, 'webFile.afterObjectUrl')
+        }
+        if (putResult.cached) {
+          await options.storage.deleteBlob(params.attachmentId, params.sessionEpoch).catch(() => {})
+        }
+        throw createAbortError('下载已取消')
+      }
+
+      const resolved: ResolvedPreviewEntry = { url, localCached: putResult.cached, fileName: params.fileName }
+      resolvedPreviews.set(key, resolved)
+      return resolved
+    })()
+
+    const flightEntry: InFlightDownloadEntry = {
+      controller,
+      waiters: 0,
+      promise: flightPromise
+    }
+    inFlightDownloads.set(key, flightEntry)
+    void flightPromise
+      .catch(() => {})
+      .finally(() => {
+        if (inFlightDownloads.get(key) === flightEntry) {
+          inFlightDownloads.delete(key)
+        }
+      })
+
+    return await awaitSingleFlight(key, flightEntry, params.sessionEpoch, params.signal)
   }
 
   const sendXhrOnce = <T>(params: {
@@ -161,7 +583,7 @@ export function createWebFilePort(options: CreateWebFilePortOptions): FilePort {
           }
           const respRequestId = xhr.getResponseHeader?.('x-request-id') || requestId
           if (xhr.status >= 400) {
-            reject(parseV2ErrorBody(xhr.status, xhr.responseText || '', respRequestId))
+            reject(normalizeAttachmentHttpError(xhr.status, xhr.responseText || '', respRequestId))
             return
           }
           try {
@@ -332,6 +754,11 @@ export function createWebFilePort(options: CreateWebFilePortOptions): FilePort {
             window.removeEventListener('focus', onWindowFocus)
           }
           unsubEpoch()
+          try {
+            input.value = ''
+          } catch {
+            // ignore
+          }
           input.remove()
         }
 
@@ -365,29 +792,12 @@ export function createWebFilePort(options: CreateWebFilePortOptions): FilePort {
         }
 
         const onChange = () => {
-          const files = Array.from(input.files ?? [])
-          const picked: PickedFile[] = []
-          for (const f of files) {
-            if (f.size > pickOptions.maxBytes) {
-              finishReject(
-                new V2HttpError(
-                  400,
-                  'INVALID_ARGUMENT',
-                  `文件大小超出限制 (${f.size} > ${pickOptions.maxBytes})`,
-                  generateRequestId()
-                )
-              )
-              return
-            }
-            picked.push({
-              id: generateRequestId(),
-              name: f.name,
-              mimeType: f.type || 'application/octet-stream',
-              byteSize: f.size,
-              webFile: f
-            })
+          try {
+            const picked = filesToPickedFiles(input.files ?? [], pickOptions.maxBytes)
+            finishResolve(picked)
+          } catch (err) {
+            finishReject(err instanceof Error ? err : new Error(String(err)))
           }
-          finishResolve(picked)
         }
 
         const unsubEpoch = options.sessionEpoch.onChange(() => {
@@ -411,8 +821,11 @@ export function createWebFilePort(options: CreateWebFilePortOptions): FilePort {
       if (params.signal?.aborted) {
         throw createAbortError('上传已取消')
       }
+      if (params.file.byteSize < MIN_ATTACHMENT_BYTES) {
+        throw new V2HttpError(400, 'INVALID_ARGUMENT', '空文件 (0 B) 不允许上传', generateRequestId())
+      }
       if (params.file.byteSize > MAX_ATTACHMENT_BYTES) {
-        throw new V2HttpError(400, 'INVALID_ARGUMENT', '单附件超过 50 MiB 上限', generateRequestId())
+        throw new V2HttpError(413, 'ATTACHMENT_TOO_LARGE', '单附件超过 50 MiB 上限', generateRequestId())
       }
       return await uploadViaXhr<UploadedAttachment>({
         url: resolveV2ApiUrl(apiBaseUrl, `/api/v2/rooms/${encodeURIComponent(params.roomId)}/attachments`),
@@ -428,8 +841,11 @@ export function createWebFilePort(options: CreateWebFilePortOptions): FilePort {
       if (params.signal?.aborted) {
         throw createAbortError('上传已取消')
       }
+      if (params.file.byteSize < MIN_ATTACHMENT_BYTES) {
+        throw new V2HttpError(400, 'INVALID_ARGUMENT', '空文件 (0 B) 不允许上传', generateRequestId())
+      }
       if (params.file.byteSize > MAX_AVATAR_BYTES) {
-        throw new V2HttpError(400, 'INVALID_ARGUMENT', '头像超过 2 MiB 上限', generateRequestId())
+        throw new V2HttpError(413, 'ATTACHMENT_TOO_LARGE', '头像超过 2 MiB 上限', generateRequestId())
       }
       return await uploadViaXhr<{ avatarUrl: string }>({
         url: resolveV2ApiUrl(apiBaseUrl, '/api/v2/assets/avatars'),
@@ -440,114 +856,8 @@ export function createWebFilePort(options: CreateWebFilePortOptions): FilePort {
     },
 
     async resolveAttachmentPreviewUrl(params): Promise<AttachmentPreviewResult> {
-      options.sessionEpoch.assertCurrent(params.sessionEpoch, 'webFile.resolveAttachmentPreviewUrl')
-      if (params.signal?.aborted) {
-        throw createAbortError('下载已取消')
-      }
-
-      const cached = await options.storage.getBlob(params.attachmentId, params.sessionEpoch)
-      options.sessionEpoch.assertCurrent(params.sessionEpoch, 'webFile.resolveAttachmentPreviewUrl.afterCache')
-      if (params.signal?.aborted) {
-        throw createAbortError('下载已取消')
-      }
-      if (cached) {
-        const url = options.objectUrlRegistry.create(cached.blob, params.sessionEpoch)
-        return { url, localCached: true }
-      }
-
-      const requestId = generateRequestId()
-      const signal = options.sessionEpoch.createScopedSignal(params.sessionEpoch, params.signal)
-      let resp: Response
-      try {
-        resp = await fetchFn(
-          resolveV2ApiUrl(apiBaseUrl, `/api/v2/attachments/${encodeURIComponent(params.attachmentId)}/content`),
-          {
-            method: 'GET',
-            credentials: 'include',
-            cache: 'no-store',
-            headers: { 'X-Request-Id': requestId },
-            signal
-          }
-        )
-      } catch (error) {
-        if (!options.sessionEpoch.isCurrent(params.sessionEpoch)) {
-          throw new SessionEpochStaleError(params.sessionEpoch, options.sessionEpoch.current, 'webFile.downloadAborted')
-        }
-        if (params.signal?.aborted) {
-          throw createAbortError('下载已取消')
-        }
-        throw error
-      }
-
-      options.sessionEpoch.assertCurrent(params.sessionEpoch, 'webFile.resolveAttachmentPreviewUrl.afterFetch')
-      if (params.signal?.aborted) {
-        throw createAbortError('下载已取消')
-      }
-
-      if (resp.status >= 400) {
-        const text = await resp.text()
-        options.sessionEpoch.assertCurrent(params.sessionEpoch, 'webFile.resolveAttachmentPreviewUrl.afterErrorBody')
-        const httpErr = parseV2ErrorBody(resp.status, text, resp.headers.get('x-request-id') || requestId)
-        if (resp.status === 401) {
-          options.onUnauthorized?.(httpErr, params.sessionEpoch)
-        }
-        throw httpErr
-      }
-
-      let blob: Blob
-      try {
-        blob = await resp.blob()
-      } catch (error) {
-        if (!options.sessionEpoch.isCurrent(params.sessionEpoch)) {
-          throw new SessionEpochStaleError(params.sessionEpoch, options.sessionEpoch.current, 'webFile.blobAborted')
-        }
-        if (params.signal?.aborted) {
-          throw createAbortError('下载已取消')
-        }
-        throw error
-      }
-      options.sessionEpoch.assertCurrent(params.sessionEpoch, 'webFile.resolveAttachmentPreviewUrl.afterBlob')
-      if (params.signal?.aborted) {
-        throw createAbortError('下载已取消')
-      }
-
-      const putResult = await options.storage.putBlob(
-        {
-          attachmentId: params.attachmentId,
-          roomId: params.roomId,
-          contentType: params.contentType || blob.type || 'application/octet-stream',
-          byteSize: blob.size,
-          blob
-        },
-        params.sessionEpoch
-      )
-      options.sessionEpoch.assertCurrent(params.sessionEpoch, 'webFile.resolveAttachmentPreviewUrl.afterPutBlob')
-      if (params.signal?.aborted) {
-        throw createAbortError('下载已取消')
-      }
-
-      await options.storage.upsertAttachmentMeta(
-        {
-          attachmentId: params.attachmentId,
-          roomId: params.roomId,
-          fileName: params.fileName,
-          contentType: params.contentType || blob.type || 'application/octet-stream',
-          byteSize: blob.size,
-          sha256: null,
-          localPathOrKey: putResult.cached ? params.attachmentId : null,
-          cachedLocally: putResult.cached,
-          expiresAt: null,
-          downloadedAt: Date.now()
-        },
-        params.sessionEpoch
-      )
-      options.sessionEpoch.assertCurrent(params.sessionEpoch, 'webFile.resolveAttachmentPreviewUrl.afterMeta')
-      if (params.signal?.aborted) {
-        throw createAbortError('下载已取消')
-      }
-
-      const url = options.objectUrlRegistry.create(blob, params.sessionEpoch)
-      return { url, localCached: putResult.cached }
+      const resolved = await resolveAttachmentPreviewEntry(params)
+      return { url: resolved.url, localCached: resolved.localCached }
     },
 
     async openOrSaveAttachment(attachmentId: string, sessionEpoch: number, signal?: AbortSignal): Promise<void> {
@@ -555,20 +865,42 @@ export function createWebFilePort(options: CreateWebFilePortOptions): FilePort {
       if (signal?.aborted) {
         throw createAbortError('下载已取消')
       }
-      const meta = await options.storage.getAttachmentMeta(attachmentId, sessionEpoch)
-      const preview = await this.resolveAttachmentPreviewUrl({
-        attachmentId,
-        roomId: meta?.roomId ?? '',
-        fileName: meta?.fileName ?? attachmentId,
-        contentType: meta?.contentType ?? 'application/octet-stream',
-        sessionEpoch,
-        signal
-      })
+      const key = getDownloadKey(sessionEpoch, attachmentId)
+      const cachedPreview = resolvedPreviews.get(key)
+      let preview: ResolvedPreviewEntry
+      let downloadName: string
+
+      if (cachedPreview && options.objectUrlRegistry.has(cachedPreview.url)) {
+        preview = cachedPreview
+        const meta = await options.storage.getAttachmentMeta(attachmentId, sessionEpoch).catch(() => null)
+        downloadName = meta?.fileName || cachedPreview.fileName || attachmentId
+      } else {
+        if (cachedPreview) {
+          resolvedPreviews.delete(key)
+        }
+        const meta = await options.storage.getAttachmentMeta(attachmentId, sessionEpoch)
+        options.sessionEpoch.assertCurrent(sessionEpoch, 'webFile.openOrSaveAttachment.afterMeta')
+        if (signal?.aborted) {
+          throw createAbortError('下载已取消')
+        }
+        preview = await resolveAttachmentPreviewEntry({
+          attachmentId,
+          roomId: meta?.roomId ?? '',
+          fileName: meta?.fileName ?? attachmentId,
+          contentType: meta?.contentType ?? 'application/octet-stream',
+          expiresAt: meta?.expiresAt ?? null,
+          expectedSha256: meta?.sha256 ?? null,
+          sessionEpoch,
+          signal
+        })
+        downloadName = meta?.fileName || preview.fileName || attachmentId
+      }
+
       options.sessionEpoch.assertCurrent(sessionEpoch, 'webFile.openOrSaveAttachment.beforeClick')
       if (signal?.aborted || typeof document === 'undefined') return
       const anchor = document.createElement('a')
       anchor.href = preview.url
-      anchor.download = meta?.fileName ?? attachmentId
+      anchor.download = downloadName
       anchor.rel = 'noopener'
       document.body.appendChild(anchor)
       anchor.click()
@@ -576,6 +908,7 @@ export function createWebFilePort(options: CreateWebFilePortOptions): FilePort {
     },
 
     revokeAllObjectUrls(): void {
+      resolvedPreviews.clear()
       options.objectUrlRegistry.revokeAll()
     }
   }
