@@ -5,11 +5,14 @@ import { resolveAvatarDisplayUrl } from '@/v2/core/api'
 import { bindV2CoreContext, getV2CoreContext, runV2EpochResetHandlersSync } from '@/v2/core/context'
 import type { M1EvidenceRecorder } from '@/v2/core/m1Evidence'
 import { V2_STORE_OPTIONS } from '@/v2/core/storeOptions'
+import { useV2AiclawStore } from '@/v2/core/stores/aiclaw'
 import { useV2ChatStore } from '@/v2/core/stores/chat'
 import { useV2ContactsStore } from '@/v2/core/stores/contacts'
 import type {
   ChatMessageFramePayload,
   ChatReadUpdatedFramePayload,
+  ChatRunStatusFramePayload,
+  ChatTaskUpdatedFramePayload,
   NotificationsChangedFramePayload,
   RoomsChangedFramePayload
 } from '@/v2/core/types'
@@ -53,6 +56,7 @@ export const useV2SessionStore = defineStore(
       ctx.evidence.clear()
       useV2ChatStore().reset()
       useV2ContactsStore().reset()
+      useV2AiclawStore().reset()
       runV2EpochResetHandlersSync()
     }
 
@@ -154,6 +158,22 @@ export const useV2SessionStore = defineStore(
             ...(payload.message.clientMessageId ? { clientMessageId: payload.message.clientMessageId } : {})
           })
           void useV2ChatStore().handleIncomingMessage(payload, epoch)
+        }
+        return
+      }
+
+      if (frame.type === 'chat.task.updated') {
+        const payload = frame.payload as ChatTaskUpdatedFramePayload
+        if (payload?.roomId && payload?.task?.targetAiclawId) {
+          useV2AiclawStore().handleTaskUpdatedFrame(payload, epoch)
+        }
+        return
+      }
+
+      if (frame.type === 'chat.run.status') {
+        const payload = frame.payload as ChatRunStatusFramePayload
+        if (payload?.roomId && payload?.messageId && payload?.targetAiclawId) {
+          useV2AiclawStore().handleRunStatusFrame(payload, epoch)
         }
         return
       }

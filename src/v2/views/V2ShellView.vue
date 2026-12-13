@@ -53,6 +53,15 @@
         </button>
         <button
           type="button"
+          class="w-48px h-40px rounded-8px border-0 text-12px cursor-pointer"
+          :class="activeTab === 'aiclaw' ? 'bg-#2563eb text-#ffffff' : 'bg-transparent text-#cbd5e1'"
+          data-testid="v2-nav-aiclaw"
+          aria-label="Aiclaw 实例管理"
+          @click="activeTab = 'aiclaw'">
+          Aiclaw
+        </button>
+        <button
+          type="button"
           class="w-48px h-40px rounded-8px border-0 text-12px cursor-pointer mt-auto"
           :class="activeTab === 'profile' ? 'bg-#2563eb text-#ffffff' : 'bg-transparent text-#cbd5e1'"
           data-testid="v2-nav-profile"
@@ -95,6 +104,7 @@
           @create-group="handleCreateGroup" />
         <V2ContactsPane v-else-if="activeTab === 'contacts'" @start-direct="handleStartDirect" />
         <V2NotificationsPane v-else-if="activeTab === 'notifications'" />
+        <V2AiclawPanel v-else-if="activeTab === 'aiclaw'" />
         <V2ProfilePane v-else @logout="handleLogout" @password-changed="handlePasswordChanged" />
       </aside>
 
@@ -111,6 +121,8 @@
             :current-user-id="sessionStore.currentAccount?.id"
             :blocked-user-ids="activeRoomBlockedUserIds"
             :in-flight-uploads="allInFlightUploads"
+            :tasks-by-message-id="activeRoomTasksByMessage"
+            :busy-runs="activeRoomBusyRuns"
             @send="handleSend"
             @upload-file="handleUploadFile"
             @cancel-upload="chatStore.cancelUpload"
@@ -118,7 +130,8 @@
             @retry="handleRetry"
             @discard="handleDiscard"
             @load-earlier="handleLoadEarlier"
-            @mark-read="handleMarkRead" />
+            @mark-read="handleMarkRead"
+            @refresh-task="handleRefreshTask" />
         </div>
         <V2RoomSettingsPanel
           v-if="settingsOpen && chatStore.activeRoom"
@@ -172,6 +185,8 @@
           :current-user-id="sessionStore.currentAccount?.id"
           :blocked-user-ids="activeRoomBlockedUserIds"
           :in-flight-uploads="allInFlightUploads"
+          :tasks-by-message-id="activeRoomTasksByMessage"
+          :busy-runs="activeRoomBusyRuns"
           @back="handleMobileBack"
           @send="handleSend"
           @upload-file="handleUploadFile"
@@ -180,7 +195,8 @@
           @retry="handleRetry"
           @discard="handleDiscard"
           @load-earlier="handleLoadEarlier"
-          @mark-read="handleMarkRead" />
+          @mark-read="handleMarkRead"
+          @refresh-task="handleRefreshTask" />
         <V2RoomList
           v-else-if="activeTab === 'chat'"
           :rooms="chatStore.sortedRooms"
@@ -195,6 +211,7 @@
           @create-group="handleCreateGroup" />
         <V2ContactsPane v-else-if="activeTab === 'contacts'" @start-direct="handleStartDirect" />
         <V2NotificationsPane v-else-if="activeTab === 'notifications'" />
+        <V2AiclawPanel v-else-if="activeTab === 'aiclaw'" />
         <V2ProfilePane v-else @logout="handleLogout" @password-changed="handlePasswordChanged" />
       </div>
 
@@ -235,6 +252,15 @@
         <button
           type="button"
           class="flex-1 py-10px border-0 bg-transparent text-13px cursor-pointer"
+          :class="activeTab === 'aiclaw' ? 'text-#2563eb font-600' : 'text-#6b7280'"
+          data-testid="v2-tab-aiclaw"
+          aria-label="Aiclaw 管理标签"
+          @click="activeTab = 'aiclaw'">
+          Aiclaw
+        </button>
+        <button
+          type="button"
+          class="flex-1 py-10px border-0 bg-transparent text-13px cursor-pointer"
           :class="activeTab === 'profile' ? 'text-#2563eb font-600' : 'text-#6b7280'"
           data-testid="v2-tab-profile"
           aria-label="账号设置标签"
@@ -249,6 +275,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import V2AiclawPanel from '@/v2/components/V2AiclawPanel.vue'
 import V2ChatPane from '@/v2/components/V2ChatPane.vue'
 import V2ContactsPane from '@/v2/components/V2ContactsPane.vue'
 import V2NotificationsPane from '@/v2/components/V2NotificationsPane.vue'
@@ -256,22 +283,25 @@ import V2ProfilePane from '@/v2/components/V2ProfilePane.vue'
 import V2RoomList from '@/v2/components/V2RoomList.vue'
 import V2RoomSettingsPanel from '@/v2/components/V2RoomSettingsPanel.vue'
 import { getV2CoreContext } from '@/v2/core/context'
+import { useV2AiclawStore } from '@/v2/core/stores/aiclaw'
 import { useV2ChatStore } from '@/v2/core/stores/chat'
 import { useV2ContactsStore } from '@/v2/core/stores/contacts'
 import { useV2SessionStore } from '@/v2/core/stores/session'
 import type { PickedFile } from '@/v2/platform/contracts/file'
+import { V2HttpError } from '@/v2/platform/contracts/http'
 import type { WebStoragePort } from '@/v2/platform/web/webStoragePort'
 
 const router = useRouter()
 const sessionStore = useV2SessionStore()
 const chatStore = useV2ChatStore()
 const contactsStore = useV2ContactsStore()
+const aiclawStore = useV2AiclawStore()
 
 const platform = getV2CoreContext().platform
 const layoutMode = platform.runtime.layoutMode
 const runtimePlatform = platform.runtime.runtimePlatform
 
-const activeTab = ref<'chat' | 'contacts' | 'notifications' | 'profile'>('chat')
+const activeTab = ref<'chat' | 'contacts' | 'notifications' | 'aiclaw' | 'profile'>('chat')
 const initializing = ref(!sessionStore.isAuthenticated)
 const sendError = ref<string | null>(null)
 const creatingGroup = ref(false)
@@ -293,6 +323,8 @@ const activeRoomMembers = computed(() =>
 )
 const allInFlightUploads = computed(() => Object.values(chatStore.inFlightUploads))
 const activeRoomBlockedUserIds = computed(() => chatStore.getEffectiveBlockedUserIds(chatStore.activeRoomId))
+const activeRoomTasksByMessage = computed(() => aiclawStore.getTasksByMessageForRoom(chatStore.activeRoomId))
+const activeRoomBusyRuns = computed(() => aiclawStore.getBusyRunsForRoom(chatStore.activeRoomId))
 
 // 401 失效 / SESSION_REVOKED 自动回退到登录页（Windows 桌面端由 tauriAuthPort 统一单飞切窗，不在 home 窗内路由跳转）
 watch(
@@ -420,8 +452,26 @@ const handleSend = async (text: string, meta?: { inReplyTo?: string | null; ment
   try {
     await chatStore.sendTextMessage(chatStore.activeRoomId, text, meta)
   } catch (error) {
+    if (error instanceof V2HttpError && error.status === 404 && error.code === 'USER_NOT_FOUND') {
+      sendError.value = '该 Aiclaw 实例已停用或已删除，无法发送消息 (404 USER_NOT_FOUND)'
+      return
+    }
     sendError.value = error instanceof Error ? error.message : String(error)
   }
+}
+
+const handleRefreshTask = async (payload: {
+  roomId: string
+  runId: string
+  messageId: string
+  targetAiclawId: string
+}) => {
+  await aiclawStore
+    .refreshTaskRun(payload.roomId, payload.runId, {
+      messageId: payload.messageId,
+      targetAiclawId: payload.targetAiclawId
+    })
+    .catch(() => {})
 }
 
 const handleUploadFile = async (payload: {
