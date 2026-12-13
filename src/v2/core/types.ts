@@ -884,8 +884,9 @@ export function isAiclawRefreshableTask(task: {
   state: string
   runId?: string | null
   refreshBlocked?: boolean
+  temporarilyPaused?: boolean
 }): boolean {
-  return Boolean(task.runId && !isAiclawTerminalState(task.state) && !task.refreshBlocked)
+  return Boolean(task.runId && !isAiclawTerminalState(task.state) && !task.refreshBlocked && !task.temporarilyPaused)
 }
 
 export function buildCreateAiclawInstancePayload(input: {

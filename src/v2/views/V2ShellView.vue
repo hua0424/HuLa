@@ -355,8 +355,17 @@ watch(
     if (!nextId) {
       settingsOpen.value = false
     }
-  }
+    aiclawStore.startRoomTaskPolling(nextId)
+  },
+  { immediate: true }
 )
+
+const handleForegroundCalibrate = () => {
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+  if (sessionStore.isAuthenticated && chatStore.activeRoomId) {
+    void aiclawStore.calibrateActiveRoomTasks()
+  }
+}
 
 watch(
   () => chatStore.lastIncomingAlert,
@@ -375,6 +384,12 @@ watch(
 
 onMounted(async () => {
   sessionStore.bindPlatform()
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', handleForegroundCalibrate)
+  }
+  if (typeof window !== 'undefined') {
+    window.addEventListener('focus', handleForegroundCalibrate)
+  }
   const webStorage = platform.storage as Partial<WebStoragePort>
   if (typeof webStorage.onQuotaWarning === 'function') {
     unsubQuotaWarning = webStorage.onQuotaWarning((msg) => {
@@ -401,6 +416,13 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  aiclawStore.stopRoomTaskPolling()
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', handleForegroundCalibrate)
+  }
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('focus', handleForegroundCalibrate)
+  }
   unsubQuotaWarning?.()
   unsubQuotaWarning = null
   if (incomingToastTimer !== null) {

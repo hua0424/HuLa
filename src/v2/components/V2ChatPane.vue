@@ -482,7 +482,6 @@ import type { V2InFlightUpload } from '@/v2/core/stores/chat'
 import {
   type AttachmentMessageBody,
   isAiclawRefreshableTask,
-  isAiclawTerminalState,
   isAttachmentMessageBody,
   normalizeMentions,
   type RoomMemberDto,
@@ -549,11 +548,12 @@ let taskClockTimer: ReturnType<typeof setInterval> | null = null
 
 const effectiveNowMs = computed(() => props.nowMs ?? liveNowMs.value)
 
-const hasPendingTasks = computed(() => {
+// 仅 PENDING_HANDOVER 需要本地 5s 送达未确认 UI 提示；QUEUED/RUNNING 严格由服务端 awaitingConfirmation 驱动，不做端侧时钟推断
+const hasPendingHandoverTasks = computed(() => {
   const map = props.tasksByMessageId
   if (!map) return false
   for (const list of Object.values(map)) {
-    if (list.some((task) => !isAiclawTerminalState(task.state))) {
+    if (list.some((task) => task.state === 'PENDING_HANDOVER')) {
       return true
     }
   }
@@ -568,7 +568,7 @@ const stopTaskClock = () => {
 }
 
 watch(
-  hasPendingTasks,
+  hasPendingHandoverTasks,
   (active) => {
     if (active && props.nowMs === undefined) {
       liveNowMs.value = Date.now()
@@ -1114,6 +1114,7 @@ const handleKeydown = (event: KeyboardEvent) => {
 <style scoped>
 .v2-aiclaw-markdown :deep(p) {
   margin: 0 0 6px;
+  white-space: pre-wrap;
 }
 
 .v2-aiclaw-markdown :deep(p:last-child) {

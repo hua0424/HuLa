@@ -28,6 +28,7 @@ import {
   type ChatReadUpdatedFramePayload,
   type CreateGroupResponseDto,
   formatMessagePreviewText,
+  isAiclawTerminalState,
   isSupportedImageMime,
   type LeaveRoomResponseDto,
   type NicknameInRoomResponseDto,
@@ -1055,18 +1056,28 @@ export const useV2ChatStore = defineStore(
             const isDirectAiclaw = roomSnapshot?.roomType === 'DIRECT' && peerUser?.accountType === 'AICLAW'
             const activeRunMsgIds = new Set((resp.data.activeRuns ?? []).map((r) => r.messageId))
             const trackedRoomTasks = aiclawStore.tasksByRoom[roomId]
-            const candidateIds = resp.data.messages
-              .filter(
-                (m) =>
-                  m.senderId === currentUserId &&
-                  (isDirectAiclaw ||
-                    (Array.isArray(m.mentions) && m.mentions.length > 0) ||
-                    activeRunMsgIds.has(m.messageId) ||
-                    Boolean(
-                      trackedRoomTasks && Object.values(trackedRoomTasks).some((t) => t.messageId === m.messageId)
-                    ))
-              )
-              .map((m) => m.messageId)
+            const trackedNonTerminalMsgIds = trackedRoomTasks
+              ? Object.values(trackedRoomTasks)
+                  .filter((t) => !isAiclawTerminalState(t.state))
+                  .map((t) => t.messageId)
+              : []
+            const candidateIds = Array.from(
+              new Set([
+                ...resp.data.messages
+                  .filter(
+                    (m) =>
+                      m.senderId === currentUserId &&
+                      (isDirectAiclaw ||
+                        (Array.isArray(m.mentions) && m.mentions.length > 0) ||
+                        activeRunMsgIds.has(m.messageId) ||
+                        Boolean(
+                          trackedRoomTasks && Object.values(trackedRoomTasks).some((t) => t.messageId === m.messageId)
+                        ))
+                  )
+                  .map((m) => m.messageId),
+                ...trackedNonTerminalMsgIds
+              ])
+            )
             if (candidateIds.length > 0) {
               void aiclawStore.syncRoomTaskStatuses(roomId, candidateIds, epoch).catch(() => {})
             }

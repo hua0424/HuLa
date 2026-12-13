@@ -8,9 +8,7 @@ import { resetV2CoreContextForTest } from '@/v2/core/context'
 import { AICLAW_MAX_INLINE_TEXT_BYTES, renderSafeAiclawMarkdown } from '@/v2/core/markdown'
 import {
   describeAiclawTaskState,
-  HANDOVER_TIMEOUT_MS,
   HANDOVER_UNCONFIRMED_MS,
-  HEARTBEAT_STALE_MS,
   useV2AiclawStore,
   type V2AiclawTaskEntry
 } from '@/v2/core/stores/aiclaw'
@@ -99,9 +97,12 @@ function makeTaskEntry(overrides: Partial<V2AiclawTaskEntry> = {}): V2AiclawTask
     memberEpoch: '1',
     firstSeenAtMs: Date.parse('2026-12-13T08:00:00.000Z'),
     updatedAtMs: Date.parse('2026-12-13T08:00:00.000Z'),
+    localUpdateSeq: 1,
     refreshing: false,
     refreshNotice: null,
     refreshBlocked: false,
+    temporarilyPaused: false,
+    statusUnconfirmed: false,
     ...overrides
   }
 }
@@ -446,23 +447,11 @@ describe('v2 #545 AiclawPanel, Task Status, Group Busy, Manual Refresh & Safe Ma
         baseMs + HANDOVER_UNCONFIRMED_MS + 100
       ).label
     ).toContain('5s 未确认')
-    expect(
-      describeAiclawTaskState(
-        makeTaskEntry({ state: 'PENDING_HANDOVER', firstSeenAtMs: baseMs }),
-        baseMs + HANDOVER_TIMEOUT_MS + 100
-      ).label
-    ).toContain('60s 交接超时')
     expect(describeAiclawTaskState(makeTaskEntry({ state: 'DELIVERY_EXPIRED' }), baseMs).label).toContain(
       '60s 交接超时'
     )
     expect(describeAiclawTaskState(makeTaskEntry({ state: 'QUEUED' }), baseMs).label).toBe('排队中')
     expect(describeAiclawTaskState(makeTaskEntry({ state: 'RUNNING' }), baseMs).label).toBe('运行中')
-    expect(
-      describeAiclawTaskState(
-        makeTaskEntry({ state: 'RUNNING', lastHeartbeatAt: '2026-12-13T08:00:00.000Z' }),
-        baseMs + HEARTBEAT_STALE_MS + 1000
-      ).label
-    ).toContain('180s 无心跳')
     expect(
       describeAiclawTaskState(makeTaskEntry({ state: 'RUNNING', awaitingConfirmation: true }), baseMs).label
     ).toContain('180s')
@@ -1200,9 +1189,18 @@ describe('v2 #545 AiclawPanel, Task Status, Group Busy, Manual Refresh & Safe Ma
     expect(aiclawStore.tasksByRoom.grp_t10).toBeUndefined()
     expect(aiclawStore.getBusyRunsForRoom('grp_t10')).toEqual([])
 
-    // 高代次 memberEpoch="2" 重邀回房：仅接受新代次状态，且 404 RUN_NOT_FOUND 阻断旧 run 刷新
+    // 高代次 memberEpoch="2" 重邀回房：仅接受新代次状态；404 RUN_NOT_FOUND 后定向 status 缺项收敛清除私有非终态与条目忙碌标
     roomsOnServer = [makeRoomSummary({ roomId: 'grp_t10', memberEpoch: '2', membershipVersion: '3' })]
     await chatStore.syncRooms()
+    platform.mockControls!.setHttpHandler((req) => {
+      if (req.method === 'POST' && req.path === '/api/v2/rooms/grp_t10/runs/run_revoked/refresh') {
+        throw new V2HttpError(404, 'RUN_NOT_FOUND', '成员代次已失效', 'req_run_404')
+      }
+      if (req.method === 'POST' && req.path === '/api/v2/rooms/grp_t10/aiclaw-tasks/status') {
+        return { items: [] }
+      }
+      return {}
+    })
     platform.mockControls!.simulateIncomingFrame({
       v: 2,
       type: 'chat.task.updated',
@@ -1225,8 +1223,9 @@ describe('v2 #545 AiclawPanel, Task Status, Group Busy, Manual Refresh & Safe Ma
     await expect(
       aiclawStore.refreshTaskRun('grp_t10', 'run_revoked', { messageId: 'm_new', targetAiclawId: 'ac_1' })
     ).rejects.toMatchObject({ status: 404, code: 'RUN_NOT_FOUND' })
-    expect(aiclawStore.tasksByRoom.grp_t10['m_new::ac_1']?.refreshBlocked).toBe(true)
+    expect(aiclawStore.tasksByRoom.grp_t10).toBeUndefined()
     expect(aiclawStore.getBusyRunsForRoom('grp_t10')).toEqual([])
+    expect(chatStore.roomsById.grp_t10).toBeDefined()
 
     // 404 ROOM_FORBIDDEN 触发立即本地撤房与任务瞬清
     platform.mockControls!.setHttpHandler((req) => {

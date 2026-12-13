@@ -120,7 +120,8 @@ export const useV2SessionStore = defineStore(
         if (isReconnectReady) {
           void Promise.allSettled([
             useV2ChatStore().resyncAfterReconnect(epoch),
-            useV2ContactsStore().refreshNotifications(epoch)
+            useV2ContactsStore().refreshNotifications(epoch),
+            useV2AiclawStore().calibrateActiveRoomTasks(epoch)
           ])
         }
         return
