@@ -63,13 +63,16 @@ function escapeHtml(text: string): string {
     .replace(/'/g, '&#39;')
 }
 
+const HTML_ENTITY_DECODE_MAP: Record<string, string> = {
+  '&amp;': '&',
+  '&quot;': '"',
+  '&#39;': "'",
+  '&lt;': '<',
+  '&gt;': '>'
+}
+
 function unescapeBasicEntitiesForUrlCheck(raw: string): string {
-  return raw
-    .replace(/&amp;/g, '&')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
+  return raw.replace(/&(?:amp|quot|#39|lt|gt);/g, (entity) => HTML_ENTITY_DECODE_MAP[entity] ?? entity)
 }
 
 export function sanitizeMarkdownLinkUrl(rawEscapedUrl: string): string | null {
