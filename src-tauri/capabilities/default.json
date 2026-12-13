@@ -3,9 +3,7 @@
   "identifier": "default-capability",
   "description": "Capability for the main window",
   "platforms": ["macOS", "windows", "linux"],
-  "windows": [
-    "*"
-  ],
+  "windows": ["*"],
   "permissions": [
     "core:default",
     "core:window:default",
@@ -57,10 +55,6 @@
     "clipboard-manager:allow-write-html",
     "clipboard-manager:allow-write-image",
     "clipboard-manager:allow-write-text",
-    "http:allow-fetch",
-    "http:allow-fetch-cancel",
-    "http:allow-fetch-read-body",
-    "http:allow-fetch-send",
     "core:tray:default",
     "core:tray:allow-get-by-id",
     "autostart:allow-enable",
@@ -73,12 +67,6 @@
     "dialog:allow-ask",
     "dialog:allow-message",
     "core:resources:allow-close",
-    "sql:allow-load",
-    "sql:allow-execute",
-    "sql:allow-select",
-    "sql:allow-close",
-    "shell:default",
-    "shell:allow-open",
     "notification:allow-is-permission-granted",
     "notification:allow-request-permission",
     "notification:allow-notify",
@@ -98,29 +86,8 @@
     "opener:default",
     "opener:allow-reveal-item-in-dir",
     "opener:allow-open-path",
-    "mic-recorder:default",
     "log:default",
     "log:allow-log",
-    {
-      "identifier": "shell:allow-execute",
-      "allow": [
-        {
-          "name": "powershell",
-          "cmd": "powershell",
-          "args": true
-        },
-        {
-          "name": "systemPath",
-          "cmd": "cmd",
-          "args": [
-            "-c",
-            {
-              "validator": "\\S+"
-            }
-          ]
-        }
-      ]
-    },
     {
       "identifier": "fs:write-files",
       "allow": [
@@ -166,23 +133,6 @@
       "allow": [
         {
           "path": "**"
-        }
-      ]
-    },
-    {
-      "identifier": "http:default",
-      "allow": [
-        {
-          "url": "http://**"
-        },
-        {
-          "url": "https://**"
-        },
-        {
-          "url": "http://*:*"
-        },
-        {
-          "url": "https://*:*"
         }
       ]
     }

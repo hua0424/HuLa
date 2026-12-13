@@ -64,11 +64,3 @@ pub fn show() {
 pub fn hide() {
     platform::hide();
 }
-
-/// Tauri command: 隐藏启动画面（由前端调用）
-#[tauri::command]
-pub fn hide_splash_screen() -> Result<(), String> {
-    tracing::info!("hide_splash_screen called from frontend");
-    hide();
-    Ok(())
-}

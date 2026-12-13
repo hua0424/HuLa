@@ -1,6 +1,6 @@
 use tauri::{
-  plugin::{Builder, TauriPlugin},
-  Manager, Runtime,
+    plugin::{Builder, TauriPlugin},
+    Manager, Runtime,
 };
 
 pub use models::*;
@@ -23,26 +23,26 @@ use mobile::Hula;
 
 /// Extensions to [`tauri::App`], [`tauri::AppHandle`] and [`tauri::Window`] to access the hula APIs.
 pub trait HulaExt<R: Runtime> {
-  fn hula(&self) -> &Hula<R>;
+    fn hula(&self) -> &Hula<R>;
 }
 
 impl<R: Runtime, T: Manager<R>> crate::HulaExt<R> for T {
-  fn hula(&self) -> &Hula<R> {
-    self.state::<Hula<R>>().inner()
-  }
+    fn hula(&self) -> &Hula<R> {
+        self.state::<Hula<R>>().inner()
+    }
 }
 
 /// Initializes the plugin.
 pub fn init<R: Runtime>() -> TauriPlugin<R> {
-  Builder::new("hula")
-    .invoke_handler(tauri::generate_handler![commands::ping])
-    .setup(|app, api| {
-      #[cfg(mobile)]
-      let hula = mobile::init(app, api)?;
-      #[cfg(desktop)]
-      let hula = desktop::init(app, api)?;
-      app.manage(hula);
-      Ok(())
-    })
-    .build()
+    Builder::new("hula")
+        .invoke_handler(tauri::generate_handler![commands::ping])
+        .setup(|app, api| {
+            #[cfg(mobile)]
+            let hula = mobile::init(app, api)?;
+            #[cfg(desktop)]
+            let hula = desktop::init(app, api)?;
+            app.manage(hula);
+            Ok(())
+        })
+        .build()
 }

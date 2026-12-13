@@ -3,10 +3,6 @@
  * 格式: { 模块路径片段: chunk 名称 }
  */
 export const manualChunkConfig: Record<string, string> = {
-  'src/enums/index.ts': 'enums',
-  'src/utils/TauriInvokeHandler.ts': 'tauri-invoke',
-  'src/hooks/useLogin.ts': 'login-hook',
-  'src/mobile/components/ImagePreview.vue': 'image-preview',
   'src/router/index.ts': 'router'
 }
 

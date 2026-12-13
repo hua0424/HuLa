@@ -7,19 +7,11 @@
   "permissions": [
     "core:default",
     "core:webview:allow-internal-toggle-devtools",
-    "http:allow-fetch",
-    "http:allow-fetch-cancel",
-    "http:allow-fetch-read-body",
-    "http:allow-fetch-send",
     "os:default",
     "os:allow-os-type",
     "os:allow-arch",
     "os:allow-version",
     "os:allow-hostname",
-    "sql:allow-load",
-    "sql:allow-execute",
-    "sql:allow-select",
-    "sql:allow-close",
     "clipboard-manager:allow-write-text",
     "notification:allow-is-permission-granted",
     "notification:allow-request-permission",
@@ -44,36 +36,7 @@
     "opener:allow-open-path",
     "log:default",
     "log:allow-log",
-    "barcode-scanner:default",
-    "barcode-scanner:allow-scan",
-    "barcode-scanner:allow-cancel",
-    "barcode-scanner:allow-check-permissions",
-    "barcode-scanner:allow-request-permissions",
-    "barcode-scanner:allow-open-app-settings",
-    "barcode-scanner:allow-vibrate",
-    "mic-recorder:allow-start-recording",
-    "mic-recorder:allow-stop-recording",
     "core:app:allow-set-app-theme",
-    {
-      "identifier": "shell:allow-execute",
-      "allow": [
-        {
-          "name": "powershell",
-          "cmd": "powershell",
-          "args": true
-        },
-        {
-          "name": "systemPath",
-          "cmd": "cmd",
-          "args": [
-            "-c",
-            {
-              "validator": "\\S+"
-            }
-          ]
-        }
-      ]
-    },
     {
       "identifier": "fs:write-files",
       "allow": [
@@ -119,23 +82,6 @@
       "allow": [
         {
           "path": "**"
-        }
-      ]
-    },
-    {
-      "identifier": "http:default",
-      "allow": [
-        {
-          "url": "http://**"
-        },
-        {
-          "url": "https://**"
-        },
-        {
-          "url": "http://*:*"
-        },
-        {
-          "url": "https://*:*"
         }
       ]
     },

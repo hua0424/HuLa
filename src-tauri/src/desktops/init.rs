@@ -39,7 +39,6 @@ impl<R: Runtime> CustomInit for tauri::Builder<R> {
             .plugin(tauri_plugin_single_instance::init(|app, _args, _cmd| {
                 focus_primary_window(app);
             }))
-            .plugin(tauri_plugin_global_shortcut::Builder::new().build())
             .plugin(tauri_plugin_updater::Builder::new().build());
 
         builder

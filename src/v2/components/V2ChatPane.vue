@@ -649,6 +649,8 @@ const loadAttachmentPreview = async (body: AttachmentMessageBody): Promise<void>
     attachmentErrorById.value = nextErr
   }
 
+  let registered = false
+  let settled = false
   let run!: Promise<void>
   run = (async () => {
     try {
@@ -681,19 +683,29 @@ const loadAttachmentPreview = async (body: AttachmentMessageBody): Promise<void>
         [body.attachmentId]: classifyAttachmentLoadError(error)
       }
     } finally {
+      settled = true
+      // 仅允许当前仍持有该 attachmentId 令牌的本次任务清理 loading，避免旧账号迟到回调误删新账号进行中状态
+      const isCurrentRun = registered
+        ? inFlightPreviewPromises.get(body.attachmentId) === run
+        : attachmentAbortControllers.get(body.attachmentId) === ctrl
       if (inFlightPreviewPromises.get(body.attachmentId) === run) {
         inFlightPreviewPromises.delete(body.attachmentId)
       }
       if (attachmentAbortControllers.get(body.attachmentId) === ctrl) {
         attachmentAbortControllers.delete(body.attachmentId)
       }
-      const nextLoading = { ...loadingAttachments.value }
-      delete nextLoading[body.attachmentId]
-      loadingAttachments.value = nextLoading
+      if (isCurrentRun && loadingAttachments.value[body.attachmentId]) {
+        const nextLoading = { ...loadingAttachments.value }
+        delete nextLoading[body.attachmentId]
+        loadingAttachments.value = nextLoading
+      }
     }
   })()
 
-  inFlightPreviewPromises.set(body.attachmentId, run)
+  if (!settled) {
+    registered = true
+    inFlightPreviewPromises.set(body.attachmentId, run)
+  }
   await run
 }
 

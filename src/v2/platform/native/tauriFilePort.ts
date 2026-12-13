@@ -10,7 +10,7 @@ import {
   type PickedFile,
   type UploadedAttachment
 } from '@/v2/platform/contracts/file'
-import { V2HttpError } from '@/v2/platform/contracts/http'
+import { SessionEpochStaleError, V2HttpError } from '@/v2/platform/contracts/http'
 import type { StoragePort } from '@/v2/platform/contracts/storage'
 import {
   defaultNativeBridge,
@@ -174,6 +174,7 @@ export function createTauriFilePort(options: CreateTauriFilePortOptions): FilePo
       try {
         const staged = await stageAndroidContentUriIfNeeded(params.file, params.sessionEpoch)
         cleanupTmpPath = staged.cleanupTmpPath
+        options.sessionEpoch.assertCurrent(params.sessionEpoch, 'tauriFile.uploadRoomAttachment.afterStage')
         if (params.signal?.aborted) {
           throw createAbortError('上传已取消')
         }
@@ -183,12 +184,14 @@ export function createTauriFilePort(options: CreateTauriFilePortOptions): FilePo
             if (
               !params.signal?.aborted &&
               payload.uploadId === uploadId &&
-              payload.sessionEpoch === params.sessionEpoch
+              payload.sessionEpoch === params.sessionEpoch &&
+              options.sessionEpoch.isCurrent(params.sessionEpoch)
             ) {
               params.onProgress?.(payload.loaded, payload.total)
             }
           })
         }
+        options.sessionEpoch.assertCurrent(params.sessionEpoch, 'tauriFile.uploadRoomAttachment.afterListen')
         if (params.signal?.aborted) {
           throw createAbortError('上传已取消')
         }
@@ -205,6 +208,7 @@ export function createTauriFilePort(options: CreateTauriFilePortOptions): FilePo
             sessionEpoch: params.sessionEpoch
           }
         })
+        options.sessionEpoch.assertCurrent(params.sessionEpoch, 'tauriFile.uploadRoomAttachment.afterUpload')
         if (params.signal?.aborted) {
           throw createAbortError('上传已取消')
         }
@@ -213,6 +217,10 @@ export function createTauriFilePort(options: CreateTauriFilePortOptions): FilePo
         }
         return JSON.parse(out.bodyText) as UploadedAttachment
       } catch (error) {
+        if (error instanceof SessionEpochStaleError) {
+          throw error
+        }
+        options.sessionEpoch.assertCurrent(params.sessionEpoch, 'tauriFile.uploadRoomAttachment.onError')
         if (params.signal?.aborted) {
           throw createAbortError('上传已取消')
         }
@@ -249,6 +257,7 @@ export function createTauriFilePort(options: CreateTauriFilePortOptions): FilePo
       try {
         const staged = await stageAndroidContentUriIfNeeded(params.file, params.sessionEpoch)
         cleanupTmpPath = staged.cleanupTmpPath
+        options.sessionEpoch.assertCurrent(params.sessionEpoch, 'tauriFile.uploadAvatar.afterStage')
         if (params.signal?.aborted) {
           throw createAbortError('上传已取消')
         }
@@ -264,6 +273,7 @@ export function createTauriFilePort(options: CreateTauriFilePortOptions): FilePo
             sessionEpoch: params.sessionEpoch
           }
         })
+        options.sessionEpoch.assertCurrent(params.sessionEpoch, 'tauriFile.uploadAvatar.afterUpload')
         if (params.signal?.aborted) {
           throw createAbortError('上传已取消')
         }
@@ -272,6 +282,10 @@ export function createTauriFilePort(options: CreateTauriFilePortOptions): FilePo
         }
         return JSON.parse(out.bodyText) as { avatarUrl: string }
       } catch (error) {
+        if (error instanceof SessionEpochStaleError) {
+          throw error
+        }
+        options.sessionEpoch.assertCurrent(params.sessionEpoch, 'tauriFile.uploadAvatar.onError')
         if (params.signal?.aborted) {
           throw createAbortError('上传已取消')
         }
@@ -313,6 +327,7 @@ export function createTauriFilePort(options: CreateTauriFilePortOptions): FilePo
             sessionEpoch: params.sessionEpoch
           }
         })
+        options.sessionEpoch.assertCurrent(params.sessionEpoch, 'tauriFile.resolveAttachmentPreviewUrl.afterDownload')
         if (params.signal?.aborted) {
           throw createAbortError('下载已取消')
         }
@@ -324,6 +339,10 @@ export function createTauriFilePort(options: CreateTauriFilePortOptions): FilePo
           localCached: true
         }
       } catch (error) {
+        if (error instanceof SessionEpochStaleError) {
+          throw error
+        }
+        options.sessionEpoch.assertCurrent(params.sessionEpoch, 'tauriFile.resolveAttachmentPreviewUrl.onError')
         if (params.signal?.aborted) {
           throw createAbortError('下载已取消')
         }
@@ -348,6 +367,10 @@ export function createTauriFilePort(options: CreateTauriFilePortOptions): FilePo
           throw createAbortError('打开已取消')
         }
       } catch (error) {
+        if (error instanceof SessionEpochStaleError) {
+          throw error
+        }
+        options.sessionEpoch.assertCurrent(sessionEpoch, 'tauriFile.openOrSaveAttachment.onError')
         if (signal?.aborted) {
           throw createAbortError('打开已取消')
         }

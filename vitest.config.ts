@@ -4,7 +4,6 @@ import { fileURLToPath, URL } from 'node:url'
 import vue from '@vitejs/plugin-vue'
 import vueJsx from '@vitejs/plugin-vue-jsx'
 import AutoImport from 'unplugin-auto-import/vite'
-import { NaiveUiResolver } from 'unplugin-vue-components/resolvers'
 import Components from 'unplugin-vue-components/vite'
 import { defineConfig } from 'vitest/config'
 import { getComponentsDirs, getComponentsDtsPath } from './build/config/components'
@@ -18,25 +17,18 @@ export default defineConfig({
     vue(),
     vueJsx(),
     AutoImport({
-      imports: [
-        'vue',
-        'vue-router',
-        'pinia',
-        { 'naive-ui': ['useDialog', 'useMessage', 'useNotification', 'useLoadingBar', 'useModal'] }
-      ],
+      imports: ['vue', 'vue-router', 'pinia'],
       dts: 'src/typings/auto-imports.d.ts'
     }),
     /**自动导入组件，但是不会自动导入jsx和tsx*/
     Components({
       dirs: testComponentsDirs, // 根据环境加载对应组件目录
-      resolvers: [NaiveUiResolver()],
       dts: testComponentsDtsPath
     })
   ],
   resolve: {
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url)),
-      '#': fileURLToPath(new URL('./src/mobile', import.meta.url)),
       '~': fileURLToPath(new URL('.', import.meta.url))
     }
   },

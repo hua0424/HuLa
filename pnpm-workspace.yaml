@@ -9,26 +9,16 @@ overrides:
   lodash: 4.17.23
   lodash-es: 4.17.23
 
-onlyBuiltDependencies:
-  - '@vue-office/docx'
-  - '@vue-office/excel'
-  - '@vue-office/pdf'
-  - '@vue-office/pptx'
-
 ignoredBuiltDependencies:
   - '@parcel/watcher'
   - esbuild
   - sharp
-  - tlbs-map-vue
-  - vue-demi
 
 allowBuilds:
   '@parcel/watcher': false
-  '@vue-office/docx': true
-  '@vue-office/excel': true
-  '@vue-office/pdf': true
-  '@vue-office/pptx': true
+  '@vue-office/docx': set this to true or false
+  '@vue-office/excel': set this to true or false
+  '@vue-office/pdf': set this to true or false
+  '@vue-office/pptx': set this to true or false
   esbuild: false
   sharp: false
-  tlbs-map-vue: false
-  vue-demi: false

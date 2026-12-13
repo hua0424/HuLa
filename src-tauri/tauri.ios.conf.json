@@ -25,7 +25,7 @@
       {
         "title": "登录",
         "label": "mobile-home",
-        "url": "/mobile/splashscreen",
+        "url": "/v2/login",
         "resizable": false,
         "fullscreen": true
       }

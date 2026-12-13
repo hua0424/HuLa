@@ -4,16 +4,9 @@
   <!-- 网络权限 -->
   <uses-permission android:name="android.permission.INTERNET" />
 
-  <!-- 相机 / 麦克风 -->
-  <uses-permission android:name="android.permission.CAMERA" />
-  <uses-permission android:name="android.permission.RECORD_AUDIO" />
-  <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
-
   <!-- 存储 / 媒体访问 -->
-  <!-- Android 13+ 推荐使用新的媒体权限 -->
+  <!-- Android 13+ 仅保留 V2 图片附件所需权限（普通文件走 SAF Content URI） -->
   <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
-  <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
-  <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
 
   <!-- 兼容旧版 Android（仅在低版本生效） -->
   <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
