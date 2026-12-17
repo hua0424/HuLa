@@ -66,11 +66,41 @@ export interface ServerMessageDto {
   clientMessageId?: string
 }
 
+export type AiclawTaskState =
+  | 'OFFLINE'
+  | 'ROUTE_UNCERTAIN'
+  | 'PENDING_HANDOVER'
+  | 'DELIVERY_EXPIRED'
+  | 'QUEUED'
+  | 'RUNNING'
+  | 'UNKNOWN_AFTER_RESTART'
+  | 'COMPLETED'
+  | 'NO_REPLY'
+  | 'FAILED'
+  | 'CANCELLED'
+  | 'REJECTED_PERMISSION'
+  | (string & {})
+
+export interface AiclawTaskViewDto {
+  deliveryId: string
+  messageId: string
+  targetAiclawId: string
+  state: AiclawTaskState
+  version: string
+  runId?: string | null
+  lastHeartbeatAt?: string | null
+  awaitingConfirmation?: boolean
+  replyMessageId?: string | null
+  failureCode?: string | null
+  failureSummary?: string | null
+  handoverDeadline?: string | null
+}
+
 export interface SendMessageResponseDto {
   receipt: SendMessageReceiptDto
   /** 24h 重试且原消息已被服务端裁剪出窗时可为 null */
   message: ServerMessageDto | null
-  deliveries: unknown[]
+  deliveries: AiclawTaskViewDto[]
 }
 
 export interface ActiveRunSummaryDto {
@@ -362,6 +392,104 @@ export interface NotificationsChangedFramePayload {
   kind: string
   status: string
   version: string
+}
+
+export interface ChatTaskUpdatedFramePayload {
+  roomId: string
+  memberEpoch: string
+  messageId: string
+  task: AiclawTaskViewDto
+}
+
+export interface ChatRunStatusFramePayload {
+  roomId: string
+  memberEpoch: string
+  messageId: string
+  targetAiclawId: string
+  state: 'BUSY' | 'DONE'
+  version: string
+}
+
+export interface AiclawInstanceDto {
+  aiclawId: string
+  displayName: string
+  avatarUrl: string | null
+  persona: string | null
+  configVersion: string
+  enabled: boolean
+}
+
+export interface AiclawInstanceCreatePayload {
+  displayName: string
+  avatarUrl?: string | null
+  persona?: string
+  enabled?: boolean
+}
+
+export interface AiclawInstanceCreateResponseDto extends AiclawInstanceDto {
+  instanceSecret: string
+}
+
+export interface AiclawInstanceListResponseDto {
+  items: AiclawInstanceDto[]
+}
+
+export interface AiclawInstancePatchPayload {
+  displayName?: string
+  avatarUrl?: string | null
+  persona?: string
+  enabled?: boolean
+}
+
+export interface AiclawRotateSecretResponseDto {
+  aiclawId: string
+  instanceSecret: string
+}
+
+export interface AiclawHistorySessionDto {
+  sessionRef: string
+  roomId?: string | null
+  title?: string | null
+  updatedAt?: string | null
+  createdAt?: string | null
+  [key: string]: unknown
+}
+
+export interface AiclawHistorySessionsPageDto {
+  items: AiclawHistorySessionDto[]
+  nextCursor: string | null
+}
+
+export interface AiclawHistoryRecordDto {
+  runId?: string
+  at?: string
+  state?: string
+  inChatWindow?: boolean
+  text?: string | null
+  role?: string | null
+  kind?: string | null
+  [key: string]: unknown
+}
+
+export interface AiclawHistoryRecordsPageDto {
+  items: AiclawHistoryRecordDto[]
+  nextCursor: string | null
+}
+
+export interface AiclawTasksStatusResponseDto {
+  items: AiclawTaskViewDto[]
+}
+
+export interface AiclawRunRefreshResponseDto {
+  runId: string
+  state: AiclawTaskState
+  roomId: string
+  inReplyTo: string
+  terminal: boolean
+  replyMessageId?: string | null
+  replySeq?: string | null
+  failureCode?: string | null
+  failureSummary?: string | null
 }
 
 export interface V2RoomView extends LocalRoomRecord {
@@ -723,4 +851,124 @@ export function outboxToCommittedRecord(
     clientMessageId: receipt.clientMessageId.toLowerCase(),
     committedAt: receipt.committedAt
   }
+}
+
+export const AICLAW_TERMINAL_STATES = new Set<string>([
+  'OFFLINE',
+  'ROUTE_UNCERTAIN',
+  'DELIVERY_EXPIRED',
+  'COMPLETED',
+  'NO_REPLY',
+  'FAILED',
+  'CANCELLED',
+  'REJECTED_PERMISSION'
+])
+
+export const AICLAW_RUNNING_STATES = new Set<string>(['QUEUED', 'RUNNING', 'UNKNOWN_AFTER_RESTART'])
+
+export const AICLAW_ZERO_BUBBLE_TERMINAL_STATES = new Set<string>(['NO_REPLY', 'FAILED', 'CANCELLED'])
+
+export function isAiclawTerminalState(state: string): boolean {
+  return AICLAW_TERMINAL_STATES.has(state)
+}
+
+export function isAiclawRunningState(state: string): boolean {
+  return AICLAW_RUNNING_STATES.has(state)
+}
+
+export function isAiclawZeroBubbleTerminalState(state: string): boolean {
+  return AICLAW_ZERO_BUBBLE_TERMINAL_STATES.has(state)
+}
+
+export function isAiclawRefreshableTask(task: {
+  state: string
+  runId?: string | null
+  refreshBlocked?: boolean
+  temporarilyPaused?: boolean
+}): boolean {
+  return Boolean(task.runId && !isAiclawTerminalState(task.state) && !task.refreshBlocked && !task.temporarilyPaused)
+}
+
+export function buildCreateAiclawInstancePayload(input: {
+  displayName: string
+  avatarUrl?: string | null
+  persona?: string | null
+  enabled?: boolean
+}): AiclawInstanceCreatePayload {
+  if (typeof input.displayName !== 'string' || !input.displayName.trim()) {
+    throw new Error('Aiclaw 名称不能为空')
+  }
+  const displayName = input.displayName.trim()
+  if (Array.from(displayName).length > 100) {
+    throw new Error('Aiclaw 名称长度不能超过 100 个字符')
+  }
+
+  const payload: AiclawInstanceCreatePayload = { displayName }
+  if (input.avatarUrl !== undefined && input.avatarUrl !== null) {
+    payload.avatarUrl = assertValidPersistentAvatarUrl(input.avatarUrl)
+  }
+  if (typeof input.persona === 'string') {
+    if (Array.from(input.persona).length > 16_000) {
+      throw new Error('人设内容不能超过 16000 个字符')
+    }
+    if (input.persona.length > 0) {
+      payload.persona = input.persona
+    }
+  }
+  if (typeof input.enabled === 'boolean') {
+    payload.enabled = input.enabled
+  }
+  return payload
+}
+
+export function buildPatchAiclawInstancePayload(input: {
+  displayName?: string
+  avatarUrl?: string | null
+  persona?: string
+  enabled?: boolean
+}): AiclawInstancePatchPayload {
+  const payload: AiclawInstancePatchPayload = {}
+  if (input.displayName !== undefined) {
+    if (typeof input.displayName !== 'string' || !input.displayName.trim()) {
+      throw new Error('Aiclaw 名称不能为空')
+    }
+    const trimmed = input.displayName.trim()
+    if (Array.from(trimmed).length > 100) {
+      throw new Error('Aiclaw 名称长度不能超过 100 个字符')
+    }
+    payload.displayName = trimmed
+  }
+  if (input.avatarUrl !== undefined) {
+    if (input.avatarUrl === null) {
+      payload.avatarUrl = null
+    } else if (typeof input.avatarUrl === 'string') {
+      payload.avatarUrl = assertValidPersistentAvatarUrl(input.avatarUrl)
+    } else {
+      throw new Error('avatarUrl 必须为受信任的持久头像路径或 null')
+    }
+  }
+  if (input.persona !== undefined) {
+    if (typeof input.persona !== 'string') {
+      throw new Error('persona 必须为字符串')
+    }
+    if (Array.from(input.persona).length > 16_000) {
+      throw new Error('人设内容不能超过 16000 个字符')
+    }
+    payload.persona = input.persona
+  }
+  if (input.enabled !== undefined) {
+    if (typeof input.enabled !== 'boolean') {
+      throw new Error('enabled 必须为布尔值')
+    }
+    payload.enabled = input.enabled
+  }
+  if (
+    payload.displayName === undefined &&
+    payload.avatarUrl === undefined &&
+    payload.persona === undefined &&
+    payload.enabled === undefined
+  ) {
+    throw new Error('至少需要更新一项实例配置')
+  }
+  return payload
 }

@@ -1,11 +1,21 @@
 import { resolveV2ApiUrl } from '@/v2/config/deployment'
 import { type M1EvidenceRecorder, sharedM1EvidenceRecorder } from '@/v2/core/m1Evidence'
 import {
+  type AiclawHistoryRecordsPageDto,
+  type AiclawHistorySessionsPageDto,
+  type AiclawInstanceCreateResponseDto,
+  type AiclawInstanceDto,
+  type AiclawInstanceListResponseDto,
+  type AiclawRotateSecretResponseDto,
+  type AiclawRunRefreshResponseDto,
+  type AiclawTasksStatusResponseDto,
   type BatchUsersResponseDto,
   type BlockItemDto,
   type BlockListResponseDto,
+  buildCreateAiclawInstancePayload,
   buildCreateGroupPayload,
   buildNicknameInRoomPatchPayload,
+  buildPatchAiclawInstancePayload,
   buildProfilePatchPayload,
   buildRemarkPatchPayload,
   buildRoomPreferencesPayload,
@@ -495,6 +505,128 @@ export function createV2ApiClient(options: V2ApiClientOptions) {
           throughSeq: input.throughSeq,
           memberEpoch: input.memberEpoch
         },
+        sessionEpoch
+      })
+    },
+
+    async createAiclawInstance(
+      input: { displayName: string; avatarUrl?: string | null; persona?: string | null; enabled?: boolean },
+      sessionEpoch?: number
+    ): Promise<HttpResponse<AiclawInstanceCreateResponseDto>> {
+      const body = buildCreateAiclawInstancePayload(input)
+      return await request<AiclawInstanceCreateResponseDto>({
+        method: 'POST',
+        path: '/api/v2/aiclaw/instances',
+        body,
+        sessionEpoch
+      })
+    },
+
+    async listAiclawInstances(sessionEpoch?: number): Promise<HttpResponse<AiclawInstanceListResponseDto>> {
+      return await request<AiclawInstanceListResponseDto>({
+        method: 'GET',
+        path: '/api/v2/aiclaw/instances',
+        sessionEpoch
+      })
+    },
+
+    async updateAiclawInstance(
+      aiclawId: string,
+      patch: { displayName?: string; avatarUrl?: string | null; persona?: string; enabled?: boolean },
+      sessionEpoch?: number
+    ): Promise<HttpResponse<AiclawInstanceDto>> {
+      const body = buildPatchAiclawInstancePayload(patch)
+      return await request<AiclawInstanceDto>({
+        method: 'PATCH',
+        path: `/api/v2/aiclaw/instances/${encodeURIComponent(aiclawId)}`,
+        body,
+        sessionEpoch
+      })
+    },
+
+    async deleteAiclawInstance(aiclawId: string, sessionEpoch?: number): Promise<HttpResponse<void>> {
+      return await request<void>({
+        method: 'DELETE',
+        path: `/api/v2/aiclaw/instances/${encodeURIComponent(aiclawId)}`,
+        sessionEpoch
+      })
+    },
+
+    async rotateAiclawSecret(
+      aiclawId: string,
+      sessionEpoch?: number
+    ): Promise<HttpResponse<AiclawRotateSecretResponseDto>> {
+      return await request<AiclawRotateSecretResponseDto>({
+        method: 'POST',
+        path: `/api/v2/aiclaw/instances/${encodeURIComponent(aiclawId)}/rotate-secret`,
+        body: {},
+        sessionEpoch
+      })
+    },
+
+    async listAiclawHistorySessions(
+      aiclawId: string,
+      params: { cursor?: string; limit?: number } = {},
+      sessionEpoch?: number
+    ): Promise<HttpResponse<AiclawHistorySessionsPageDto>> {
+      return await request<AiclawHistorySessionsPageDto>({
+        method: 'GET',
+        path: `/api/v2/aiclaw/${encodeURIComponent(aiclawId)}/history/sessions`,
+        query: {
+          ...(params.cursor ? { cursor: params.cursor } : {}),
+          limit: Math.min(100, Math.max(1, params.limit ?? 20))
+        },
+        sessionEpoch
+      })
+    },
+
+    async listAiclawHistoryRecords(
+      aiclawId: string,
+      sessionRef: string,
+      params: { cursor?: string; limit?: number } = {},
+      sessionEpoch?: number
+    ): Promise<HttpResponse<AiclawHistoryRecordsPageDto>> {
+      const ref = sessionRef.trim()
+      if (!ref || ref.length > 512) {
+        throw new Error('无效的 sessionRef')
+      }
+      return await request<AiclawHistoryRecordsPageDto>({
+        method: 'GET',
+        path: `/api/v2/aiclaw/${encodeURIComponent(aiclawId)}/history/sessions/${encodeURIComponent(ref)}/records`,
+        query: {
+          ...(params.cursor ? { cursor: params.cursor } : {}),
+          limit: Math.min(100, Math.max(1, params.limit ?? 20))
+        },
+        sessionEpoch
+      })
+    },
+
+    async queryRoomAiclawTaskStatuses(
+      roomId: string,
+      messageIds: string[],
+      sessionEpoch?: number
+    ): Promise<HttpResponse<AiclawTasksStatusResponseDto>> {
+      const unique = Array.from(new Set(messageIds.map((id) => id.trim()).filter(Boolean))).slice(0, 50)
+      if (unique.length === 0) {
+        return { data: { items: [] }, requestId: 'local-empty', status: 200 }
+      }
+      return await request<AiclawTasksStatusResponseDto>({
+        method: 'POST',
+        path: `/api/v2/rooms/${encodeURIComponent(roomId)}/aiclaw-tasks/status`,
+        body: { messageIds: unique },
+        sessionEpoch
+      })
+    },
+
+    async refreshRoomAiclawRun(
+      roomId: string,
+      runId: string,
+      sessionEpoch?: number
+    ): Promise<HttpResponse<AiclawRunRefreshResponseDto>> {
+      return await request<AiclawRunRefreshResponseDto>({
+        method: 'POST',
+        path: `/api/v2/rooms/${encodeURIComponent(roomId)}/runs/${encodeURIComponent(runId)}/refresh`,
+        body: {},
         sessionEpoch
       })
     }

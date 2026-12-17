@@ -21,12 +21,14 @@ import {
   sortRooms
 } from '@/v2/core/seq'
 import { V2_STORE_OPTIONS } from '@/v2/core/storeOptions'
+import { useV2AiclawStore } from '@/v2/core/stores/aiclaw'
 import { useV2ContactsStore } from '@/v2/core/stores/contacts'
 import {
   type ChatMessageFramePayload,
   type ChatReadUpdatedFramePayload,
   type CreateGroupResponseDto,
   formatMessagePreviewText,
+  isAiclawTerminalState,
   isSupportedImageMime,
   type LeaveRoomResponseDto,
   type NicknameInRoomResponseDto,
@@ -660,11 +662,15 @@ export const useV2ChatStore = defineStore(
       }
     }
 
-    const clearRoomScopedMemoryProjections = (roomId: string): void => {
+    const clearRoomScopedMemoryProjections = (
+      roomId: string,
+      epochFence?: { revokedMemberEpoch?: string; nextMemberEpoch?: string }
+    ): void => {
       bumpRoomLifecycleGen(roomId)
       cancelRoomUploads(roomId)
       roomLoadGenByRoom.delete(roomId)
       membersLoadGenByRoom.delete(roomId)
+      useV2AiclawStore().clearRoomState(roomId, epochFence)
 
       const nextMessages = { ...messagesByRoom.value }
       delete nextMessages[roomId]
@@ -713,17 +719,22 @@ export const useV2ChatStore = defineStore(
       }
     }
 
-    const purgeRoomForEpochAdvance = async (roomId: string, epoch: number): Promise<void> => {
+    const purgeRoomForEpochAdvance = async (roomId: string, epoch: number, nextMemberEpoch?: string): Promise<void> => {
       const ctx = getV2CoreContext()
-      clearRoomScopedMemoryProjections(roomId)
+      const prevEpoch = roomsById.value[roomId]?.memberEpoch
+      clearRoomScopedMemoryProjections(
+        roomId,
+        nextMemberEpoch ? { nextMemberEpoch } : prevEpoch ? { revokedMemberEpoch: prevEpoch } : undefined
+      )
       if (ctx.platform.sessionEpoch.isCurrent(epoch)) {
         await ctx.platform.storage.deleteRoom(roomId, epoch).catch(() => {})
       }
     }
 
-    const evictRoomLocalState = async (roomId: string, epoch: number): Promise<void> => {
+    const evictRoomLocalState = async (roomId: string, epoch: number, revokedMemberEpoch?: string): Promise<void> => {
       const ctx = getV2CoreContext()
-      clearRoomScopedMemoryProjections(roomId)
+      const prevEpoch = revokedMemberEpoch ?? roomsById.value[roomId]?.memberEpoch
+      clearRoomScopedMemoryProjections(roomId, prevEpoch ? { revokedMemberEpoch: prevEpoch } : undefined)
 
       const nextRooms = { ...roomsById.value }
       delete nextRooms[roomId]
@@ -771,7 +782,8 @@ export const useV2ChatStore = defineStore(
         }
 
         const fetchedIds = new Set(fetched.map((item) => item.roomId))
-        const prevIds = Object.keys(roomsById.value)
+        const prevRoomsSnapshot = roomsById.value
+        const prevIds = Object.keys(prevRoomsSnapshot)
         const nextRoomsMap: Record<string, LocalRoomRecord> = completedAuthoritatively ? {} : { ...roomsById.value }
         const toPersist: LocalRoomRecord[] = []
         const peerIds: string[] = []
@@ -788,7 +800,7 @@ export const useV2ChatStore = defineStore(
           const isRejoin = Boolean(existingRoom) && dtoEpochNum > existingEpochNum
           if (isRejoin) {
             // 重新入群（新 memberEpoch）：原子清理旧代次本地消息/已读/outbox/附件/blobs 与内存投影
-            await purgeRoomForEpochAdvance(dto.roomId, epoch)
+            await purgeRoomForEpochAdvance(dto.roomId, epoch, dto.memberEpoch)
             if (gen !== syncRoomsGen || !ctx.platform.sessionEpoch.isCurrent(epoch)) {
               return []
             }
@@ -852,7 +864,7 @@ export const useV2ChatStore = defineStore(
         if (completedAuthoritatively) {
           for (const oldId of prevIds) {
             if (!fetchedIds.has(oldId)) {
-              await evictRoomLocalState(oldId, epoch)
+              await evictRoomLocalState(oldId, epoch, prevRoomsSnapshot[oldId]?.memberEpoch)
               if (!ctx.platform.sessionEpoch.isCurrent(epoch)) return []
             }
           }
@@ -969,7 +981,7 @@ export const useV2ChatStore = defineStore(
             }
             if (respEpochNum > existingEpochNum) {
               epochAdvanced = true
-              await purgeRoomForEpochAdvance(roomId, epoch)
+              await purgeRoomForEpochAdvance(roomId, epoch, resp.data.memberEpoch)
               if (!ctx.platform.sessionEpoch.isCurrent(epoch)) {
                 return { messages: [], hasMore: false }
               }
@@ -1033,6 +1045,42 @@ export const useV2ChatStore = defineStore(
           const merged = await mergeAndPersistRoomMessages(roomId, incoming, epoch, effectiveJoinAfterSeq)
           if (!ctx.platform.sessionEpoch.isCurrent(epoch) || getRoomLifecycleGen(roomId) !== capturedLifecycleGen) {
             return { messages: [], hasMore: false }
+          }
+          if (!options.beforeSeq) {
+            const aiclawStore = useV2AiclawStore()
+            aiclawStore.hydrateRoomActiveRuns(roomId, resp.data.memberEpoch, resp.data.activeRuns ?? [], epoch)
+
+            const currentUserId = getCurrentUserId()
+            const roomSnapshot = roomsById.value[roomId]
+            const peerUser = roomSnapshot?.peerUserId ? useV2ContactsStore().usersById[roomSnapshot.peerUserId] : null
+            const isDirectAiclaw = roomSnapshot?.roomType === 'DIRECT' && peerUser?.accountType === 'AICLAW'
+            const activeRunMsgIds = new Set((resp.data.activeRuns ?? []).map((r) => r.messageId))
+            const trackedRoomTasks = aiclawStore.tasksByRoom[roomId]
+            const trackedNonTerminalMsgIds = trackedRoomTasks
+              ? Object.values(trackedRoomTasks)
+                  .filter((t) => !isAiclawTerminalState(t.state))
+                  .map((t) => t.messageId)
+              : []
+            const candidateIds = Array.from(
+              new Set([
+                ...resp.data.messages
+                  .filter(
+                    (m) =>
+                      m.senderId === currentUserId &&
+                      (isDirectAiclaw ||
+                        (Array.isArray(m.mentions) && m.mentions.length > 0) ||
+                        activeRunMsgIds.has(m.messageId) ||
+                        Boolean(
+                          trackedRoomTasks && Object.values(trackedRoomTasks).some((t) => t.messageId === m.messageId)
+                        ))
+                  )
+                  .map((m) => m.messageId),
+                ...trackedNonTerminalMsgIds
+              ])
+            )
+            if (candidateIds.length > 0) {
+              void aiclawStore.syncRoomTaskStatuses(roomId, candidateIds, epoch).catch(() => {})
+            }
           }
           reconcileServerVisibilityWindow(roomId, merged, incoming, {
             beforeSeq: options.beforeSeq,
@@ -1308,6 +1356,16 @@ export const useV2ChatStore = defineStore(
           return committed
         }
 
+        if (Array.isArray(resp.data.deliveries) && resp.data.deliveries.length > 0) {
+          useV2AiclawStore().ingestMessageDeliveries(
+            outboxItem.roomId,
+            outboxItem.memberEpoch,
+            committed.messageId,
+            resp.data.deliveries,
+            epoch
+          )
+        }
+
         await mergeAndPersistRoomMessages(outboxItem.roomId, [committed], epoch)
         ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Chat.executeOutboxSend.afterMerge')
         if (getRoomLifecycleGen(outboxItem.roomId) !== capturedLifecycleGen) {
@@ -1361,6 +1419,18 @@ export const useV2ChatStore = defineStore(
         }
 
         if (getRoomLifecycleGen(outboxItem.roomId) !== capturedLifecycleGen) {
+          throw error
+        }
+
+        // aiclaw 实例已停用或软删：服务端返回 404 USER_NOT_FOUND，立即移除待发气泡不留幽灵消息或错乱任务条
+        if (error instanceof V2HttpError && error.status === 404 && error.code === 'USER_NOT_FOUND') {
+          outboxByRoom.value = {
+            ...outboxByRoom.value,
+            [outboxItem.roomId]: (outboxByRoom.value[outboxItem.roomId] ?? []).filter(
+              (item) => item.clientMessageId !== outboxItem.clientMessageId
+            )
+          }
+          await ctx.platform.storage.removeOutboxItem(outboxItem.clientMessageId, epoch).catch(() => {})
           throw error
         }
 
@@ -1822,7 +1892,7 @@ export const useV2ChatStore = defineStore(
         }
         if (incomingEpochNum > existingEpochNum) {
           epochAdvanced = true
-          await purgeRoomForEpochAdvance(payload.roomId, epoch)
+          await purgeRoomForEpochAdvance(payload.roomId, epoch, payload.memberEpoch)
           if (!ctx.platform.sessionEpoch.isCurrent(epoch)) return
           capturedLifecycleGen = getRoomLifecycleGen(payload.roomId)
         }
@@ -2079,6 +2149,14 @@ export const useV2ChatStore = defineStore(
         (activeRoomId.value === payload.roomId || Boolean(membersByRoom.value[payload.roomId]))
       ) {
         await loadRoomMembers(payload.roomId, { reset: true, expectedEpoch: epoch }).catch(() => {})
+        if (
+          (reason === 'MEMBER_REMOVED' || reason === 'MEMBER_LEFT') &&
+          ctx.platform.sessionEpoch.isCurrent(epoch) &&
+          (useV2AiclawStore().getBusyRunsForRoom(payload.roomId).length > 0 ||
+            Object.keys(useV2AiclawStore().getTasksByMessageForRoom(payload.roomId)).length > 0)
+        ) {
+          await loadRoomMessagesPage(payload.roomId, { limit: 50, expectedEpoch: epoch }).catch(() => {})
+        }
       }
     }
 
@@ -2118,7 +2196,7 @@ export const useV2ChatStore = defineStore(
       let prefEpochAdvanced = false
       if (parseSeqBigInt(resp.data.memberEpoch || '0') > parseSeqBigInt(latestRoom.memberEpoch || '0')) {
         prefEpochAdvanced = true
-        await purgeRoomForEpochAdvance(roomId, epoch)
+        await purgeRoomForEpochAdvance(roomId, epoch, resp.data.memberEpoch)
         if (!ctx.platform.sessionEpoch.isCurrent(epoch)) return
       }
       const updated: LocalRoomRecord = {
