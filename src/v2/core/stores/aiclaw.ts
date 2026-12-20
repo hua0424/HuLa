@@ -285,6 +285,7 @@ export const useV2AiclawStore = defineStore(
     const minAcceptedMemberEpochByRoom = new Map<string, bigint>()
     const doneVersionByRoom = new Map<string, Map<string, bigint>>()
     const lastAppliedStatusSeqByRoom = new Map<string, Map<string, number>>()
+    const attemptedReplyBackfillByRoom = new Map<string, Set<string>>()
 
     // 当前可见房 60s 单飞补查状态
     let pollingRoomId: string | null = null
@@ -344,6 +345,7 @@ export const useV2AiclawStore = defineStore(
       roomFenceGenByRoom.set(roomId, (roomFenceGenByRoom.get(roomId) ?? 0) + 1)
       inFlightPollByRoom.delete(roomId)
       lastAppliedStatusSeqByRoom.delete(roomId)
+      attemptedReplyBackfillByRoom.delete(roomId)
       if (pollingRoomId === roomId) {
         stopRoomTaskPolling()
       }
@@ -1008,9 +1010,108 @@ export const useV2AiclawStore = defineStore(
       }
     }
 
+    const patchTaskUi = (roomId: string, key: string | null, patch: Partial<V2AiclawTaskEntry>) => {
+      if (!key) return
+      const roomTasks = tasksByRoom.value[roomId]
+      if (!roomTasks?.[key]) return
+      tasksByRoom.value = {
+        ...tasksByRoom.value,
+        [roomId]: {
+          ...roomTasks,
+          [key]: {
+            ...roomTasks[key],
+            ...patch
+          }
+        }
+      }
+    }
+
+    const ensureCompletedReplyLoaded = async (params: {
+      roomId: string
+      taskKey: string
+      memberEpoch: string
+      replyMessageId: string
+      epoch: number
+      accountId: string
+      capturedFence: number
+      mode: 'auto' | 'manual'
+    }): Promise<void> => {
+      const replyId = params.replyMessageId.trim()
+      if (!replyId) return
+
+      const ctx = getV2CoreContext()
+      const chatStore = useV2ChatStore()
+      const isScopeValid = (): boolean =>
+        ctx.platform.sessionEpoch.isCurrent(params.epoch) &&
+        getCurrentAccountId() === params.accountId &&
+        getRoomFenceGen(params.roomId) === params.capturedFence &&
+        chatStore.roomsById[params.roomId]?.memberEpoch === params.memberEpoch &&
+        isMemberEpochAccepted(params.roomId, params.memberEpoch) &&
+        (params.mode !== 'auto' || chatStore.activeRoomId === params.roomId)
+
+      if (!isScopeValid()) return
+
+      const hasReplyLocally = (): boolean =>
+        (chatStore.messagesByRoom[params.roomId] ?? []).some((m) => m.messageId === replyId)
+
+      if (hasReplyLocally()) return
+
+      const attemptKey = `${params.memberEpoch}::${replyId}`
+      let roomAttempts = attemptedReplyBackfillByRoom.get(params.roomId)
+      if (params.mode === 'auto' && roomAttempts?.has(attemptKey)) {
+        return
+      }
+      if (!roomAttempts) {
+        roomAttempts = new Set<string>()
+        attemptedReplyBackfillByRoom.set(params.roomId, roomAttempts)
+      }
+      roomAttempts.add(attemptKey)
+
+      let loadFailed = false
+      try {
+        await chatStore.loadRoomMessagesPage(params.roomId, { limit: 50, expectedEpoch: params.epoch })
+      } catch (error) {
+        if (
+          error instanceof SessionEpochStaleError ||
+          !ctx.platform.sessionEpoch.isCurrent(params.epoch) ||
+          isRoomForbiddenError(error)
+        ) {
+          return
+        }
+        loadFailed = true
+      }
+
+      if (!isScopeValid()) return
+
+      if (hasReplyLocally()) {
+        const currentTask = tasksByRoom.value[params.roomId]?.[params.taskKey]
+        if (currentTask?.refreshNotice || params.mode === 'manual') {
+          patchTaskUi(params.roomId, params.taskKey, {
+            ...(currentTask?.refreshNotice ? { refreshNotice: null } : {}),
+            ...(params.mode === 'manual' ? { refreshing: false } : {})
+          })
+        }
+        return
+      }
+
+      if (loadFailed) {
+        patchTaskUi(params.roomId, params.taskKey, {
+          ...(params.mode === 'manual' ? { refreshing: false } : {}),
+          refreshNotice: '拉取回复历史失败，请重新进入会话或重试刷新'
+        })
+        return
+      }
+
+      patchTaskUi(params.roomId, params.taskKey, {
+        ...(params.mode === 'manual' ? { refreshing: false } : {}),
+        refreshNotice: '该回复已发布，请从本机历史或主人框架历史查看'
+      })
+    }
+
     const handleTaskUpdatedFrame = (payload: ChatTaskUpdatedFramePayload, epoch: number): void => {
       const ctx = getV2CoreContext()
-      if (!ctx.platform.sessionEpoch.isCurrent(epoch) || !getCurrentAccountId()) return
+      const accountId = getCurrentAccountId()
+      if (!ctx.platform.sessionEpoch.isCurrent(epoch) || !accountId) return
       if (!payload?.roomId || !payload?.task?.targetAiclawId) return
       const chatStore = useV2ChatStore()
       const currentRoom = chatStore.roomsById[payload.roomId]
@@ -1026,7 +1127,8 @@ export const useV2AiclawStore = defineStore(
         clearRoomState(payload.roomId, { nextMemberEpoch: payload.memberEpoch })
       }
 
-      mergeTaskEntry(
+      const capturedFence = getRoomFenceGen(payload.roomId)
+      const merged = mergeTaskEntry(
         payload.roomId,
         frameEpoch!,
         {
@@ -1035,6 +1137,18 @@ export const useV2AiclawStore = defineStore(
         },
         { source: 'ws' }
       )
+      if (merged?.state === 'COMPLETED' && merged.replyMessageId) {
+        void ensureCompletedReplyLoaded({
+          roomId: payload.roomId,
+          taskKey: makeTaskKey(merged.messageId, merged.targetAiclawId),
+          memberEpoch: frameEpoch!,
+          replyMessageId: merged.replyMessageId,
+          epoch,
+          accountId,
+          capturedFence,
+          mode: 'auto'
+        })
+      }
     }
 
     const handleRunStatusFrame = (payload: ChatRunStatusFramePayload, epoch: number): void => {
@@ -1153,6 +1267,21 @@ export const useV2AiclawStore = defineStore(
         if (!current || !freshBatchIds.has(current.messageId) || isAiclawTerminalState(current.state)) continue
         if (current.localUpdateSeq !== snapshotSeq) continue
         removePrivateNonTerminalTask(roomId, key)
+      }
+
+      for (const entry of merged) {
+        if (entry.state === 'COMPLETED' && entry.replyMessageId) {
+          void ensureCompletedReplyLoaded({
+            roomId,
+            taskKey: makeTaskKey(entry.messageId, entry.targetAiclawId),
+            memberEpoch: scope.memberEpoch,
+            replyMessageId: entry.replyMessageId,
+            epoch: scope.epoch,
+            accountId: scope.accountId,
+            capturedFence: scope.capturedFence,
+            mode: 'auto'
+          })
+        }
       }
 
       return { entries: merged, validResponse: true }
@@ -1296,22 +1425,6 @@ export const useV2AiclawStore = defineStore(
         return null
       }
 
-      const patchTaskUi = (key: string | null, patch: Partial<V2AiclawTaskEntry>) => {
-        if (!key) return
-        const roomTasks = tasksByRoom.value[roomId]
-        if (!roomTasks?.[key]) return
-        tasksByRoom.value = {
-          ...tasksByRoom.value,
-          [roomId]: {
-            ...roomTasks,
-            [key]: {
-              ...roomTasks[key],
-              ...patch
-            }
-          }
-        }
-      }
-
       const isScopeStillValid = (): boolean =>
         ctx.platform.sessionEpoch.isCurrent(epoch) &&
         getCurrentAccountId() === accountId &&
@@ -1321,7 +1434,7 @@ export const useV2AiclawStore = defineStore(
 
       const initialKey = findTaskKey()
       const initialTask = initialKey ? tasksByRoom.value[roomId]?.[initialKey] : undefined
-      patchTaskUi(initialKey, { refreshing: true, refreshNotice: null })
+      patchTaskUi(roomId, initialKey, { refreshing: true, refreshNotice: null })
 
       try {
         const resp = await ctx.api.refreshRoomAiclawRun(roomId, runId, epoch)
@@ -1360,25 +1473,24 @@ export const useV2AiclawStore = defineStore(
           mergedAfterRefresh = merged
 
           // COMPLETED 且回复消息未在本地时间线中时尝试拉一次最新页；若已被服务端软裁出窗，展示 V1 刷新边界提示
-          if (merged?.state === 'COMPLETED' && merged.replyMessageId) {
-            const hasReplyLocally = () =>
-              (chatStore.messagesByRoom[roomId] ?? []).some((m) => m.messageId === merged.replyMessageId)
-            if (!hasReplyLocally()) {
-              await chatStore.loadRoomMessagesPage(roomId, { limit: 50, expectedEpoch: epoch }).catch(() => {})
-              if (!isScopeStillValid()) {
-                return null
-              }
-              if (!hasReplyLocally()) {
-                patchTaskUi(resolvedKey, {
-                  refreshing: false,
-                  refreshNotice: '该回复已发布，请从本机历史或主人框架历史查看'
-                })
-              }
+          if (resolvedKey && merged?.state === 'COMPLETED' && merged.replyMessageId) {
+            await ensureCompletedReplyLoaded({
+              roomId,
+              taskKey: resolvedKey,
+              memberEpoch,
+              replyMessageId: merged.replyMessageId,
+              epoch,
+              accountId,
+              capturedFence,
+              mode: 'manual'
+            })
+            if (!isScopeStillValid()) {
+              return null
             }
           }
         }
 
-        patchTaskUi(resolvedKey, { refreshing: false })
+        patchTaskUi(roomId, resolvedKey, { refreshing: false })
 
         // 阿杰裁定：refresh 返回非终态且本地尚未落终态时，必须立刻补查一次 status 获取权威心跳与 awaitingConfirmation
         const stillNonTerminal =
@@ -1394,7 +1506,7 @@ export const useV2AiclawStore = defineStore(
               capturedFence
             })
             if (!validResponse && isScopeStillValid()) {
-              patchTaskUi(findTaskKey(), {
+              patchTaskUi(roomId, findTaskKey(), {
                 statusUnconfirmed: true,
                 refreshNotice: '状态暂无法确认，可重试刷新'
               })
@@ -1407,7 +1519,7 @@ export const useV2AiclawStore = defineStore(
               await chatStore.evictRoomLocalState(roomId, epoch)
               return null
             }
-            patchTaskUi(findTaskKey(), {
+            patchTaskUi(roomId, findTaskKey(), {
               statusUnconfirmed: true,
               refreshNotice: '状态暂无法确认，可重试刷新'
             })
@@ -1437,7 +1549,7 @@ export const useV2AiclawStore = defineStore(
           if (targetKey) {
             removeBusyEntry(roomId, targetKey)
           }
-          patchTaskUi(resolvedKey, {
+          patchTaskUi(roomId, resolvedKey, {
             refreshing: false,
             temporarilyPaused: true,
             refreshNotice: null
@@ -1458,7 +1570,7 @@ export const useV2AiclawStore = defineStore(
                 capturedFence
               })
               if (!validResponse && isScopeStillValid()) {
-                patchTaskUi(findTaskKey(), {
+                patchTaskUi(roomId, findTaskKey(), {
                   temporarilyPaused: false,
                   statusUnconfirmed: true,
                   refreshNotice: '状态暂无法确认，可重试刷新'
@@ -1473,14 +1585,14 @@ export const useV2AiclawStore = defineStore(
                 return null
               }
               // 定向 status 临时失败：展示「状态暂无法确认」并恢复可重试入口，禁止永久卡死
-              patchTaskUi(findTaskKey(), {
+              patchTaskUi(roomId, findTaskKey(), {
                 temporarilyPaused: false,
                 statusUnconfirmed: true,
                 refreshNotice: '状态暂无法确认，可重试刷新'
               })
             }
           } else {
-            patchTaskUi(resolvedKey, {
+            patchTaskUi(roomId, resolvedKey, {
               temporarilyPaused: false,
               statusUnconfirmed: true,
               refreshNotice: '状态暂无法确认，可重试刷新'
@@ -1491,7 +1603,7 @@ export const useV2AiclawStore = defineStore(
 
         // 未知 404 或其他临时错误：绝不推定撤权，保留可重试入口
         const isOther404 = error instanceof V2HttpError && error.status === 404
-        patchTaskUi(resolvedKey, {
+        patchTaskUi(roomId, resolvedKey, {
           refreshing: false,
           ...(isOther404 ? { statusUnconfirmed: true } : {}),
           refreshNotice: isOther404 ? '状态暂无法确认，可重试刷新' : formatAiclawRefreshError(error)
@@ -1535,6 +1647,7 @@ export const useV2AiclawStore = defineStore(
       minAcceptedMemberEpochByRoom.clear()
       doneVersionByRoom.clear()
       lastAppliedStatusSeqByRoom.clear()
+      attemptedReplyBackfillByRoom.clear()
       inFlightPollByRoom.clear()
 
       instances.value = []

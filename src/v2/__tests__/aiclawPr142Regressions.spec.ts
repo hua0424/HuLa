@@ -6,7 +6,12 @@ import { renderSafeAiclawMarkdown } from '@/v2/core/markdown'
 import { AICLAW_STATUS_POLL_INTERVAL_MS, describeAiclawTaskState, useV2AiclawStore } from '@/v2/core/stores/aiclaw'
 import { useV2ChatStore } from '@/v2/core/stores/chat'
 import { useV2SessionStore } from '@/v2/core/stores/session'
-import { type AiclawTaskViewDto, isAiclawRefreshableTask, type RoomSummaryDto } from '@/v2/core/types'
+import {
+  type AiclawTaskViewDto,
+  isAiclawRefreshableTask,
+  type RoomSummaryDto,
+  type ServerMessageDto
+} from '@/v2/core/types'
 import { createPlatformContainer } from '@/v2/platform'
 import { V2HttpError } from '@/v2/platform/contracts/http'
 
@@ -689,5 +694,743 @@ describe('v2 #545 PR #142 P0/P1 & Authoritative R2 Regressions', () => {
     await flushPromises()
     expect(pollHits).toBe(1)
     expect(chatStore.roomsById.grp_r2).toBeDefined()
+  })
+})
+
+function makeDirectRoom(overrides: Partial<RoomSummaryDto> = {}): RoomSummaryDto {
+  return makeRoom({
+    roomId: 'dm_576',
+    roomType: 'DIRECT',
+    peerUserId: 'ac_dm_1',
+    name: '',
+    ownerId: null,
+    roomLastSeq: '1',
+    readSeq: '1',
+    ...overrides
+  })
+}
+
+function makeServerMessage(overrides: Partial<ServerMessageDto> = {}): ServerMessageDto {
+  return {
+    messageId: 'm_1',
+    seq: '1',
+    senderId: 'usr_alice_01',
+    senderType: 'HUMAN',
+    kind: 'TEXT',
+    body: { text: '你好' },
+    mentions: [],
+    inReplyTo: null,
+    committedAt: '2026-12-13T08:00:00.000Z',
+    ...overrides
+  }
+}
+
+function makeTaskFrame(roomId: string, task: AiclawTaskViewDto, memberEpoch = '1') {
+  return {
+    v: 2 as const,
+    type: 'chat.task.updated' as const,
+    payload: {
+      roomId,
+      memberEpoch,
+      messageId: task.messageId,
+      task
+    }
+  }
+}
+
+function makeCompletedTask(overrides: Partial<AiclawTaskViewDto> = {}): AiclawTaskViewDto {
+  return {
+    deliveryId: 'd_1',
+    messageId: 'm_1',
+    targetAiclawId: 'ac_dm_1',
+    state: 'COMPLETED',
+    version: '3',
+    runId: 'run_1',
+    replyMessageId: 'm_2',
+    ...overrides
+  }
+}
+
+describe('v2 #576 bounded active-room reply catch-up on COMPLETED task', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    resetV2CoreContextForTest()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  function setupDirectHarness(options?: {
+    rooms?: RoomSummaryDto[]
+    onGetMessages?: (roomId: string, query?: Record<string, string | number | boolean | undefined>) => unknown
+    onStatus?: (roomId: string) => unknown
+    onRefresh?: (roomId: string, runId: string) => unknown
+  }) {
+    const platform = createPlatformContainer({ mode: 'mock', runtimePlatform: 'web' })
+    const sessionStore = useV2SessionStore()
+    const chatStore = useV2ChatStore()
+    const aiclawStore = useV2AiclawStore()
+    sessionStore.bindPlatform(platform)
+
+    const rooms = options?.rooms ?? [makeDirectRoom()]
+    const userMsg = makeServerMessage({ messageId: 'm_1', seq: '1' })
+    const replyMsg = makeServerMessage({
+      messageId: 'm_2',
+      seq: '2',
+      senderId: 'ac_dm_1',
+      senderType: 'AICLAW',
+      body: { text: '已入库回复' },
+      inReplyTo: 'm_1'
+    })
+
+    platform.mockControls!.setHttpHandler((req) => {
+      if (req.method === 'GET' && req.path === '/api/v2/rooms') return { items: rooms, nextCursor: null }
+      if (req.method === 'POST' && req.path === '/api/v2/users/batch') {
+        const users: Record<string, unknown> = {}
+        for (const r of rooms) {
+          if (r.peerUserId) {
+            users[r.peerUserId] = {
+              id: r.peerUserId,
+              username: r.peerUserId,
+              displayName: `小爪-${r.peerUserId}`,
+              avatarUrl: null,
+              accountType: 'AICLAW'
+            }
+          }
+        }
+        return { users }
+      }
+      if (req.method === 'GET' && req.path === '/api/v2/contacts') return { items: [], nextCursor: null }
+      if (req.method === 'GET' && req.path === '/api/v2/notifications') return { items: [], nextCursor: null }
+      if (req.method === 'GET' && req.path === '/api/v2/blocks') return { items: [] }
+      const msgMatch = req.method === 'GET' ? /^\/api\/v2\/rooms\/([^/]+)\/messages$/.exec(req.path) : null
+      if (msgMatch) {
+        if (options?.onGetMessages) return options.onGetMessages(msgMatch[1], req.query)
+        return {
+          roomId: msgMatch[1],
+          memberEpoch: '1',
+          membershipVersion: '1',
+          roomLastSeq: '1',
+          readSeq: '1',
+          messages: [userMsg],
+          activeRuns: [],
+          hasMore: false
+        }
+      }
+      const statusMatch =
+        req.method === 'POST' ? /^\/api\/v2\/rooms\/([^/]+)\/aiclaw-tasks\/status$/.exec(req.path) : null
+      if (statusMatch) {
+        return options?.onStatus ? options.onStatus(statusMatch[1]) : { items: [] }
+      }
+      const refreshMatch =
+        req.method === 'POST' ? /^\/api\/v2\/rooms\/([^/]+)\/runs\/([^/]+)\/refresh$/.exec(req.path) : null
+      if (refreshMatch && options?.onRefresh) {
+        return options.onRefresh(refreshMatch[1], refreshMatch[2])
+      }
+      return {}
+    })
+
+    return { platform, sessionStore, chatStore, aiclawStore, userMsg, replyMsg }
+  }
+
+  it('case 1: message frame arrives first -> 0 GET /messages pulls and reply rendered once across task.updated & polling', async () => {
+    let taskCompleted = false
+    let getMessagesCalls = 0
+    const userMsg = makeServerMessage({ messageId: 'm_1', seq: '1' })
+    const { platform, sessionStore, chatStore, aiclawStore, replyMsg } = setupDirectHarness({
+      onGetMessages: () => {
+        getMessagesCalls += 1
+        return {
+          roomId: 'dm_576',
+          memberEpoch: '1',
+          membershipVersion: '1',
+          roomLastSeq: '1',
+          readSeq: '1',
+          messages: [userMsg],
+          activeRuns: [],
+          hasMore: false
+        }
+      },
+      onStatus: () => ({
+        items: [
+          taskCompleted
+            ? makeCompletedTask()
+            : makeCompletedTask({ state: 'RUNNING', version: '2', replyMessageId: null })
+        ]
+      })
+    })
+
+    await sessionStore.login({ username: 'alice', password: 'password123' })
+    await chatStore.selectRoom('dm_576')
+    await flushPromises()
+    getMessagesCalls = 0
+
+    // chat.message arrives first
+    taskCompleted = true
+    platform.mockControls!.simulateIncomingFrame({
+      v: 2,
+      type: 'chat.message',
+      payload: { roomId: 'dm_576', memberEpoch: '1', message: replyMsg }
+    })
+    await flushPromises()
+
+    // Then chat.task.updated(COMPLETED) and status polling both arrive
+    platform.mockControls!.simulateIncomingFrame(makeTaskFrame('dm_576', makeCompletedTask()))
+    await aiclawStore.syncRoomTaskStatuses('dm_576', ['m_1'])
+    await flushPromises()
+
+    expect(getMessagesCalls).toBe(0)
+    expect((chatStore.messagesByRoom.dm_576 ?? []).filter((m) => m.messageId === 'm_2')).toHaveLength(1)
+    expect(aiclawStore.tasksByRoom.dm_576['m_1::ac_dm_1'].refreshNotice).toBeNull()
+  })
+
+  it('case 2: task frame arrives first in active DIRECT room with missing reply -> 1 GET /messages?limit=50, merges seq 2 once, follow-up syncRoomTaskStatuses causes 0 extra pulls', async () => {
+    let serverHasReply = false
+    let statusCalls = 0
+    const messageQueries: Array<Record<string, string | number | boolean | undefined> | undefined> = []
+    const userMsg = makeServerMessage({ messageId: 'm_1', seq: '1' })
+    const replyMsg = makeServerMessage({
+      messageId: 'm_2',
+      seq: '2',
+      senderId: 'ac_dm_1',
+      senderType: 'AICLAW',
+      body: { text: '补读回来的回复' },
+      inReplyTo: 'm_1'
+    })
+    const { platform, sessionStore, chatStore, aiclawStore } = setupDirectHarness({
+      onGetMessages: (_roomId, query) => {
+        messageQueries.push(query)
+        return {
+          roomId: 'dm_576',
+          memberEpoch: '1',
+          membershipVersion: '1',
+          roomLastSeq: serverHasReply ? '2' : '1',
+          readSeq: '1',
+          messages: serverHasReply ? [userMsg, replyMsg] : [userMsg],
+          activeRuns: [],
+          hasMore: false
+        }
+      },
+      onStatus: () => {
+        statusCalls += 1
+        return {
+          items: [
+            serverHasReply
+              ? makeCompletedTask()
+              : makeCompletedTask({ state: 'RUNNING', version: '2', replyMessageId: null })
+          ]
+        }
+      }
+    })
+
+    await sessionStore.login({ username: 'alice', password: 'password123' })
+    await chatStore.selectRoom('dm_576')
+    await flushPromises()
+    messageQueries.length = 0
+    statusCalls = 0
+
+    serverHasReply = true
+    platform.mockControls!.simulateIncomingFrame(makeTaskFrame('dm_576', makeCompletedTask()))
+    await flushPromises()
+
+    expect(messageQueries).toHaveLength(1)
+    expect(messageQueries[0]).toMatchObject({ limit: 50 })
+    expect(statusCalls).toBeGreaterThanOrEqual(1)
+    const replies = (chatStore.messagesByRoom.dm_576 ?? []).filter((m) => m.messageId === 'm_2')
+    expect(replies).toHaveLength(1)
+    expect(replies[0].seq).toBe('2')
+    expect(aiclawStore.tasksByRoom.dm_576['m_1::ac_dm_1'].refreshNotice).toBeNull()
+  })
+
+  it('case 3: only HTTP polling returns COMPLETED + replyMessageId -> 1 GET /messages?limit=50; duplicate frames & late chat.message keep reply unique with 0 extra pulls', async () => {
+    let serverCompleted = false
+    const messageQueries: Array<Record<string, string | number | boolean | undefined> | undefined> = []
+    const userMsg = makeServerMessage({ messageId: 'm_1', seq: '1' })
+    const replyMsg = makeServerMessage({
+      messageId: 'm_2',
+      seq: '2',
+      senderId: 'ac_dm_1',
+      senderType: 'AICLAW',
+      body: { text: '轮询触发补读' },
+      inReplyTo: 'm_1'
+    })
+    const { platform, sessionStore, chatStore, aiclawStore } = setupDirectHarness({
+      onGetMessages: (_roomId, query) => {
+        messageQueries.push(query)
+        return {
+          roomId: 'dm_576',
+          memberEpoch: '1',
+          membershipVersion: '1',
+          roomLastSeq: serverCompleted ? '2' : '1',
+          readSeq: '1',
+          messages: serverCompleted ? [userMsg, replyMsg] : [userMsg],
+          activeRuns: [],
+          hasMore: false
+        }
+      },
+      onStatus: () => ({
+        items: [
+          serverCompleted
+            ? makeCompletedTask()
+            : makeCompletedTask({ state: 'RUNNING', version: '2', replyMessageId: null })
+        ]
+      })
+    })
+
+    await sessionStore.login({ username: 'alice', password: 'password123' })
+    await chatStore.selectRoom('dm_576')
+    await flushPromises()
+    expect(aiclawStore.tasksByRoom.dm_576['m_1::ac_dm_1']?.state).toBe('RUNNING')
+    messageQueries.length = 0
+
+    serverCompleted = true
+    await aiclawStore.calibrateRoomPendingTasks('dm_576')
+    await flushPromises()
+
+    expect(messageQueries).toHaveLength(1)
+    expect(messageQueries[0]).toMatchObject({ limit: 50 })
+    expect((chatStore.messagesByRoom.dm_576 ?? []).filter((m) => m.messageId === 'm_2')).toHaveLength(1)
+
+    platform.mockControls!.simulateIncomingFrame(makeTaskFrame('dm_576', makeCompletedTask()))
+    platform.mockControls!.simulateIncomingFrame({
+      v: 2,
+      type: 'chat.message',
+      payload: { roomId: 'dm_576', memberEpoch: '1', message: replyMsg }
+    })
+    await flushPromises()
+
+    expect(messageQueries).toHaveLength(1)
+    expect((chatStore.messagesByRoom.dm_576 ?? []).filter((m) => m.messageId === 'm_2')).toHaveLength(1)
+  })
+
+  it('case 4: concurrent chat.task.updated + syncRoomTaskStatuses for same missing reply coalesces into 1 single-flight GET /messages', async () => {
+    let serverCompleted = false
+    let holdMessages = false
+    let resolveMessages!: (val: unknown) => void
+    let getMessagesCalls = 0
+    const userMsg = makeServerMessage({ messageId: 'm_1', seq: '1' })
+    const replyMsg = makeServerMessage({
+      messageId: 'm_2',
+      seq: '2',
+      senderId: 'ac_dm_1',
+      senderType: 'AICLAW',
+      body: { text: '并发单飞' },
+      inReplyTo: 'm_1'
+    })
+    const { platform, sessionStore, chatStore, aiclawStore } = setupDirectHarness({
+      onGetMessages: () => {
+        getMessagesCalls += 1
+        if (holdMessages) {
+          return new Promise((resolve) => {
+            resolveMessages = resolve
+          })
+        }
+        return {
+          roomId: 'dm_576',
+          memberEpoch: '1',
+          membershipVersion: '1',
+          roomLastSeq: '1',
+          readSeq: '1',
+          messages: [userMsg],
+          activeRuns: [],
+          hasMore: false
+        }
+      },
+      onStatus: () => ({
+        items: [
+          serverCompleted
+            ? makeCompletedTask()
+            : makeCompletedTask({ state: 'RUNNING', version: '2', replyMessageId: null })
+        ]
+      })
+    })
+
+    await sessionStore.login({ username: 'alice', password: 'password123' })
+    await chatStore.selectRoom('dm_576')
+    await flushPromises()
+    getMessagesCalls = 0
+    serverCompleted = true
+    holdMessages = true
+
+    platform.mockControls!.simulateIncomingFrame(makeTaskFrame('dm_576', makeCompletedTask()))
+    const pollP = aiclawStore.syncRoomTaskStatuses('dm_576', ['m_1'])
+    await flushPromises()
+
+    expect(getMessagesCalls).toBe(1)
+
+    resolveMessages({
+      roomId: 'dm_576',
+      memberEpoch: '1',
+      membershipVersion: '1',
+      roomLastSeq: '2',
+      readSeq: '1',
+      messages: [userMsg, replyMsg],
+      activeRuns: [],
+      hasMore: false
+    })
+    await pollP
+    await flushPromises()
+
+    expect(getMessagesCalls).toBe(1)
+    expect((chatStore.messagesByRoom.dm_576 ?? []).filter((m) => m.messageId === 'm_2')).toHaveLength(1)
+  })
+
+  it('case 5: inactive room does not auto-pull; switching room mid-flight discards post-await UI updates with zero cross-room leakage', async () => {
+    const roomA = makeDirectRoom({ roomId: 'dm_a', peerUserId: 'ac_a' })
+    const roomB = makeDirectRoom({ roomId: 'dm_b', peerUserId: 'ac_b' })
+    let dmAMessageCalls = 0
+    let holdDmA = false
+    let rejectDmA!: (err: unknown) => void
+
+    const { platform, sessionStore, chatStore, aiclawStore } = setupDirectHarness({
+      rooms: [roomA, roomB],
+      onGetMessages: (roomId) => {
+        if (roomId === 'dm_a') {
+          dmAMessageCalls += 1
+          if (holdDmA) {
+            return new Promise((_resolve, reject) => {
+              rejectDmA = reject
+            })
+          }
+          return {
+            roomId: 'dm_a',
+            memberEpoch: '1',
+            membershipVersion: '1',
+            roomLastSeq: '1',
+            readSeq: '1',
+            messages: [makeServerMessage({ messageId: 'm_a1', seq: '1' })],
+            activeRuns: [],
+            hasMore: false
+          }
+        }
+        return {
+          roomId: 'dm_b',
+          memberEpoch: '1',
+          membershipVersion: '1',
+          roomLastSeq: '1',
+          readSeq: '1',
+          messages: [makeServerMessage({ messageId: 'm_b1', seq: '1' })],
+          activeRuns: [],
+          hasMore: false
+        }
+      },
+      onStatus: (roomId) =>
+        roomId === 'dm_a'
+          ? {
+              items: [
+                makeCompletedTask({
+                  deliveryId: 'd_a1',
+                  messageId: 'm_a1',
+                  targetAiclawId: 'ac_a',
+                  runId: 'run_a1',
+                  replyMessageId: 'm_a_reply_inactive'
+                })
+              ]
+            }
+          : { items: [] }
+    })
+
+    await sessionStore.login({ username: 'alice', password: 'password123' })
+    await chatStore.selectRoom('dm_b')
+    await flushPromises()
+    dmAMessageCalls = 0
+
+    // Inactive room dm_a must NOT auto-pull
+    platform.mockControls!.simulateIncomingFrame(
+      makeTaskFrame(
+        'dm_a',
+        makeCompletedTask({
+          deliveryId: 'd_a1',
+          messageId: 'm_a1',
+          targetAiclawId: 'ac_a',
+          runId: 'run_a1',
+          replyMessageId: 'm_a_reply_inactive'
+        })
+      )
+    )
+    await aiclawStore.syncRoomTaskStatuses('dm_a', ['m_a1'])
+    await flushPromises()
+    expect(dmAMessageCalls).toBe(0)
+    expect(aiclawStore.tasksByRoom.dm_a['m_a1::ac_a'].refreshNotice).toBeNull()
+
+    // Switch to dm_a, trigger in-flight auto-pull for a second task, then switch to dm_b mid-flight
+    await chatStore.selectRoom('dm_a')
+    await flushPromises()
+    dmAMessageCalls = 0
+    holdDmA = true
+
+    platform.mockControls!.simulateIncomingFrame(
+      makeTaskFrame(
+        'dm_a',
+        makeCompletedTask({
+          deliveryId: 'd_a2',
+          messageId: 'm_a2',
+          targetAiclawId: 'ac_a',
+          runId: 'run_a2',
+          replyMessageId: 'm_a_reply_midflight'
+        })
+      )
+    )
+    await flushPromises()
+    expect(dmAMessageCalls).toBe(1)
+
+    await chatStore.selectRoom('dm_b')
+    rejectDmA(new V2HttpError(500, 'INTERNAL', 'boom', 'req_500'))
+    await flushPromises()
+
+    expect(chatStore.activeRoomId).toBe('dm_b')
+    expect(aiclawStore.tasksByRoom.dm_a['m_a2::ac_a'].refreshNotice).toBeNull()
+    expect(aiclawStore.tasksByRoom.dm_b).toBeUndefined()
+  })
+
+  it('case 6: account switch / sessionEpoch bump or memberEpoch change mid-flight discards stale writes with zero leakage', async () => {
+    let holdMessages = false
+    let resolveInFlight!: (val: unknown) => void
+    let rejectInFlight!: (err: unknown) => void
+    const userMsg = makeServerMessage({ messageId: 'm_1', seq: '1' })
+
+    const { platform, sessionStore, chatStore, aiclawStore } = setupDirectHarness({
+      onGetMessages: () => {
+        if (holdMessages) {
+          return new Promise((resolve, reject) => {
+            resolveInFlight = resolve
+            rejectInFlight = reject
+          })
+        }
+        return {
+          roomId: 'dm_576',
+          memberEpoch: '1',
+          membershipVersion: '1',
+          roomLastSeq: '1',
+          readSeq: '1',
+          messages: [userMsg],
+          activeRuns: [],
+          hasMore: false
+        }
+      }
+    })
+
+    // Part A: Account switch (sessionEpoch bump) mid-flight
+    await sessionStore.login({ username: 'alice', password: 'password123' })
+    await chatStore.selectRoom('dm_576')
+    await flushPromises()
+    holdMessages = true
+
+    platform.mockControls!.simulateIncomingFrame(
+      makeTaskFrame('dm_576', makeCompletedTask({ replyMessageId: 'm_alice_reply' }))
+    )
+    await flushPromises()
+
+    holdMessages = false
+    await sessionStore.login({ username: 'bob', password: 'password123' })
+    resolveInFlight({
+      roomId: 'dm_576',
+      memberEpoch: '1',
+      membershipVersion: '1',
+      roomLastSeq: '2',
+      readSeq: '1',
+      messages: [
+        userMsg,
+        makeServerMessage({
+          messageId: 'm_alice_reply',
+          seq: '2',
+          senderId: 'ac_dm_1',
+          senderType: 'AICLAW',
+          body: { text: 'alice private' }
+        })
+      ],
+      activeRuns: [],
+      hasMore: false
+    })
+    await flushPromises()
+    expect(chatStore.messagesByRoom.dm_576 ?? []).toEqual([])
+    expect(aiclawStore.tasksByRoom.dm_576).toBeUndefined()
+
+    // Part B: memberEpoch change mid-flight
+    await chatStore.selectRoom('dm_576')
+    await flushPromises()
+    holdMessages = true
+
+    platform.mockControls!.simulateIncomingFrame(
+      makeTaskFrame('dm_576', makeCompletedTask({ replyMessageId: 'm_old_epoch_reply' }))
+    )
+    await flushPromises()
+
+    aiclawStore.clearRoomState('dm_576', { nextMemberEpoch: '2' })
+    chatStore.roomsById.dm_576 = { ...chatStore.roomsById.dm_576, memberEpoch: '2' }
+    aiclawStore.ingestMessageDeliveries('dm_576', '2', 'm_1', [
+      {
+        deliveryId: 'd_ep2',
+        messageId: 'm_1',
+        targetAiclawId: 'ac_dm_1',
+        state: 'RUNNING',
+        version: '1',
+        runId: 'run_ep2'
+      }
+    ])
+
+    rejectInFlight(new V2HttpError(500, 'INTERNAL', 'stale failure', 'req_500'))
+    await flushPromises()
+
+    expect(aiclawStore.tasksByRoom.dm_576['m_1::ac_dm_1'].memberEpoch).toBe('2')
+    expect(aiclawStore.tasksByRoom.dm_576['m_1::ac_dm_1'].refreshNotice).toBeNull()
+  })
+
+  it('case 7: GET /messages HTTP 500 failure shows failure notice (not trimmed notice), does not loop, and preserves manual refreshTaskRun distinguishing failure vs trimmed vs recovered', async () => {
+    const userMsg = makeServerMessage({ messageId: 'm_1', seq: '1' })
+    const replyMsg = makeServerMessage({
+      messageId: 'm_2',
+      seq: '2',
+      senderId: 'ac_dm_1',
+      senderType: 'AICLAW',
+      body: { text: '恢复后的回复' },
+      inReplyTo: 'm_1'
+    })
+    let serverCompleted = false
+    let messagesBehavior: 'initial' | 'fail500' | 'withReply' | 'trimmed200' = 'initial'
+    let getMessagesCalls = 0
+
+    const { platform, sessionStore, chatStore, aiclawStore } = setupDirectHarness({
+      onGetMessages: () => {
+        getMessagesCalls += 1
+        if (messagesBehavior === 'fail500') {
+          throw new V2HttpError(500, 'INTERNAL', 'db unavailable', 'req_500')
+        }
+        return {
+          roomId: 'dm_576',
+          memberEpoch: '1',
+          membershipVersion: '1',
+          roomLastSeq: messagesBehavior === 'withReply' ? '2' : '1',
+          readSeq: '1',
+          messages: messagesBehavior === 'withReply' ? [userMsg, replyMsg] : [userMsg],
+          activeRuns: [],
+          hasMore: false
+        }
+      },
+      onStatus: () => ({
+        items: [
+          serverCompleted
+            ? makeCompletedTask()
+            : makeCompletedTask({ state: 'RUNNING', version: '2', replyMessageId: null })
+        ]
+      }),
+      onRefresh: () => ({
+        runId: 'run_1',
+        state: 'COMPLETED',
+        roomId: 'dm_576',
+        inReplyTo: 'm_1',
+        terminal: true,
+        replyMessageId: 'm_2'
+      })
+    })
+
+    await sessionStore.login({ username: 'alice', password: 'password123' })
+    await chatStore.selectRoom('dm_576')
+    await flushPromises()
+    getMessagesCalls = 0
+    serverCompleted = true
+    messagesBehavior = 'fail500'
+
+    // Auto-pull hits HTTP 500 -> shows fetch-failure notice, NOT trimmed notice
+    platform.mockControls!.simulateIncomingFrame(makeTaskFrame('dm_576', makeCompletedTask()))
+    await flushPromises()
+
+    expect(getMessagesCalls).toBe(1)
+    expect(aiclawStore.tasksByRoom.dm_576['m_1::ac_dm_1'].refreshNotice).toBe(
+      '拉取回复历史失败，请重新进入会话或重试刷新'
+    )
+    expect(aiclawStore.tasksByRoom.dm_576['m_1::ac_dm_1'].refreshNotice).not.toBe(
+      '该回复已发布，请从本机历史或主人框架历史查看'
+    )
+
+    // Duplicate polling must NOT loop
+    await aiclawStore.syncRoomTaskStatuses('dm_576', ['m_1'])
+    await flushPromises()
+    expect(getMessagesCalls).toBe(1)
+
+    // Manual refreshTaskRun still retries and distinguishes HTTP 500 from trimmed 200
+    await aiclawStore.refreshTaskRun('dm_576', 'run_1', { messageId: 'm_1', targetAiclawId: 'ac_dm_1' })
+    expect(getMessagesCalls).toBe(2)
+    expect(aiclawStore.tasksByRoom.dm_576['m_1::ac_dm_1'].refreshing).toBe(false)
+    expect(aiclawStore.tasksByRoom.dm_576['m_1::ac_dm_1'].refreshNotice).toBe(
+      '拉取回复历史失败，请重新进入会话或重试刷新'
+    )
+
+    // Manual refreshTaskRun on HTTP 200 without reply -> trimmed notice
+    messagesBehavior = 'trimmed200'
+    await aiclawStore.refreshTaskRun('dm_576', 'run_1', { messageId: 'm_1', targetAiclawId: 'ac_dm_1' })
+    expect(getMessagesCalls).toBe(3)
+    expect(aiclawStore.tasksByRoom.dm_576['m_1::ac_dm_1'].refreshNotice).toBe(
+      '该回复已发布，请从本机历史或主人框架历史查看'
+    )
+
+    // Manual refreshTaskRun succeeds with reply -> merges reply & clears stale notice
+    messagesBehavior = 'withReply'
+    await aiclawStore.refreshTaskRun('dm_576', 'run_1', { messageId: 'm_1', targetAiclawId: 'ac_dm_1' })
+    await flushPromises()
+    expect(getMessagesCalls).toBe(4)
+    expect((chatStore.messagesByRoom.dm_576 ?? []).filter((m) => m.messageId === 'm_2')).toHaveLength(1)
+    expect(aiclawStore.tasksByRoom.dm_576['m_1::ac_dm_1'].refreshNotice).toBeNull()
+    expect(aiclawStore.tasksByRoom.dm_576['m_1::ac_dm_1'].refreshing).toBe(false)
+  })
+
+  it('case 8: GET /messages HTTP 200 without replyMessageId (trimmed out of window) shows exact V1 boundary notice and performs only 1 pull (zero loop)', async () => {
+    let serverCompleted = false
+    let getMessagesCalls = 0
+    let statusCalls = 0
+    const userMsg = makeServerMessage({ messageId: 'm_1', seq: '1' })
+
+    const { platform, sessionStore, chatStore, aiclawStore } = setupDirectHarness({
+      onGetMessages: () => {
+        getMessagesCalls += 1
+        return {
+          roomId: 'dm_576',
+          memberEpoch: '1',
+          membershipVersion: '1',
+          roomLastSeq: '1',
+          readSeq: '1',
+          messages: [userMsg],
+          activeRuns: [],
+          hasMore: false
+        }
+      },
+      onStatus: () => {
+        statusCalls += 1
+        return {
+          items: [
+            serverCompleted
+              ? makeCompletedTask({ replyMessageId: 'm_trimmed_out' })
+              : makeCompletedTask({ state: 'RUNNING', version: '2', replyMessageId: null })
+          ]
+        }
+      }
+    })
+
+    await sessionStore.login({ username: 'alice', password: 'password123' })
+    await chatStore.selectRoom('dm_576')
+    await flushPromises()
+    getMessagesCalls = 0
+    statusCalls = 0
+    serverCompleted = true
+
+    platform.mockControls!.simulateIncomingFrame(
+      makeTaskFrame('dm_576', makeCompletedTask({ replyMessageId: 'm_trimmed_out' }))
+    )
+    await flushPromises()
+
+    expect(getMessagesCalls).toBe(1)
+    expect(statusCalls).toBeGreaterThanOrEqual(1)
+    expect(aiclawStore.tasksByRoom.dm_576['m_1::ac_dm_1'].refreshNotice).toBe(
+      '该回复已发布，请从本机历史或主人框架历史查看'
+    )
+
+    // Duplicate terminal frame + extra status poll must NOT trigger another pull
+    platform.mockControls!.simulateIncomingFrame(
+      makeTaskFrame('dm_576', makeCompletedTask({ replyMessageId: 'm_trimmed_out' }))
+    )
+    await aiclawStore.syncRoomTaskStatuses('dm_576', ['m_1'])
+    await flushPromises()
+    expect(getMessagesCalls).toBe(1)
   })
 })
