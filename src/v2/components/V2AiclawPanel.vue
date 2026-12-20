@@ -236,6 +236,22 @@
 
         <div class="flex flex-wrap items-center gap-6px">
           <button
+            v-if="inst.enabled && !isInstanceFriend(inst.aiclawId)"
+            type="button"
+            class="px-8px py-3px rounded-6px border border-solid border-#0f766e bg-#0f766e text-11px text-#ffffff cursor-pointer disabled:opacity-50"
+            :data-testid="`v2-aiclaw-add-friend-${inst.aiclawId}`"
+            aria-label="添加为好友"
+            :disabled="busyInstanceId === inst.aiclawId"
+            @click="handleAddFriend(inst)">
+            {{ addingFriendId === inst.aiclawId ? '添加中...' : '加好友' }}
+          </button>
+          <span
+            v-else-if="isInstanceFriend(inst.aiclawId)"
+            class="px-8px py-3px rounded-6px border border-solid border-#a7f3d0 bg-#ecfdf5 text-11px text-#047857 font-600"
+            :data-testid="`v2-aiclaw-friend-badge-${inst.aiclawId}`">
+            已是好友
+          </span>
+          <button
             type="button"
             class="px-8px py-3px rounded-6px border border-solid border-#d1d5db bg-#ffffff text-11px text-#374151 cursor-pointer"
             :data-testid="`v2-aiclaw-edit-${inst.aiclawId}`"
@@ -457,17 +473,21 @@ import { resolveV2Endpoints } from '@/v2/config/deployment'
 import { resolveAvatarDisplayUrl } from '@/v2/core/api'
 import { getV2CoreContext } from '@/v2/core/context'
 import { useV2AiclawStore } from '@/v2/core/stores/aiclaw'
+import { useV2ContactsStore } from '@/v2/core/stores/contacts'
 import { useV2SessionStore } from '@/v2/core/stores/session'
 import type { AiclawInstanceDto } from '@/v2/core/types'
 import { MAX_AVATAR_BYTES, type PickedFile } from '@/v2/platform/contracts/file'
+import { SessionEpochStaleError } from '@/v2/platform/contracts/http'
 
 const sessionStore = useV2SessionStore()
 const aiclawStore = useV2AiclawStore()
+const contactsStore = useV2ContactsStore()
 
 const feedback = ref<string | null>(null)
 const actionError = ref<string | null>(null)
 const submitting = ref(false)
 const busyInstanceId = ref<string | null>(null)
+const addingFriendId = ref<string | null>(null)
 const confirmDeleteId = ref<string | null>(null)
 
 const formMode = ref<'create' | 'edit' | null>(null)
@@ -504,11 +524,14 @@ const historyInstanceLabel = computed(() => {
   return aiclawStore.instances.find((i) => i.aiclawId === id)?.displayName || id
 })
 
+const isInstanceFriend = (aiclawId: string) => Boolean(contactsStore.contactByUserId[aiclawId])
+
 const resetLocalUiState = () => {
   feedback.value = null
   actionError.value = null
   submitting.value = false
   busyInstanceId.value = null
+  addingFriendId.value = null
   confirmDeleteId.value = null
   formMode.value = null
   editingId.value = null
@@ -642,6 +665,30 @@ const submitForm = async () => {
     actionError.value = error instanceof Error ? error.message : String(error)
   } finally {
     submitting.value = false
+  }
+}
+
+const handleAddFriend = async (inst: AiclawInstanceDto) => {
+  if (!inst.enabled || isInstanceFriend(inst.aiclawId) || busyInstanceId.value !== null) return
+  const epoch = sessionStore.sessionEpoch
+  busyInstanceId.value = inst.aiclawId
+  addingFriendId.value = inst.aiclawId
+  feedback.value = null
+  actionError.value = null
+  try {
+    const res = await contactsStore.sendFriendRequest(inst.aiclawId)
+    if (sessionStore.sessionEpoch !== epoch) return
+    feedback.value = res.autoAccepted
+      ? `已将「${inst.displayName}」添加为好友，可在好友列表发起私聊`
+      : `已向「${inst.displayName}」发送好友申请`
+  } catch (error) {
+    if (error instanceof SessionEpochStaleError || sessionStore.sessionEpoch !== epoch) return
+    actionError.value = error instanceof Error ? error.message : String(error)
+  } finally {
+    if (sessionStore.sessionEpoch === epoch) {
+      busyInstanceId.value = null
+      addingFriendId.value = null
+    }
   }
 }
 
