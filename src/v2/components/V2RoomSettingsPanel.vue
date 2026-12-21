@@ -185,7 +185,7 @@
             v-model="inviteUserIdInput"
             type="text"
             class="flex-1 rounded-6px border border-solid border-#d1d5db px-8px py-5px text-12px"
-            placeholder="输入目标账号 ID（真人或 aiclaw）"
+            :placeholder="effectiveAiclawMode === 'ALL' ? '输入目标账号 ID（真人或 aiclaw）' : '输入目标真人账号 ID'"
             data-testid="v2-group-invite-input"
             aria-label="输入被邀请账号 ID" />
           <button
@@ -197,9 +197,9 @@
             邀请
           </button>
         </div>
-        <div v-if="contactsStore.contacts.length > 0" class="flex flex-wrap gap-4px">
+        <div v-if="quickInviteContacts.length > 0" class="flex flex-wrap gap-4px">
           <button
-            v-for="contact in contactsStore.contacts"
+            v-for="contact in quickInviteContacts"
             :key="contact.user.id"
             type="button"
             class="px-6px py-2px rounded-4px border border-solid border-#d1d5db bg-#f9fafb text-11px text-#374151 cursor-pointer"
@@ -299,15 +299,22 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { getV2CoreContext } from '@/v2/core/context'
+import { useV2AiclawStore } from '@/v2/core/stores/aiclaw'
 import { useV2ChatStore } from '@/v2/core/stores/chat'
 import { useV2ContactsStore } from '@/v2/core/stores/contacts'
 import { useV2SessionStore } from '@/v2/core/stores/session'
-import { resolveRoomDisplayName, type V2RoomView } from '@/v2/core/types'
+import {
+  type AiclawMode,
+  formatAiclawPolicyDeniedError,
+  resolveRoomDisplayName,
+  type V2RoomView
+} from '@/v2/core/types'
 import { MAX_AVATAR_BYTES } from '@/v2/platform/contracts/file'
 import { V2HttpError } from '@/v2/platform/contracts/http'
 
 const props = defineProps<{
   room: V2RoomView
+  aiclawMode?: AiclawMode
 }>()
 
 const emit = defineEmits<{
@@ -318,6 +325,18 @@ const emit = defineEmits<{
 const sessionStore = useV2SessionStore()
 const chatStore = useV2ChatStore()
 const contactsStore = useV2ContactsStore()
+const aiclawStore = useV2AiclawStore()
+
+const effectiveAiclawMode = computed<AiclawMode>(() => props.aiclawMode ?? chatStore.aiclawMode)
+const ownedAiclawIds = computed(() => new Set(aiclawStore.instances.map((item) => item.aiclawId)))
+const quickInviteContacts = computed(() => {
+  if (effectiveAiclawMode.value === 'ALL') {
+    return contactsStore.contacts
+  }
+  return contactsStore.contacts.filter(
+    (contact) => contact.user.accountType !== 'AICLAW' && !ownedAiclawIds.value.has(contact.user.id)
+  )
+})
 
 const feedback = ref<string | null>(null)
 const groupNameInput = ref(props.room.name)
@@ -394,6 +413,9 @@ const formatError = (error: unknown): string => {
     if (error.code === 'GROUP_OWNER_CANNOT_LEAVE') return '群主无法退出或移出自己（409 GROUP_OWNER_CANNOT_LEAVE）'
     if (error.code === 'MEMBER_EPOCH_STALE') return '成员代次已过期，已自动刷新会话状态'
     if (error.code === 'MEMBER_NOT_FOUND') return '该用户不是群成员（404 MEMBER_NOT_FOUND）'
+    if (error.status === 403 && error.code === 'AICLAW_POLICY_DENIED') {
+      return formatAiclawPolicyDeniedError(error.message)
+    }
     if (error.code === 'USER_BLOCKED') return '存在屏蔽关系，无法执行此操作（403 USER_BLOCKED）'
     return `${error.code}: ${error.message}`
   }

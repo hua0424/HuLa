@@ -129,10 +129,29 @@ export interface RoomSummaryDto {
   visibleUnreadCount: number
 }
 
+export type AiclawMode = 'DIRECT_ONLY' | 'OFF' | 'ALL'
+
+export function normalizeAiclawMode(raw: unknown): AiclawMode {
+  return raw === 'DIRECT_ONLY' || raw === 'OFF' || raw === 'ALL' ? raw : 'DIRECT_ONLY'
+}
+
+export const AICLAW_POLICY_DENIED_FALLBACK = '当前策略已限制该 AIClaw 操作（AICLAW_POLICY_DENIED）'
+
+export function formatAiclawPolicyDeniedError(serverMessage?: string | null): string {
+  const trimmed = typeof serverMessage === 'string' ? serverMessage.trim() : ''
+  if (!trimmed || trimmed === 'HTTP 403') {
+    return AICLAW_POLICY_DENIED_FALLBACK
+  }
+  return trimmed.includes('AICLAW_POLICY_DENIED') ? trimmed : `${trimmed}（AICLAW_POLICY_DENIED）`
+}
+
 export interface RoomListPageDto {
   items: RoomSummaryDto[]
   nextCursor: string | null
+  aiclawMode?: string
 }
+
+export type RoomListResponseDto = RoomListPageDto
 
 export interface DirectRoomResponseDto {
   roomId: string

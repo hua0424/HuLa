@@ -24,6 +24,8 @@ import { V2_STORE_OPTIONS } from '@/v2/core/storeOptions'
 import { useV2AiclawStore } from '@/v2/core/stores/aiclaw'
 import { useV2ContactsStore } from '@/v2/core/stores/contacts'
 import {
+  AICLAW_POLICY_DENIED_FALLBACK,
+  type AiclawMode,
   type ChatMessageFramePayload,
   type ChatReadUpdatedFramePayload,
   type CreateGroupResponseDto,
@@ -32,6 +34,7 @@ import {
   isSupportedImageMime,
   type LeaveRoomResponseDto,
   type NicknameInRoomResponseDto,
+  normalizeAiclawMode,
   normalizeMentions,
   outboxToCommittedRecord,
   type RemoveRoomMemberResponseDto,
@@ -136,6 +139,7 @@ export const useV2ChatStore = defineStore(
   'v2-chat',
   () => {
     const roomsById = ref<Record<string, LocalRoomRecord>>({})
+    const aiclawMode = ref<AiclawMode>('DIRECT_ONLY')
     const activeRoomId = ref<string | null>(null)
     const messagesByRoom = ref<Record<string, LocalMessageRecord[]>>({})
     const outboxByRoom = ref<Record<string, LocalOutboxRecord[]>>({})
@@ -814,6 +818,9 @@ export const useV2ChatStore = defineStore(
         for (let page = 0; page < 20; page += 1) {
           const resp = await ctx.api.listRooms({ cursor, limit: 50 }, epoch)
           ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Chat.syncRooms')
+          if (page === 0 && !cursor && gen === syncRoomsGen) {
+            aiclawMode.value = normalizeAiclawMode(resp.data.aiclawMode)
+          }
           fetched.push(...resp.data.items)
           const nextCursor = resp.data.nextCursor
           const pageHasMore = (resp.data as { hasMore?: boolean }).hasMore
@@ -1915,6 +1922,9 @@ export const useV2ChatStore = defineStore(
       if (!existing) {
         throw new Error(`找不到待重试消息: ${clientMessageId}`)
       }
+      if (existing.errorCode === 'AICLAW_POLICY_DENIED') {
+        throw new V2HttpError(403, 'AICLAW_POLICY_DENIED', AICLAW_POLICY_DENIED_FALLBACK, 'local-policy-denied')
+      }
       return await executeOutboxSend(existing, epoch)
     }
 
@@ -2295,6 +2305,7 @@ export const useV2ChatStore = defineStore(
       uploadAbortControllers.clear()
       inFlightHistoryByKey.clear()
       roomsById.value = {}
+      aiclawMode.value = 'DIRECT_ONLY'
       activeRoomId.value = null
       messagesByRoom.value = {}
       outboxByRoom.value = {}
@@ -2317,6 +2328,7 @@ export const useV2ChatStore = defineStore(
 
     return {
       roomsById,
+      aiclawMode,
       activeRoomId,
       messagesByRoom,
       outboxByRoom,
