@@ -122,6 +122,16 @@ function isRoomForbiddenError(error: unknown): boolean {
   return error instanceof V2HttpError && error.status === 404 && error.code === 'ROOM_FORBIDDEN'
 }
 
+const POSITIVE_SEQ_RE = /^\d+$/
+
+function parsePositiveSeqBigIntOrNull(raw?: string | null): bigint | null {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  if (!POSITIVE_SEQ_RE.test(trimmed)) return null
+  const value = BigInt(trimmed)
+  return value > 0n ? value : null
+}
+
 export const useV2ChatStore = defineStore(
   'v2-chat',
   () => {
@@ -211,7 +221,14 @@ export const useV2ChatStore = defineStore(
       roomId: string,
       merged: LocalMessageRecord[],
       incoming: LocalMessageRecord[],
-      options: { beforeSeq?: string; roomLastSeq: string; hasMore: boolean; joinAfterSeq?: string | null }
+      options: {
+        beforeSeq?: string
+        roomLastSeq: string
+        hasMore: boolean
+        joinAfterSeq?: string | null
+        hasHistoryStartSeqField?: boolean
+        historyStartSeq?: string | null
+      }
     ): void => {
       const currentUserId = getCurrentUserId()
       const boundedMerged = filterMessagesAfterJoinBoundary(merged, options.joinAfterSeq)
@@ -229,7 +246,40 @@ export const useV2ChatStore = defineStore(
         nextHiddenSenders.delete(sid)
       }
 
-      if (incoming.length > 0) {
+      if (options.hasHistoryStartSeqField === true) {
+        // 新版服务端显式返回 historyStartSeq（十进制串或 null）：仅对被连续扫描覆盖的 [provenLower, pageUpper] 区间推断对称屏蔽
+        const joinBoundary = parseSeqBigInt(normalizeJoinAfterSeq(options.joinAfterSeq))
+        const provenLower = parsePositiveSeqBigIntOrNull(options.historyStartSeq)
+        const roomLast = parsePositiveSeqBigIntOrNull(options.roomLastSeq)
+        let pageUpper: bigint | null = null
+        if (options.beforeSeq) {
+          const beforeVal = parsePositiveSeqBigIntOrNull(options.beforeSeq)
+          if (beforeVal !== null && beforeVal > 1n && roomLast !== null) {
+            const candidateUpper = beforeVal - 1n
+            pageUpper = candidateUpper > roomLast ? roomLast : candidateUpper
+          }
+        } else {
+          pageUpper = roomLast
+        }
+
+        if (
+          pageUpper !== null &&
+          pageUpper > joinBoundary &&
+          provenLower !== null &&
+          provenLower > joinBoundary &&
+          provenLower <= pageUpper
+        ) {
+          for (const msg of boundedMerged) {
+            const seq = parseSeqBigInt(msg.seq)
+            if (seq >= provenLower && seq <= pageUpper && !incomingIds.has(msg.messageId)) {
+              nextHiddenMsgs.add(msg.messageId)
+              if (msg.senderId && msg.senderId !== currentUserId) {
+                nextHiddenSenders.add(msg.senderId)
+              }
+            }
+          }
+        }
+      } else if (incoming.length > 0) {
         const lowerStr = minSeq(incoming)
         const latestIncomingSeq = incoming[incoming.length - 1]?.seq ?? '0'
         const upperStr = options.beforeSeq ? null : maxSeq(options.roomLastSeq || '0', latestIncomingSeq)
@@ -1082,11 +1132,15 @@ export const useV2ChatStore = defineStore(
               void aiclawStore.syncRoomTaskStatuses(roomId, candidateIds, epoch).catch(() => {})
             }
           }
+          const hasHistoryStartSeqField =
+            Object.hasOwn(resp.data, 'historyStartSeq') && resp.data.historyStartSeq !== undefined
           reconcileServerVisibilityWindow(roomId, merged, incoming, {
             beforeSeq: options.beforeSeq,
             roomLastSeq: resp.data.roomLastSeq || '0',
             hasMore: Boolean(resp.data.hasMore),
-            joinAfterSeq: effectiveJoinAfterSeq
+            joinAfterSeq: effectiveJoinAfterSeq,
+            hasHistoryStartSeqField,
+            historyStartSeq: hasHistoryStartSeqField ? resp.data.historyStartSeq : undefined
           })
 
           // Must-fix 3 + T03 软裁剪保护 + joinAfterSeq 边界保护：

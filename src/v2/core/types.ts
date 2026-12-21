@@ -257,6 +257,8 @@ export interface RoomMessagesPageDto {
   messages: ServerMessageDto[]
   activeRuns: ActiveRunSummaryDto[]
   hasMore: boolean
+  /** 服务端本次分页从当前页上界向下连续完整扫描覆盖到的最低 seq；空窗/上界缺口为 null；旧版服务端可省略 */
+  historyStartSeq?: string | null
 }
 
 export interface ReadPositionResponseDto {
