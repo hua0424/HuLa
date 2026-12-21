@@ -134,7 +134,7 @@ describe('v2 #541 M2 Group Chat, Preferences, Notifications, Attachments & Soft-
     platform.mockControls!.setHttpHandler((req) => {
       recordedBodies.push({ method: req.method, path: req.path, body: req.body })
       if (req.method === 'GET' && req.path === '/api/v2/rooms') {
-        return { items: currentRooms, nextCursor: null }
+        return { items: currentRooms, nextCursor: null, aiclawMode: 'ALL' }
       }
       if (req.method === 'POST' && req.path === '/api/v2/rooms/groups') {
         const body = req.body as { name: string; avatarUrl?: string }

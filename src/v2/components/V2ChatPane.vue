@@ -2,11 +2,11 @@
   <section
     class="flex flex-col h-full min-h-0 bg-#f8fafc relative"
     data-testid="v2-chat-pane"
-    @dragover.prevent="isDragOver = true"
+    @dragover.prevent="handleDragOver"
     @dragleave.prevent="isDragOver = false"
     @drop.prevent="handleDropFiles">
     <div
-      v-if="isDragOver && room"
+      v-if="isDragOver && room && canUploadAttachment"
       class="absolute inset-0 z-20 bg-#2563eb/12 border-2 border-dashed border-#2563eb flex items-center justify-center pointer-events-none"
       data-testid="v2-chat-drop-overlay">
       <span class="px-14px py-8px rounded-8px bg-#ffffff text-#1d4ed8 text-13px font-600 shadow-sm">
@@ -361,7 +361,7 @@
 
         <!-- 待引用消息预览条 -->
         <div
-          v-if="activeReplyTarget"
+          v-if="activeReplyTarget && !isAiclawDirectOff"
           class="flex items-center justify-between gap-8px px-8px py-5px rounded-6px bg-#f3f4f6 text-12px text-#374151"
           data-testid="v2-composer-reply-bar">
           <span class="truncate">
@@ -415,9 +415,17 @@
           {{ sendError || localError }}
         </div>
 
+        <div
+          v-if="isAiclawDirectOff"
+          class="px-10px py-8px rounded-8px bg-#fef3c7 text-#92400e text-12px border border-solid border-#fcd34d"
+          data-testid="v2-aiclaw-policy-banner">
+          当前策略已暂停向 AIClaw 发送新消息，仍可查看历史消息与既有附件。
+        </div>
+
         <!-- 附件与 @ 工具栏 -->
-        <div class="flex items-center gap-6px">
+        <div v-if="canUploadAttachment || room.roomType === 'GROUP'" class="flex items-center gap-6px">
           <button
+            v-if="canUploadAttachment"
             type="button"
             class="px-8px py-3px rounded-6px border border-solid border-#d1d5db bg-#ffffff text-11px text-#374151 cursor-pointer"
             data-testid="v2-composer-pick-image"
@@ -426,6 +434,7 @@
             图片
           </button>
           <button
+            v-if="canUploadAttachment"
             type="button"
             class="px-8px py-3px rounded-6px border border-solid border-#d1d5db bg-#ffffff text-11px text-#374151 cursor-pointer"
             data-testid="v2-composer-pick-file"
@@ -444,12 +453,16 @@
           </button>
         </div>
 
-        <div class="flex items-end gap-8px">
+        <div v-if="!isAiclawDirectOff" class="flex items-end gap-8px">
           <textarea
             v-model="draft"
             rows="2"
             class="flex-1 resize-none rounded-8px border border-solid border-#d1d5db p-8px text-13px text-#111827 bg-#ffffff box-border outline-none"
-            placeholder="输入消息（Enter 发送，Shift+Enter 换行；支持粘贴或拖放图片/文件）"
+            :placeholder="
+              canUploadAttachment
+                ? '输入消息（Enter 发送，Shift+Enter 换行；支持粘贴或拖放图片/文件）'
+                : '输入消息（Enter 发送，Shift+Enter 换行）'
+            "
             data-testid="v2-composer-input"
             aria-label="消息输入框"
             @compositionstart="imeGuard.onCompositionStart()"
@@ -480,6 +493,8 @@ import { isSeqAfterJoinBoundary, resolveQuotedMessagePreview } from '@/v2/core/s
 import { describeAiclawTaskState, type V2AiclawTaskEntry, type V2RoomBusyEntry } from '@/v2/core/stores/aiclaw'
 import type { V2InFlightUpload } from '@/v2/core/stores/chat'
 import {
+  AICLAW_POLICY_DENIED_FALLBACK,
+  type AiclawMode,
   type AttachmentMessageBody,
   isAiclawRefreshableTask,
   isAttachmentMessageBody,
@@ -508,6 +523,8 @@ const props = defineProps<{
   inFlightUploads?: V2InFlightUpload[]
   tasksByMessageId?: Record<string, V2AiclawTaskEntry[]>
   busyRuns?: V2RoomBusyEntry[]
+  aiclawMode?: AiclawMode
+  aiclawInstanceIds?: string[]
   nowMs?: number
 }>()
 
@@ -648,6 +665,9 @@ const roomUploads = computed(() => {
   return props.inFlightUploads.filter((u) => u.roomId === props.room!.roomId)
 })
 
+const effectiveAiclawMode = computed<AiclawMode>(() => props.aiclawMode ?? 'DIRECT_ONLY')
+const ownedAiclawIdSet = computed(() => new Set(props.aiclawInstanceIds ?? []))
+
 const membersByUserId = computed<Record<string, RoomMemberDto>>(() => {
   const map: Record<string, RoomMemberDto> = {}
   for (const m of props.members ?? []) {
@@ -656,8 +676,28 @@ const membersByUserId = computed<Record<string, RoomMemberDto>>(() => {
   return map
 })
 
+const isPositiveAiclawUser = (userId: string | null | undefined, user?: PublicUser | null): boolean => {
+  if (!userId) return false
+  if (user?.accountType === 'AICLAW') return true
+  if (props.usersById?.[userId]?.accountType === 'AICLAW') return true
+  if (membersByUserId.value[userId]?.user.accountType === 'AICLAW') return true
+  return ownedAiclawIdSet.value.has(userId)
+}
+
+const isDirectAiclawRoom = computed(() => {
+  if (!props.room || props.room.roomType !== 'DIRECT' || !props.room.peerUserId) return false
+  return isPositiveAiclawUser(props.room.peerUserId, props.room.peerUser)
+})
+
+const isAiclawDirectOff = computed(() => isDirectAiclawRoom.value && effectiveAiclawMode.value === 'OFF')
+const canUploadAttachment = computed(() => !(isDirectAiclawRoom.value && effectiveAiclawMode.value !== 'ALL'))
+
 const mentionableMembers = computed(() => {
-  return (props.members ?? []).filter((m) => m.userId !== props.currentUserId && !blockedSet.value.has(m.userId))
+  return (props.members ?? []).filter((m) => {
+    if (m.userId === props.currentUserId || blockedSet.value.has(m.userId)) return false
+    if (effectiveAiclawMode.value !== 'ALL' && isPositiveAiclawUser(m.userId, m.user)) return false
+    return true
+  })
 })
 
 const timelineByMessageId = computed<Record<string, V2TimelineItem>>(() => {
@@ -709,11 +749,13 @@ const isRetryableOutboxError = (errorCode: string | null): boolean => {
     errorCode !== 'SEND_KEY_CONFLICT' &&
     errorCode !== 'ATTACHMENT_ALREADY_BOUND' &&
     errorCode !== 'ATTACHMENT_EXPIRED' &&
-    errorCode !== 'USER_NOT_FOUND'
+    errorCode !== 'USER_NOT_FOUND' &&
+    errorCode !== 'AICLAW_POLICY_DENIED'
   )
 }
 
 const formatOutboxError = (errorCode: string | null): string => {
+  if (errorCode === 'AICLAW_POLICY_DENIED') return AICLAW_POLICY_DENIED_FALLBACK
   if (errorCode === 'SEND_KEY_CONFLICT') return '发送键冲突 (409 SEND_KEY_CONFLICT)'
   if (errorCode === 'SEND_IN_PROGRESS') return '消息正在处理中，请稍后重试 (503 SEND_IN_PROGRESS)'
   if (errorCode === 'MESSAGE_CACHE_UNAVAILABLE') return '消息缓存暂不可用，请稍后重试 (503 MESSAGE_CACHE_UNAVAILABLE)'
@@ -1021,8 +1063,24 @@ const removeMention = (userId: string) => {
   selectedMentions.value = selectedMentions.value.filter((id) => id !== userId)
 }
 
+const getDirectAttachmentBlockedError = (): string => {
+  return isAiclawDirectOff.value
+    ? '当前策略已暂停向 AIClaw 发送消息或附件（AICLAW_POLICY_DENIED）'
+    : '当前策略仅支持向 AIClaw 发送文本消息，暂不支持上传图片或文件（AICLAW_POLICY_DENIED）'
+}
+
+const handleDragOver = () => {
+  if (canUploadAttachment.value) {
+    isDragOver.value = true
+  }
+}
+
 const pickAndUpload = async (accept: 'image' | 'file') => {
   if (!props.room) return
+  if (!canUploadAttachment.value) {
+    localError.value = getDirectAttachmentBlockedError()
+    return
+  }
   localError.value = null
   try {
     const ctx = getV2CoreContext()
@@ -1072,6 +1130,10 @@ const handlePasteFiles = (event: ClipboardEvent) => {
   const files = event.clipboardData?.files
   if (!files || files.length === 0) return
   event.preventDefault()
+  if (!canUploadAttachment.value) {
+    localError.value = getDirectAttachmentBlockedError()
+    return
+  }
   dispatchWebFiles(files)
 }
 
@@ -1079,10 +1141,15 @@ const handleDropFiles = (event: DragEvent) => {
   isDragOver.value = false
   const files = event.dataTransfer?.files
   if (!files || files.length === 0) return
+  if (!canUploadAttachment.value) {
+    localError.value = getDirectAttachmentBlockedError()
+    return
+  }
   dispatchWebFiles(files)
 }
 
 const submitDraft = () => {
+  if (isAiclawDirectOff.value) return
   const text = draft.value
   if (!text.trim()) return
   const inReplyTo = activeReplyTarget.value?.messageId ?? undefined

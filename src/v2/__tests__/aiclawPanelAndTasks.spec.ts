@@ -962,7 +962,7 @@ describe('v2 #545 AiclawPanel, Task Status, Group Busy, Manual Refresh & Safe Ma
 
     platform.mockControls!.setHttpHandler((req) => {
       if (req.method === 'GET' && req.path === '/api/v2/rooms') {
-        return { items: [directRoom, groupRoom], nextCursor: null }
+        return { items: [directRoom, groupRoom], nextCursor: null, aiclawMode: 'ALL' }
       }
       if (req.method === 'POST' && req.path === '/api/v2/users/batch') {
         return {

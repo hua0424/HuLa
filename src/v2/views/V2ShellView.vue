@@ -123,6 +123,8 @@
             :in-flight-uploads="allInFlightUploads"
             :tasks-by-message-id="activeRoomTasksByMessage"
             :busy-runs="activeRoomBusyRuns"
+            :aiclaw-mode="chatStore.aiclawMode"
+            :aiclaw-instance-ids="ownedAiclawIds"
             @send="handleSend"
             @upload-file="handleUploadFile"
             @cancel-upload="chatStore.cancelUpload"
@@ -136,6 +138,7 @@
         <V2RoomSettingsPanel
           v-if="settingsOpen && chatStore.activeRoom"
           :room="chatStore.activeRoom"
+          :aiclaw-mode="chatStore.aiclawMode"
           @close="settingsOpen = false"
           @left-room="settingsOpen = false" />
       </main>
@@ -170,6 +173,7 @@
           v-if="activeTab === 'chat' && chatStore.activeRoom && settingsOpen"
           class="w-full border-l-0"
           :room="chatStore.activeRoom"
+          :aiclaw-mode="chatStore.aiclawMode"
           @close="settingsOpen = false"
           @left-room="settingsOpen = false" />
         <V2ChatPane
@@ -187,6 +191,8 @@
           :in-flight-uploads="allInFlightUploads"
           :tasks-by-message-id="activeRoomTasksByMessage"
           :busy-runs="activeRoomBusyRuns"
+          :aiclaw-mode="chatStore.aiclawMode"
+          :aiclaw-instance-ids="ownedAiclawIds"
           @back="handleMobileBack"
           @send="handleSend"
           @upload-file="handleUploadFile"
@@ -287,6 +293,7 @@ import { useV2AiclawStore } from '@/v2/core/stores/aiclaw'
 import { useV2ChatStore } from '@/v2/core/stores/chat'
 import { useV2ContactsStore } from '@/v2/core/stores/contacts'
 import { useV2SessionStore } from '@/v2/core/stores/session'
+import { formatAiclawPolicyDeniedError } from '@/v2/core/types'
 import type { PickedFile } from '@/v2/platform/contracts/file'
 import { V2HttpError } from '@/v2/platform/contracts/http'
 import type { WebStoragePort } from '@/v2/platform/web/webStoragePort'
@@ -325,6 +332,7 @@ const allInFlightUploads = computed(() => Object.values(chatStore.inFlightUpload
 const activeRoomBlockedUserIds = computed(() => chatStore.getEffectiveBlockedUserIds(chatStore.activeRoomId))
 const activeRoomTasksByMessage = computed(() => aiclawStore.getTasksByMessageForRoom(chatStore.activeRoomId))
 const activeRoomBusyRuns = computed(() => aiclawStore.getBusyRunsForRoom(chatStore.activeRoomId))
+const ownedAiclawIds = computed(() => aiclawStore.instances.map((item) => item.aiclawId))
 
 // 401 失效 / SESSION_REVOKED 自动回退到登录页（Windows 桌面端由 tauriAuthPort 统一单飞切窗，不在 home 窗内路由跳转）
 watch(
@@ -468,17 +476,23 @@ const handleCreateGroup = async (input: { name: string; avatarFile?: PickedFile 
   }
 }
 
+const formatSendError = (error: unknown): string => {
+  if (error instanceof V2HttpError && error.status === 403 && error.code === 'AICLAW_POLICY_DENIED') {
+    return formatAiclawPolicyDeniedError(error.message)
+  }
+  if (error instanceof V2HttpError && error.status === 404 && error.code === 'USER_NOT_FOUND') {
+    return '该 Aiclaw 实例已停用或已删除，无法发送消息 (404 USER_NOT_FOUND)'
+  }
+  return error instanceof Error ? error.message : String(error)
+}
+
 const handleSend = async (text: string, meta?: { inReplyTo?: string | null; mentions?: string[] }) => {
   if (!chatStore.activeRoomId) return
   sendError.value = null
   try {
     await chatStore.sendTextMessage(chatStore.activeRoomId, text, meta)
   } catch (error) {
-    if (error instanceof V2HttpError && error.status === 404 && error.code === 'USER_NOT_FOUND') {
-      sendError.value = '该 Aiclaw 实例已停用或已删除，无法发送消息 (404 USER_NOT_FOUND)'
-      return
-    }
-    sendError.value = error instanceof Error ? error.message : String(error)
+    sendError.value = formatSendError(error)
   }
 }
 
@@ -512,7 +526,7 @@ const handleUploadFile = async (payload: {
     })
   } catch (error) {
     if (error instanceof Error && error.name === 'AbortError') return
-    sendError.value = error instanceof Error ? error.message : String(error)
+    sendError.value = formatSendError(error)
   }
 }
 
@@ -522,7 +536,7 @@ const handleRetry = async (clientMessageId: string) => {
   try {
     await chatStore.retryOutboxMessage(chatStore.activeRoomId, clientMessageId)
   } catch (error) {
-    sendError.value = error instanceof Error ? error.message : String(error)
+    sendError.value = formatSendError(error)
   }
 }
 
