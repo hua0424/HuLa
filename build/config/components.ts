@@ -13,7 +13,7 @@ export const isMobileUIPlatform = (platform?: string) => {
 
 /** 根据平台返回自动导入插件需要扫描的组件目录 */
 export const getComponentsDirs = (_platform?: string) => {
-  return ['src/v2/components']
+  return ['src/components']
 }
 
 /** 按平台选择对应的组件类型声明文件路径 */
