@@ -2,29 +2,28 @@
 
 ## Stack
 
-- Tauri v2 + Rust
-- Vue 3 (Composition API) + Vite 7 + TypeScript
-- Pinia + pinia-plugin-persistedstate + pinia-shared-state
+- Tauri v2 + Rust (edition 2024)
+- Vue 3 (Composition API, `<script setup>`) + Vite 7 + TypeScript
+- Pinia (setup stores; V2 stores opt out of persistence via `createV2StoreOptions()`)
+- Vue Router (preserving `/v2/login`, `/v2/chat`, gated `/v2/diagnostics`)
 - UnoCSS + Sass
-- Naive UI (desktop), Vant (mobile)
-- SeaORM + SQLite (SQLCipher)
-- vue-i18n
+- SeaORM + bundled SQLite (`libsqlite3-sys`, unencrypted local DB `aichat_v2.sqlite` isolated per deployment and account)
+- `dompurify` + `crypto-js`
 
 ## Repo Layout
 
 - `src/` frontend source
-  - `views/`, `components/`, `layout/`, `services/`, `stores/`, `hooks/`, `router/`, `utils/`
-  - `mobile/` for mobile views/components/layout
+  - `views/`, `components/`, `config/`, `core/` (including `core/stores/`), `platform/` (`contracts/`, `native/`, `web/`, `mock/`), `router/`, `stores/`, `styles/`, `typings/`, `__tests__/`
 - `src-tauri/` Rust backend
-  - `src/` application logic, commands, desktop/mobile modules
-  - `entity/` SeaORM entities
-  - `migration/` SeaORM migrations
-- `tauri-plugin-hula/` local Tauri plugin
+  - `src/` application entry (`lib.rs`, `main.rs`), core modules (`session.rs`, `scope.rs`, `storage.rs`, `http.rs`, `ws.rs`, `file.rs`, `network_log.rs`, `diagnostics.rs`), platform modules (`common/`, `desktops/`, `mobiles/`, `utils/`, `webview_helper/`)
+  - `entity/` SeaORM/serde record models (`src/models.rs`, re-exported at crate root `entity::*`)
+  - `migration/` SeaORM SQLite migrations (`src/lib.rs` `V2Migrator`, `src/m20261210_000001_v2_init.rs`, `src/m20261212_000002_v2_room_join_after_seq.rs`)
+  - `capabilities/`, `configuration/`, `gen/` (`android/`, `apple/`, `schemas/`), `icons/`, `tray/`
+- `tauri-plugin-hula/` local Tauri mobile plugin (retained)
 
 ## Aliases
 
 - `@/` -> `src/`
-- `#/` -> `src/mobile/`
 - `~/` -> repo root
 
 ## Conventions
@@ -34,12 +33,13 @@
 - Prefer UnoCSS utilities; use `src/styles/scss/global/variable.scss` for shared tokens.
 - Use `storeToRefs` when destructuring Pinia state.
 - Do not change `.rules` unless asked.
-- Do not add secrets to tracked files; use `.env.local`.
+- Do not add secrets to tracked files; use `.env.local` or git-ignored `src-tauri/configuration/local.yaml`.
 
 ## Common Files
 
 - Router: `src/router/index.ts`
-- Tauri command enum: `src/enums/index.ts` (`TauriCommand`)
-- Frontend command wrappers: `src/services/tauriCommand.ts`
-- Tauri invoke helpers: `src/utils/TauriInvokeHandler.ts`
+- Pinia entry: `src/stores/index.ts`
+- Platform container: `src/platform/index.ts` and `src/platform/runtime.ts`
+- Native invoke bridge: `src/platform/native/tauriInvoke.ts`
+- Native ports: `src/platform/native/tauri{Auth,File,Http,Storage,Window,Ws}Port.ts`
 - Theme tokens: `src/styles/scss/global/variable.scss`

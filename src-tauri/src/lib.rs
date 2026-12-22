@@ -12,11 +12,18 @@ use std::sync::Arc;
 use tauri_plugin_fs::FsExt;
 
 pub mod common;
+pub mod diagnostics;
 pub mod error;
+pub mod file;
+pub mod http;
+pub mod network_log;
+pub mod scope;
+pub mod session;
+pub mod storage;
 pub mod utils;
-pub mod v2;
 #[cfg(target_os = "ios")]
 mod webview_helper;
+pub mod ws;
 
 use crate::error::CommonError;
 
@@ -29,7 +36,7 @@ use mobiles::splash;
 #[derive(Debug)]
 pub struct AppData {
     /// V2 独立会话与隔离 SQLite/WS 管理器
-    pub v2_session: Arc<v2::session::V2SessionManager>,
+    pub v2_session: Arc<session::V2SessionManager>,
 }
 
 #[cfg(desktop)]
@@ -303,7 +310,7 @@ fn common_setup(app_handle: AppHandle) -> Result<(), Box<dyn std::error::Error>>
         fallback_log_dir = Some(app_log_dir.clone());
         startup_dirs.push(app_log_dir);
     }
-    if let Ok(v2_root) = v2::scope::resolve_v2_data_root(&app_handle) {
+    if let Ok(v2_root) = scope::resolve_v2_data_root(&app_handle) {
         if fallback_log_dir.is_none() {
             fallback_log_dir = Some(v2_root.clone());
         }
@@ -322,7 +329,7 @@ fn common_setup(app_handle: AppHandle) -> Result<(), Box<dyn std::error::Error>>
                     create_err
                 );
             }
-            v2::network_log::init_network_log_dir(log_dir);
+            network_log::init_network_log_dir(log_dir);
         }
         Err(e) => {
             tracing::warn!("Failed to resolve app_log_dir for network.log: {}", e);
@@ -338,7 +345,7 @@ fn common_setup(app_handle: AppHandle) -> Result<(), Box<dyn std::error::Error>>
     setup_logout_listener(app_handle.clone());
 
     let v2_session = Arc::new(
-        v2::session::V2SessionManager::new()
+        session::V2SessionManager::new()
             .map_err(|e| format!("Failed to initialize V2SessionManager: {e}"))?,
     );
     app_handle.manage(AppData { v2_session });
@@ -355,44 +362,44 @@ fn get_invoke_handlers() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Se
 {
     tauri::generate_handler![
         // aichat V2 原生五端口与隔离存储命令
-        v2::session::v2_session_activate,
-        v2::session::v2_session_invalidate,
-        v2::session::v2_session_get_state,
-        v2::session::v2_session_get_access_token,
-        v2::http::v2_http_request,
-        v2::ws::v2_ws_connect,
-        v2::ws::v2_ws_disconnect,
-        v2::ws::v2_ws_send,
-        v2::ws::v2_ws_get_state,
-        v2::storage::v2_storage_upsert_rooms,
-        v2::storage::v2_storage_list_rooms,
-        v2::storage::v2_storage_delete_room,
-        v2::storage::v2_storage_upsert_messages,
-        v2::storage::v2_storage_list_room_messages,
-        v2::storage::v2_storage_delete_room_messages_up_to_seq,
-        v2::storage::v2_storage_put_outbox_item,
-        v2::storage::v2_storage_remove_outbox_item,
-        v2::storage::v2_storage_list_outbox_items,
-        v2::storage::v2_storage_upsert_contacts,
-        v2::storage::v2_storage_list_contacts,
-        v2::storage::v2_storage_delete_contact,
-        v2::storage::v2_storage_replace_contacts,
-        v2::storage::v2_storage_upsert_read_position,
-        v2::storage::v2_storage_get_read_position,
-        v2::storage::v2_storage_upsert_attachment_meta,
-        v2::storage::v2_storage_get_attachment_meta,
-        v2::storage::v2_storage_get_meta,
-        v2::storage::v2_storage_set_meta,
-        v2::storage::v2_storage_delete_meta,
-        v2::file::v2_upload_multipart,
-        v2::file::v2_download_attachment,
-        v2::file::v2_cancel_transfer,
-        v2::file::v2_prepare_tmp_file_path,
-        v2::file::v2_cleanup_tmp_file,
-        v2::file::v2_resolve_local_attachment_path,
-        v2::file::v2_open_local_attachment,
-        v2::file::v2_get_account_paths,
+        session::v2_session_activate,
+        session::v2_session_invalidate,
+        session::v2_session_get_state,
+        session::v2_session_get_access_token,
+        http::v2_http_request,
+        ws::v2_ws_connect,
+        ws::v2_ws_disconnect,
+        ws::v2_ws_send,
+        ws::v2_ws_get_state,
+        storage::v2_storage_upsert_rooms,
+        storage::v2_storage_list_rooms,
+        storage::v2_storage_delete_room,
+        storage::v2_storage_upsert_messages,
+        storage::v2_storage_list_room_messages,
+        storage::v2_storage_delete_room_messages_up_to_seq,
+        storage::v2_storage_put_outbox_item,
+        storage::v2_storage_remove_outbox_item,
+        storage::v2_storage_list_outbox_items,
+        storage::v2_storage_upsert_contacts,
+        storage::v2_storage_list_contacts,
+        storage::v2_storage_delete_contact,
+        storage::v2_storage_replace_contacts,
+        storage::v2_storage_upsert_read_position,
+        storage::v2_storage_get_read_position,
+        storage::v2_storage_upsert_attachment_meta,
+        storage::v2_storage_get_attachment_meta,
+        storage::v2_storage_get_meta,
+        storage::v2_storage_set_meta,
+        storage::v2_storage_delete_meta,
+        file::v2_upload_multipart,
+        file::v2_download_attachment,
+        file::v2_cancel_transfer,
+        file::v2_prepare_tmp_file_path,
+        file::v2_cleanup_tmp_file,
+        file::v2_resolve_local_attachment_path,
+        file::v2_open_local_attachment,
+        file::v2_get_account_paths,
         #[cfg(debug_assertions)]
-        v2::diagnostics::v2_diagnostics_run_isolation_smoke,
+        diagnostics::v2_diagnostics_run_isolation_smoke,
     ]
 }

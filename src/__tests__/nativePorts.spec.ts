@@ -1,0 +1,685 @@
+import { describe, expect, it, vi } from 'vitest'
+
+const { pluginOpenPathSpy, convertFileSrcSpy } = vi.hoisted(() => ({
+  pluginOpenPathSpy: vi.fn(),
+  convertFileSrcSpy: vi.fn((filePath: string) => `asset://localhost/${encodeURIComponent(filePath)}`)
+}))
+
+vi.mock('@tauri-apps/api/core', () => ({
+  convertFileSrc: convertFileSrcSpy
+}))
+
+vi.mock('@tauri-apps/plugin-opener', () => ({
+  openPath: pluginOpenPathSpy
+}))
+
+import { SessionEpochStaleError, V2HttpError } from '@/platform/contracts/http'
+import { createTauriAuthPort } from '@/platform/native/tauriAuthPort'
+import { createTauriFilePort } from '@/platform/native/tauriFilePort'
+import { createTauriHttpPort } from '@/platform/native/tauriHttpPort'
+import type { NativeBridge } from '@/platform/native/tauriInvoke'
+import { createTauriStoragePort } from '@/platform/native/tauriStoragePort'
+import { createTauriWsPort } from '@/platform/native/tauriWsPort'
+import { createPlatformContext } from '@/platform/runtime'
+import { SessionEpochController } from '@/platform/sessionEpoch'
+
+function createFakeBridge() {
+  const listeners = new Map<string, Array<(event: { payload: any }) => void>>()
+  const invoke = vi.fn()
+  const bridge: NativeBridge = {
+    invoke: invoke as NativeBridge['invoke'],
+    listen: vi.fn(async (event: string, handler: (event: { payload: any }) => void) => {
+      const list = listeners.get(event) ?? []
+      list.push(handler)
+      listeners.set(event, list)
+      return () => {
+        const cur = listeners.get(event)
+        if (!cur) return
+        const idx = cur.indexOf(handler)
+        if (idx >= 0) cur.splice(idx, 1)
+      }
+    })
+  }
+  const emit = (event: string, payload: unknown) => {
+    for (const fn of listeners.get(event) ?? []) {
+      fn({ payload })
+    }
+  }
+  return { bridge, invoke, emit }
+}
+
+describe('v2/platform/native ports bridge', () => {
+  it('tauriHttpPort injects X-Request-Id, dedupes 401 per epoch, and rejects stale epochs', async () => {
+    const { bridge, invoke } = createFakeBridge()
+    const sessionEpoch = new SessionEpochController()
+    const epoch1 = sessionEpoch.bump('login')
+
+    const http = createTauriHttpPort({
+      apiBaseUrl: 'http://192.168.8.83:8088/api/v2',
+      sessionEpoch,
+      bridge
+    })
+
+    const onUnauthorized = vi.fn()
+    http.onUnauthorized(onUnauthorized)
+
+    invoke.mockResolvedValueOnce({
+      status: 200,
+      requestId: 'req-srv-1',
+      bodyText: JSON.stringify({ items: ['r1'] })
+    })
+    const ok = await http.request<{ items: string[] }>({
+      method: 'GET',
+      path: '/api/v2/rooms'
+    })
+    expect(ok.data.items).toEqual(['r1'])
+    expect(ok.requestId).toBe('req-srv-1')
+
+    // 同一 epoch 连续两次 401 仅单飞通知一次
+    invoke.mockResolvedValue({
+      status: 401,
+      requestId: 'req-401',
+      bodyText: JSON.stringify({ requestId: 'req-401', error: { code: 'AUTH_EXPIRED', message: 'expired' } })
+    })
+    await expect(http.request({ method: 'GET', path: '/api/v2/rooms' })).rejects.toBeInstanceOf(V2HttpError)
+    await expect(http.request({ method: 'GET', path: '/api/v2/contacts' })).rejects.toBeInstanceOf(V2HttpError)
+    expect(onUnauthorized).toHaveBeenCalledTimes(1)
+
+    // 过期 epoch 请求直接抛出 SessionEpochStaleError
+    sessionEpoch.bump('switch')
+    await expect(http.request({ method: 'GET', path: '/api/v2/rooms', sessionEpoch: epoch1 })).rejects.toBeInstanceOf(
+      SessionEpochStaleError
+    )
+  })
+
+  it('tauriStoragePort translates Rust SESSION_EPOCH_STALE into SessionEpochStaleError', async () => {
+    const { bridge, invoke } = createFakeBridge()
+    const sessionEpoch = new SessionEpochController()
+    const epoch1 = sessionEpoch.bump('login')
+    const storage = createTauriStoragePort({ sessionEpoch, bridge })
+
+    invoke.mockResolvedValueOnce('v1')
+    expect(await storage.getMeta('cursor', epoch1)).toBe('v1')
+
+    invoke.mockRejectedValueOnce(new Error('SESSION_EPOCH_STALE: expected=1, current=2'))
+    await expect(storage.setMeta('cursor', 'v2', epoch1)).rejects.toBeInstanceOf(SessionEpochStaleError)
+
+    invoke.mockResolvedValueOnce(undefined)
+    await storage.deleteContact('u_bob', epoch1)
+    expect(invoke).toHaveBeenLastCalledWith('v2_storage_delete_contact', { userId: 'u_bob', sessionEpoch: epoch1 })
+
+    invoke.mockResolvedValueOnce(undefined)
+    await storage.replaceContacts([], epoch1)
+    expect(invoke).toHaveBeenLastCalledWith('v2_storage_replace_contacts', { contacts: [], sessionEpoch: epoch1 })
+
+    invoke.mockResolvedValueOnce(undefined)
+    await storage.deleteRoomMessagesUpToSeq('r1', '3', epoch1)
+    expect(invoke).toHaveBeenLastCalledWith('v2_storage_delete_room_messages_up_to_seq', {
+      roomId: 'r1',
+      maxSeqInclusive: '3',
+      sessionEpoch: epoch1
+    })
+  })
+
+  it('tauriStoragePort.openScope validates read-only against Rust session and never implicitly re-activates or clears tokens (R2-B1)', async () => {
+    const { bridge, invoke } = createFakeBridge()
+    const sessionEpoch = new SessionEpochController()
+    const epoch1 = sessionEpoch.syncAuthoritative(1, 'rust_activate')
+    const storage = createTauriStoragePort({ sessionEpoch, bridge })
+    const dep = 'http://192.168.8.83:8088/api/v2'
+
+    // 1) 未登录/未激活 -> 拒绝 SessionEpochStaleError，严禁隐式调 v2_session_activate
+    invoke.mockResolvedValueOnce({
+      active: false,
+      sessionEpoch: 1,
+      deploymentKey: null,
+      accountId: null
+    })
+    await expect(
+      storage.openScope({ deploymentKey: dep, accountId: 'usr_a', sessionEpoch: epoch1 })
+    ).rejects.toBeInstanceOf(SessionEpochStaleError)
+
+    // 2) Rust epoch 失配 -> 拒绝 SessionEpochStaleError
+    invoke.mockResolvedValueOnce({
+      active: true,
+      sessionEpoch: 2,
+      deploymentKey: dep,
+      accountId: 'usr_a'
+    })
+    await expect(
+      storage.openScope({ deploymentKey: dep, accountId: 'usr_a', sessionEpoch: epoch1 })
+    ).rejects.toBeInstanceOf(SessionEpochStaleError)
+
+    // 3) 账号不匹配 -> 拒绝 STORAGE_SCOPE_MISMATCH
+    invoke.mockResolvedValueOnce({
+      active: true,
+      sessionEpoch: 1,
+      deploymentKey: dep,
+      accountId: 'usr_real_active'
+    })
+    await expect(
+      storage.openScope({ deploymentKey: dep, accountId: 'usr_other', sessionEpoch: epoch1 })
+    ).rejects.toThrow('STORAGE_SCOPE_MISMATCH')
+
+    // 4) 部署不匹配 -> 拒绝 STORAGE_SCOPE_MISMATCH
+    invoke.mockResolvedValueOnce({
+      active: true,
+      sessionEpoch: 1,
+      deploymentKey: 'http://other.example.com/api/v2',
+      accountId: 'usr_a'
+    })
+    await expect(storage.openScope({ deploymentKey: dep, accountId: 'usr_a', sessionEpoch: epoch1 })).rejects.toThrow(
+      'STORAGE_SCOPE_MISMATCH'
+    )
+
+    // 5) 完全匹配 -> 成功返回，全程零调用 v2_session_activate
+    invoke.mockResolvedValueOnce({
+      active: true,
+      sessionEpoch: 1,
+      deploymentKey: 'HTTP://192.168.8.83:8088/api/v2/',
+      accountId: 'usr_a'
+    })
+    await expect(
+      storage.openScope({ deploymentKey: dep, accountId: 'usr_a', sessionEpoch: epoch1 })
+    ).resolves.toBeUndefined()
+
+    const calledCommands = invoke.mock.calls.map(([cmd]) => cmd)
+    expect(calledCommands).not.toContain('v2_session_activate')
+    expect(calledCommands.every((cmd) => cmd === 'v2_session_get_state')).toBe(true)
+  })
+
+  it('tauriWsPort enforces PR #549 SERVER_DRAINING, CONNECTION_REPLACED, SESSION_REVOKED and 2-retry WS_AUTH_FAILED', async () => {
+    vi.useFakeTimers()
+    try {
+      const { bridge, invoke, emit } = createFakeBridge()
+      const sessionEpoch = new SessionEpochController()
+      const epoch1 = sessionEpoch.bump('login')
+      let ticketSeq = 0
+
+      const http = {
+        request: vi.fn(async () => {
+          ticketSeq += 1
+          return {
+            data: { ticket: `t_${ticketSeq}`, expiresAt: '2026-12-10T02:00:00.000Z' },
+            requestId: 'r',
+            status: 200
+          }
+        }),
+        onUnauthorized: vi.fn(() => () => {})
+      } as unknown as import('@/platform/contracts/http').HttpPort
+      invoke.mockResolvedValue(undefined)
+      const onSessionRevoked = vi.fn()
+
+      const ws = createTauriWsPort({
+        wsUrl: 'ws://192.168.8.83:8088/ws/chat',
+        http,
+        sessionEpoch,
+        bridge,
+        onSessionRevoked,
+        authRetryBackoffMs: () => 10
+      })
+
+      await ws.connect(epoch1)
+      expect(ticketSeq).toBe(1)
+
+      // 连续 2 次 WS_AUTH_FAILED 重取票；第 3 次耗尽停止自动尝试
+      emit('v2-ws-frame', {
+        epoch: epoch1,
+        frame: { v: 2, type: 'ws.error', payload: { code: 'WS_AUTH_FAILED', message: 'bad', fatal: true } }
+      })
+      emit('v2-ws-closed', { epoch: epoch1, code: 1008, reason: 'auth failed' })
+      await vi.advanceTimersByTimeAsync(15)
+      expect(ticketSeq).toBe(2)
+
+      emit('v2-ws-frame', {
+        epoch: epoch1,
+        frame: { v: 2, type: 'ws.error', payload: { code: 'WS_AUTH_FAILED', message: 'bad', fatal: true } }
+      })
+      emit('v2-ws-closed', { epoch: epoch1, code: 1008, reason: 'auth failed' })
+      await vi.advanceTimersByTimeAsync(15)
+      expect(ticketSeq).toBe(3)
+
+      // 2 次重试已耗尽，再次失败不再重取票
+      emit('v2-ws-frame', {
+        epoch: epoch1,
+        frame: { v: 2, type: 'ws.error', payload: { code: 'WS_AUTH_FAILED', message: 'bad', fatal: true } }
+      })
+      emit('v2-ws-closed', { epoch: epoch1, code: 1008, reason: 'auth failed' })
+      await vi.advanceTimersByTimeAsync(50)
+      expect(ticketSeq).toBe(3)
+      expect(ws.getState()).toBe('DISCONNECTED')
+
+      // 重新连接并收到 ws.ready 后清零计数，再测 SERVER_DRAINING 与 SESSION_REVOKED
+      await ws.connect(epoch1)
+      expect(ticketSeq).toBe(4)
+      emit('v2-ws-frame', { epoch: epoch1, frame: { v: 2, type: 'ws.ready', payload: { heartbeatIntervalMs: 25000 } } })
+      emit('v2-ws-state', { epoch: epoch1, state: 'READY' })
+      expect(ws.getState()).toBe('READY')
+
+      emit('v2-ws-frame', {
+        epoch: epoch1,
+        frame: { v: 2, type: 'ws.reconnect', payload: { reason: 'SERVER_DRAINING', retryAfterMs: 20 } }
+      })
+      expect(ws.getState()).toBe('RECONNECTING')
+      await vi.advanceTimersByTimeAsync(25)
+      expect(ticketSeq).toBe(5)
+
+      emit('v2-ws-frame', {
+        epoch: epoch1,
+        frame: { v: 2, type: 'ws.reconnect', payload: { reason: 'SESSION_REVOKED' } }
+      })
+      expect(ws.getState()).toBe('DISCONNECTED')
+      expect(onSessionRevoked).toHaveBeenCalledWith('SESSION_REVOKED', epoch1)
+      await vi.advanceTimersByTimeAsync(50)
+      expect(ticketSeq).toBe(5)
+
+      // 显式 disconnect 与 epoch 切号均携带对应 sessionEpoch 参数传给 Rust v2_ws_disconnect
+      invoke.mockClear()
+      await ws.connect(epoch1)
+      await ws.disconnect()
+      expect(invoke).toHaveBeenCalledWith('v2_ws_disconnect', { sessionEpoch: epoch1 })
+
+      invoke.mockClear()
+      await ws.connect(epoch1)
+      sessionEpoch.bump('switch_account')
+      expect(invoke).toHaveBeenCalledWith('v2_ws_disconnect', { sessionEpoch: epoch1 })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('tauriAuthPort syncs Rust authoritative epoch atomically and invalidates before switching Windows login', async () => {
+    const { bridge, invoke } = createFakeBridge()
+    const sessionEpoch = new SessionEpochController()
+    const runtime = createPlatformContext('tauri-windows')
+    const events: string[] = []
+    const epochChanges: number[] = []
+    sessionEpoch.onChange((epoch) => epochChanges.push(epoch))
+
+    let rustActive = false
+    let rustEpoch = 0
+    invoke.mockImplementation(async (cmd: string, args?: any) => {
+      if (cmd === 'v2_http_request') {
+        return {
+          status: 200,
+          requestId: 'req-login',
+          bodyText: JSON.stringify({
+            account: { id: 'usr_win_1', username: 'winuser', displayName: 'Win', avatarUrl: null },
+            sessionId: 'sess_w1',
+            expiresAt: '2026-12-11T00:00:00.000Z',
+            accessToken: 'tok_win_1'
+          })
+        }
+      }
+      if (cmd === 'v2_session_activate') {
+        rustActive = true
+        rustEpoch = 5
+        return {
+          active: true,
+          sessionEpoch: rustEpoch,
+          deploymentKey: 'http://192.168.8.83:8088/api/v2',
+          accountId: 'usr_win_1',
+          sessionId: 'sess_w1',
+          apiBaseUrl: 'http://192.168.8.83:8088/api/v2'
+        }
+      }
+      if (cmd === 'v2_session_invalidate') {
+        events.push(`rust_invalidate:${String(args?.expectedEpoch)}`)
+        if (rustActive && (args?.expectedEpoch === undefined || args?.expectedEpoch === rustEpoch)) {
+          rustActive = false
+          rustEpoch += 1
+        }
+        return rustEpoch
+      }
+      return null
+    })
+
+    const http = createTauriHttpPort({
+      apiBaseUrl: 'http://192.168.8.83:8088/api/v2',
+      sessionEpoch,
+      bridge
+    })
+    const ws = {
+      getState: () => 'DISCONNECTED' as const,
+      connect: vi.fn(async () => {}),
+      disconnect: vi.fn(async () => {
+        events.push('ws_disconnect')
+      }),
+      send: vi.fn(async () => {}),
+      onFrame: vi.fn(() => () => {}),
+      onStateChange: vi.fn(() => () => {})
+    }
+    const windowPort = {
+      openHomeAndCloseLogin: vi.fn(async () => {}),
+      openLoginAndCloseHome: vi.fn(async () => {
+        events.push('window_open_login')
+      })
+    }
+
+    const auth = createTauriAuthPort({
+      deploymentKey: 'http://192.168.8.83:8088/api/v2',
+      apiBaseUrl: 'http://192.168.8.83:8088/api/v2',
+      runtime,
+      sessionEpoch,
+      http,
+      ws,
+      window: windowPort,
+      bridge
+    })
+
+    await auth.login({ username: 'winuser', password: 'secret' })
+    // Rust 权威返回 epoch=5 时一步原子同步，不产生 1,2,3,4 中间漂移事件
+    expect(sessionEpoch.current).toBe(5)
+    expect(epochChanges).toEqual([5])
+
+    events.length = 0
+    await auth.logout('kicked')
+    expect(sessionEpoch.current).toBe(6)
+    expect(events).toEqual(['ws_disconnect', 'rust_invalidate:5', 'window_open_login'])
+
+    // 重复登出幂等：Rust 返回相同权威 epoch=6，TS 绝不虚构递增为 7
+    await auth.logout('expired')
+    expect(sessionEpoch.current).toBe(6)
+    expect(epochChanges).toEqual([5, 6])
+  })
+
+  it('tauriAuthPort sends uppercase WINDOWS/ANDROID clientType and activates/invalidates Rust V2SessionManager', async () => {
+    const { bridge, invoke } = createFakeBridge()
+    const sessionEpoch = new SessionEpochController()
+    const runtime = createPlatformContext('tauri-android')
+
+    invoke.mockImplementation(async (cmd: string, args: any) => {
+      if (cmd === 'v2_http_request') {
+        expect(args.input.body.clientType).toBe('ANDROID')
+        return {
+          status: 200,
+          requestId: 'req-login',
+          bodyText: JSON.stringify({
+            account: { id: 'usr_non_num_9', username: 'alice', displayName: 'Alice', avatarUrl: null },
+            sessionId: 'sess_9',
+            expiresAt: '2026-12-11T00:00:00.000Z',
+            accessToken: 'tok_android_9'
+          })
+        }
+      }
+      if (cmd === 'v2_session_activate') {
+        return {
+          active: true,
+          sessionEpoch: 1,
+          deploymentKey: 'http://192.168.8.83:8088/api/v2',
+          accountId: 'usr_non_num_9',
+          sessionId: 'sess_9',
+          apiBaseUrl: 'http://192.168.8.83:8088/api/v2'
+        }
+      }
+      if (cmd === 'v2_session_get_access_token') {
+        return 'tok_android_9'
+      }
+      if (cmd === 'v2_session_invalidate') {
+        return 2
+      }
+      return null
+    })
+
+    const http = createTauriHttpPort({
+      apiBaseUrl: 'http://192.168.8.83:8088/api/v2',
+      sessionEpoch,
+      bridge
+    })
+    const ws = {
+      getState: () => 'DISCONNECTED' as const,
+      connect: vi.fn(async () => {}),
+      disconnect: vi.fn(async () => {}),
+      send: vi.fn(async () => {}),
+      onFrame: vi.fn(() => () => {}),
+      onStateChange: vi.fn(() => () => {})
+    }
+    const windowPort = {
+      openHomeAndCloseLogin: vi.fn(async () => {}),
+      openLoginAndCloseHome: vi.fn(async () => {})
+    }
+
+    const auth = createTauriAuthPort({
+      deploymentKey: 'http://192.168.8.83:8088/api/v2',
+      apiBaseUrl: 'http://192.168.8.83:8088/api/v2',
+      runtime,
+      sessionEpoch,
+      http,
+      ws,
+      window: windowPort,
+      bridge
+    })
+
+    const session = await auth.login({ username: 'alice', password: 'secret' })
+    expect(session.account.id).toBe('usr_non_num_9')
+    expect(session.clientType).toBe('ANDROID')
+    expect(await auth.getAccessToken()).toBe('tok_android_9')
+    expect(auth.getCsrfToken()).toBeNull()
+
+    await auth.logout('user')
+    expect(auth.getSession()).toBeNull()
+    expect(sessionEpoch.current).toBe(2)
+  })
+
+  it('tauriFilePort enforces 1..50MiB bounds, forwards expectedSha256/transferId, cancels on AbortSignal, and maps 410/404/503', async () => {
+    const { bridge, invoke } = createFakeBridge()
+    const sessionEpoch = new SessionEpochController()
+    const epoch1 = sessionEpoch.bump('login')
+    const storage = createTauriStoragePort({ sessionEpoch, bridge })
+
+    const filePort = createTauriFilePort({
+      apiBaseUrl: 'http://192.168.8.83:8088/api/v2',
+      runtime: createPlatformContext('tauri-windows'),
+      sessionEpoch,
+      storage,
+      bridge
+    })
+
+    // 0 B / > 50 MiB 直接在前端拦截
+    await expect(
+      filePort.uploadRoomAttachment({
+        roomId: 'r1',
+        file: {
+          id: 'f0',
+          name: 'empty.bin',
+          mimeType: 'application/octet-stream',
+          byteSize: 0,
+          nativePath: 'C:/a.bin'
+        },
+        sessionEpoch: epoch1
+      })
+    ).rejects.toMatchObject({ status: 400, code: 'INVALID_ARGUMENT' })
+
+    await expect(
+      filePort.uploadRoomAttachment({
+        roomId: 'r1',
+        file: {
+          id: 'fbig',
+          name: 'big.bin',
+          mimeType: 'application/octet-stream',
+          byteSize: 52_428_801,
+          nativePath: 'C:/big.bin'
+        },
+        sessionEpoch: epoch1
+      })
+    ).rejects.toMatchObject({ status: 413, code: 'ATTACHMENT_TOO_LARGE' })
+
+    // 下载 410 / 404 / 503 映射并透传 expectedSha256 + transferId
+    invoke.mockResolvedValueOnce({
+      status: 410,
+      requestId: 'req-410',
+      localPath: null,
+      relPath: null,
+      byteSize: 0,
+      sha256: null,
+      errorBody: JSON.stringify({ requestId: 'req-410', error: { code: 'ATTACHMENT_EXPIRED', message: 'expired' } })
+    })
+    await expect(
+      filePort.resolveAttachmentPreviewUrl({
+        attachmentId: 'att_exp',
+        roomId: 'r1',
+        fileName: 'pic.png',
+        contentType: 'image/png',
+        expectedSha256: 'a'.repeat(64),
+        sessionEpoch: epoch1
+      })
+    ).rejects.toMatchObject({ status: 410, code: 'ATTACHMENT_EXPIRED' })
+
+    const dlCall = invoke.mock.calls.find(([cmd]) => cmd === 'v2_download_attachment')
+    expect(dlCall?.[1]?.input?.expectedSha256).toBe('a'.repeat(64))
+    expect(typeof dlCall?.[1]?.input?.transferId).toBe('string')
+
+    // AbortSignal 中断上传触发 v2_cancel_transfer
+    const ctrl = new AbortController()
+    let rejectUpload!: (err: Error) => void
+    invoke.mockImplementation((cmd: string) => {
+      if (cmd === 'v2_upload_multipart') {
+        return new Promise((_res, rej) => {
+          rejectUpload = rej
+        })
+      }
+      if (cmd === 'v2_cancel_transfer') {
+        rejectUpload?.(new Error('TRANSFER_CANCELLED'))
+        return Promise.resolve(true)
+      }
+      return Promise.resolve(null)
+    })
+
+    const uploadPromise = filePort.uploadRoomAttachment({
+      roomId: 'r1',
+      file: { id: 'f1', name: 'doc.pdf', mimeType: 'application/pdf', byteSize: 1024, nativePath: 'C:/doc.pdf' },
+      sessionEpoch: epoch1,
+      signal: ctrl.signal
+    })
+    ctrl.abort()
+    await expect(uploadPromise).rejects.toMatchObject({ name: 'AbortError' })
+    expect(invoke.mock.calls.some(([cmd]) => cmd === 'v2_cancel_transfer')).toBe(true)
+  })
+
+  it('P1-3 TS: aborting during await bridge.listen prevents v2_upload_multipart invoke and cleanly throws AbortError', async () => {
+    const invoke = vi.fn(async (_cmd: string, _args?: Record<string, unknown>) => null)
+    let resolveListen!: (unlisten: () => void) => void
+    const unlistenSpy = vi.fn()
+    const bridge: NativeBridge = {
+      invoke: invoke as NativeBridge['invoke'],
+      listen: vi.fn(
+        () =>
+          new Promise<() => void>((resolve) => {
+            resolveListen = resolve
+          })
+      ) as NativeBridge['listen']
+    }
+
+    const sessionEpoch = new SessionEpochController()
+    const epoch1 = sessionEpoch.bump('login')
+    const storage = createTauriStoragePort({ sessionEpoch, bridge })
+    const filePort = createTauriFilePort({
+      apiBaseUrl: 'http://192.168.8.83:8088/api/v2',
+      runtime: createPlatformContext('tauri-windows'),
+      sessionEpoch,
+      storage,
+      bridge
+    })
+
+    const ctrl = new AbortController()
+    const uploadPromise = filePort.uploadRoomAttachment({
+      roomId: 'r1',
+      file: {
+        id: 'f_race',
+        name: 'race.bin',
+        mimeType: 'application/octet-stream',
+        byteSize: 2048,
+        nativePath: 'C:/race.bin'
+      },
+      sessionEpoch: epoch1,
+      signal: ctrl.signal,
+      onProgress: () => {}
+    })
+
+    // 等待 stageAndroidContentUriIfNeeded 微任务进入 await bridge.listen 后触发 abort
+    await Promise.resolve()
+    ctrl.abort()
+    resolveListen(unlistenSpy)
+
+    await expect(uploadPromise).rejects.toMatchObject({ name: 'AbortError' })
+    expect(invoke.mock.calls.some(([cmd]) => cmd === 'v2_upload_multipart')).toBe(false)
+    expect(invoke.mock.calls.some(([cmd]) => cmd === 'v2_cancel_transfer')).toBe(true)
+    expect(unlistenSpy).toHaveBeenCalledTimes(1)
+
+    // 预取消信号触发 resolveAttachmentPreviewUrl 同样不发出 v2_download_attachment
+    const preAborted = new AbortController()
+    preAborted.abort()
+    await expect(
+      filePort.resolveAttachmentPreviewUrl({
+        attachmentId: 'att_pre',
+        roomId: 'r1',
+        fileName: 'a.bin',
+        contentType: 'application/octet-stream',
+        sessionEpoch: epoch1,
+        signal: preAborted.signal
+      })
+    ).rejects.toMatchObject({ name: 'AbortError' })
+    expect(invoke.mock.calls.some(([cmd]) => cmd === 'v2_download_attachment')).toBe(false)
+  })
+
+  it('T08 P1: tauriFilePort.openOrSaveAttachment invokes controlled v2_open_local_attachment and never calls plugin-opener openPath', async () => {
+    pluginOpenPathSpy.mockClear()
+    const { bridge, invoke } = createFakeBridge()
+    const sessionEpoch = new SessionEpochController()
+    const epoch1 = sessionEpoch.bump('login')
+    const storage = createTauriStoragePort({ sessionEpoch, bridge })
+
+    const filePort = createTauriFilePort({
+      apiBaseUrl: 'http://192.168.8.83:15400/api/v2',
+      runtime: createPlatformContext('tauri-windows'),
+      sessionEpoch,
+      storage,
+      bridge
+    })
+
+    // 1) 正常离线打开直接调用受控 Rust 命令 v2_open_local_attachment，绝不调用 plugin-opener openPath 或 v2_resolve_local_attachment_path
+    invoke.mockResolvedValueOnce(undefined)
+    await filePort.openOrSaveAttachment('att_cached_1', epoch1)
+    expect(invoke).toHaveBeenCalledWith('v2_open_local_attachment', {
+      attachmentId: 'att_cached_1',
+      sessionEpoch: epoch1
+    })
+    expect(invoke.mock.calls.some(([cmd]) => cmd === 'v2_resolve_local_attachment_path')).toBe(false)
+    expect(pluginOpenPathSpy).not.toHaveBeenCalled()
+
+    // 2) 预取消 AbortSignal 不发出原生调用
+    invoke.mockClear()
+    const preAborted = new AbortController()
+    preAborted.abort()
+    await expect(filePort.openOrSaveAttachment('att_cached_1', epoch1, preAborted.signal)).rejects.toMatchObject({
+      name: 'AbortError'
+    })
+    expect(invoke).not.toHaveBeenCalled()
+
+    // 3) Rust 返回 SESSION_EPOCH_STALE 时映射为 SessionEpochStaleError
+    invoke.mockRejectedValueOnce(new Error('SESSION_EPOCH_STALE: expected=1, current=2'))
+    await expect(filePort.openOrSaveAttachment('att_cached_1', epoch1)).rejects.toBeInstanceOf(SessionEpochStaleError)
+    expect(pluginOpenPathSpy).not.toHaveBeenCalled()
+
+    // 4) 内联图片预览仍走 v2_download_attachment + convertFileSrc（pixel.png 零回归）
+    invoke.mockResolvedValueOnce({
+      status: 200,
+      requestId: 'local-cache',
+      localPath: 'C:\\Users\\alice\\AppData\\Roaming\\HuLa\\aichat_v2\\accounts\\dep_u\\attachments\\pixel.png',
+      relPath: 'attachments/pixel.png',
+      byteSize: 68,
+      sha256: 'a'.repeat(64),
+      errorBody: null
+    })
+    const preview = await filePort.resolveAttachmentPreviewUrl({
+      attachmentId: 'att_pixel',
+      roomId: 'r1',
+      fileName: 'pixel.png',
+      contentType: 'image/png',
+      sessionEpoch: epoch1
+    })
+    expect(preview.localCached).toBe(true)
+    expect(preview.url).toContain('pixel.png')
+    expect(pluginOpenPathSpy).not.toHaveBeenCalled()
+  })
+})

@@ -12,9 +12,7 @@
   "bundle": {
     "resources": [
       "tray",
-      "configuration",
-      "draco",
-      "docs"
+      "configuration"
     ],
     "active": true,
     "targets": [

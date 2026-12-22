@@ -6,8 +6,9 @@ from pathlib import Path
 
 
 FN_RE = re.compile(r"\bfn\s+([A-Za-z0-9_]+)\b")
-INVOKE_STRING_RE = re.compile(r"\b(?:invoke|invokeWithErrorHandler)\s*\(\s*(['\"])([^'\"]+)\1")
-INVOKE_ENUM_RE = re.compile(r"\b(?:invoke|invokeWithErrorHandler)\s*\(\s*TauriCommand\.([A-Za-z0-9_]+)")
+INVOKE_CALL_RE = re.compile(
+    r"\b(?:invoke|callScoped)\s*(?:<[^()]*>)?\s*\(\s*(['\"])([^'\"]+)\1"
+)
 
 
 def find_repo_root(start: Path) -> Path | None:
@@ -22,7 +23,7 @@ def scan_rust_commands(root: Path) -> list[tuple[str, Path, int]]:
     if not src_dir.exists():
         return []
     results: list[tuple[str, Path, int]] = []
-    for rust_file in src_dir.rglob("*.rs"):
+    for rust_file in sorted(src_dir.rglob("*.rs"), key=lambda p: p.as_posix()):
         lines = rust_file.read_text(encoding="utf-8", errors="ignore").splitlines()
         idx = 0
         while idx < len(lines):
@@ -39,24 +40,21 @@ def scan_rust_commands(root: Path) -> list[tuple[str, Path, int]]:
     return results
 
 
-def scan_invoke_usage(root: Path) -> tuple[list[tuple[str, Path, int]], list[tuple[str, Path, int]]]:
+def scan_invoke_usage(root: Path, include_tests: bool = False) -> list[tuple[str, Path, int]]:
     src_dir = root / "src"
     if not src_dir.exists():
-        return ([], [])
-    string_hits: list[tuple[str, Path, int]] = []
-    enum_hits: list[tuple[str, Path, int]] = []
-    for src_file in src_dir.rglob("*"):
-        if not src_file.is_file():
+        return []
+    hits: list[tuple[str, Path, int]] = []
+    for src_file in sorted(src_dir.rglob("*"), key=lambda p: p.as_posix()):
+        if not src_file.is_file() or src_file.suffix not in {".ts", ".vue"}:
             continue
-        if src_file.suffix not in {".ts", ".vue"}:
+        if not include_tests and "__tests__" in src_file.parts:
             continue
         lines = src_file.read_text(encoding="utf-8", errors="ignore").splitlines()
         for line_idx, line in enumerate(lines, start=1):
-            for match in INVOKE_STRING_RE.finditer(line):
-                string_hits.append((match.group(2), src_file, line_idx))
-            for match in INVOKE_ENUM_RE.finditer(line):
-                enum_hits.append((match.group(1), src_file, line_idx))
-    return (string_hits, enum_hits)
+            for match in INVOKE_CALL_RE.finditer(line):
+                hits.append((match.group(2), src_file, line_idx))
+    return hits
 
 
 def print_hits(title: str, hits: list[tuple[str, Path, int]], root: Path, detail: bool) -> None:
@@ -64,7 +62,7 @@ def print_hits(title: str, hits: list[tuple[str, Path, int]], root: Path, detail
     print(f"{title}: {len(unique)}")
     if detail:
         for name, path, line in hits:
-            print(f"{name}\t{path.relative_to(root)}:{line}")
+            print(f"{name}\t{path.relative_to(root).as_posix()}:{line}")
     else:
         for name in unique:
             print(name)
@@ -75,6 +73,7 @@ def main() -> int:
     parser.add_argument("--root", help="Repo root (defaults to auto-detect).")
     parser.add_argument("--rust", action="store_true", help="List Rust #[tauri::command] functions.")
     parser.add_argument("--invoke", action="store_true", help="List frontend invoke usage.")
+    parser.add_argument("--include-tests", action="store_true", help="Include src/__tests__ when scanning invokes.")
     parser.add_argument("--detail", action="store_true", help="Include file and line details.")
     args = parser.parse_args()
 
@@ -92,9 +91,8 @@ def main() -> int:
         print_hits("Rust commands", rust_hits, root, args.detail)
 
     if args.invoke:
-        string_hits, enum_hits = scan_invoke_usage(root)
-        print_hits("Invoke string commands", string_hits, root, args.detail)
-        print_hits("Invoke enum commands", enum_hits, root, args.detail)
+        invoke_hits = scan_invoke_usage(root, include_tests=args.include_tests)
+        print_hits("Frontend invoke commands", invoke_hits, root, args.detail)
 
     return 0
 

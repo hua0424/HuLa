@@ -1,24 +1,26 @@
 # Backend Guide (Tauri + Rust)
 
-## Command Locations
+## Module Locations
 
-- Shared commands: `src-tauri/src/command/`
-- Desktop-specific: `src-tauri/src/desktops/`
-- Mobile-specific: `src-tauri/src/mobiles/`
+- Core Tauri commands & runtime modules: `src-tauri/src/{session,scope,storage,http,ws,file,network_log,diagnostics}.rs`
+- Common plugin initialization: `src-tauri/src/common/`
+- Desktop-specific logic (two-window lifecycle, tray, macOS events): `src-tauri/src/desktops/`
+- Mobile-specific logic (Android/iOS init, splash, keyboard, safe area): `src-tauri/src/mobiles/` and `src-tauri/src/webview_helper/`
+- Runtime environment guards: `src-tauri/src/utils/`
 
 ## Add a New Command
 
-1. Define a `#[tauri::command]` function in an existing module or a new module.
-2. If you add a new module, export it from `src-tauri/src/command/mod.rs`.
-3. Register the command in `tauri::generate_handler![...]` inside `src-tauri/src/lib.rs`.
-4. Keep signatures async when IO or DB is involved.
+1. Define a `#[tauri::command]` function in the appropriate module under `src-tauri/src/` (or add a new module and export `pub mod ...;` in `src-tauri/src/lib.rs`).
+2. Register the command in `get_invoke_handlers()` (`tauri::generate_handler![...]`) inside `src-tauri/src/lib.rs`.
+3. Keep signatures `async` when IO, network, or SQLite access is involved, and validate `session_epoch` where session isolation applies.
 
 ## Database
 
-- Use SeaORM entities in `src-tauri/entity/`.
-- Add schema changes via migrations in `src-tauri/migration/`.
+- Record structs live in `src-tauri/entity/src/models.rs` (re-exported at crate root `entity::*`).
+- SQLite migrations live in `src-tauri/migration/src/` (`V2Migrator` in `lib.rs`, preserving existing migration file names and `seaql_migrations` version identifiers).
+- Databases are isolated per deployment and account under `$APPDATA/aichat_v2/accounts/<deploymentHash>_<safeAccountKey>/aichat_v2.sqlite` (overridable via `HULA_V2_DATA_DIR`).
 
 ## Shared State
 
-- Access shared state via `tauri::State<'_, AppData>`.
+- Access shared session and DB state via `tauri::State<'_, crate::AppData>` (`state.v2_session`).
 - Keep long operations async to avoid blocking the runtime.

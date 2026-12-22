@@ -4,13 +4,6 @@
   ],
   "java.configuration.updateBuildConfiguration": "disabled",
   "typescript.tsdk": "node_modules/typescript/lib",
-  "i18n-ally.autoDetection": false,
-  "i18n-ally.displayLanguage": "zh",
-  "i18n-ally.namespace": true,
-  "i18n-ally.localesPaths": [
-    "locales"
-  ],
-  "i18n-ally.keystyle": "nested",
 
   "search.exclude": {
     "**/*.snap": true,
@@ -37,8 +30,6 @@
     "**/CHANGELOG*": true,
     "**/LICENSE*": true,
     "**/src-tauri/target": true,
-    "**/src-tauri/docs": true,
-    "**/src-tauri/draco": true,
     "**/src-tauri/gen": true,
     ".tauri": true,
   },

@@ -6,8 +6,8 @@ import {
   type RouteLocationNormalized,
   type RouteRecordRaw
 } from 'vue-router'
-import { isV2DiagnosticsRouteAllowed, V2_DIAGNOSTICS_ROUTE_PATH } from '@/v2/config/diagnostics'
-import { getPlatformContext } from '@/v2/platform/runtime'
+import { isV2DiagnosticsRouteAllowed, V2_DIAGNOSTICS_ROUTE_PATH } from '@/config/diagnostics'
+import { getPlatformContext } from '@/platform/runtime'
 
 const { BASE_URL } = import.meta.env
 
@@ -27,19 +27,19 @@ export const createV2Routes = (
   {
     path: '/v2/login',
     name: 'v2Login',
-    component: () => import('@/v2/views/V2AuthView.vue')
+    component: () => import('@/views/V2AuthView.vue')
   },
   {
     path: '/v2/chat',
     name: 'v2Chat',
-    component: () => import('@/v2/views/V2ShellView.vue')
+    component: () => import('@/views/V2ShellView.vue')
   },
   ...(enableDiagnostics
     ? [
         {
           path: V2_DIAGNOSTICS_ROUTE_PATH,
           name: 'v2Diagnostics',
-          component: () => import('@/v2/views/V2DiagnosticsView.vue')
+          component: () => import('@/views/V2DiagnosticsView.vue')
         }
       ]
     : []),
