@@ -8,7 +8,7 @@
       <header class="flex flex-col gap-4px">
         <h1 class="text-18px font-600 m-0 text-#111827">aichat V2</h1>
         <p class="text-12px text-#6b7280 m-0">
-          {{ platform.runtime.runtimePlatform }} · {{ platform.runtime.layoutMode }} · {{ platform.runtime.clientType }}
+          {{ platform.runtime.runtimePlatform }} · {{ effectiveLayoutMode }} · {{ platform.runtime.clientType }}
         </p>
       </header>
 
@@ -115,15 +115,17 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { getV2CoreContext } from '@/core/context'
 import { useV2SessionStore } from '@/core/stores/session'
+import { resolveEffectiveLayoutMode, resolveRouteFamily } from '@/router/webLayout'
 
 const route = useRoute()
 const router = useRouter()
 const sessionStore = useV2SessionStore()
 const platform = getV2CoreContext().platform
+const effectiveLayoutMode = computed(() => resolveEffectiveLayoutMode(route, platform.runtime))
 
 const mode = ref<'login' | 'register'>('login')
 const username = ref('')
@@ -155,7 +157,7 @@ const navigateToChatAfterAuth = async (expectedEpoch: number) => {
     await platform.window.openHomeAndCloseLogin()
     return
   }
-  await router.replace('/v2/chat')
+  await router.replace(resolveRouteFamily(route).chatPath)
 }
 
 onMounted(async () => {
@@ -180,7 +182,7 @@ onMounted(async () => {
   try {
     const restored = await sessionStore.restoreSession({ openDesktopHomeWindow: true })
     if (restored && !platform.runtime.isWindows && platform.sessionEpoch.isCurrent(restored.sessionEpoch)) {
-      await router.replace('/v2/chat')
+      await router.replace(resolveRouteFamily(route).chatPath)
     }
   } finally {
     restoring.value = false
@@ -208,7 +210,7 @@ const handleSubmit = async () => {
       { openDesktopHomeWindow: true }
     )
     if (!platform.runtime.isWindows && platform.sessionEpoch.isCurrent(loggedIn.sessionEpoch)) {
-      await router.replace('/v2/chat')
+      await router.replace(resolveRouteFamily(route).chatPath)
     }
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : String(error)
