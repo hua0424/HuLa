@@ -13,9 +13,7 @@
     "resources": [
       "tray",
       "configuration",
-      "Info.plist",
-      "draco",
-      "docs"
+      "Info.plist"
     ],
     "active": true,
     "targets": [

@@ -15,9 +15,7 @@
     "licenseFile": "./copyright/License.rtf",
     "resources": [
       "tray",
-      "configuration",
-      "draco",
-      "docs"
+      "configuration"
     ],
     "createUpdaterArtifacts": true,
     "active": true,
