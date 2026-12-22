@@ -1,0 +1,341 @@
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { getV2CoreContext } from '@/core/context'
+import { useV2AiclawStore } from '@/core/stores/aiclaw'
+import { useV2ChatStore } from '@/core/stores/chat'
+import { useV2ContactsStore } from '@/core/stores/contacts'
+import { useV2SessionStore } from '@/core/stores/session'
+import { formatAiclawPolicyDeniedError } from '@/core/types'
+import type { PickedFile } from '@/platform/contracts/file'
+import { V2HttpError } from '@/platform/contracts/http'
+import type { WebStoragePort } from '@/platform/web/webStoragePort'
+import { resolveEffectiveLayoutMode, resolveRouteFamily } from '@/router/webLayout'
+
+export type V2ShellTab = 'chat' | 'contacts' | 'notifications' | 'aiclaw' | 'profile'
+
+export function useV2Shell() {
+  const route = useRoute()
+  const router = useRouter()
+  const sessionStore = useV2SessionStore()
+  const chatStore = useV2ChatStore()
+  const contactsStore = useV2ContactsStore()
+  const aiclawStore = useV2AiclawStore()
+
+  const platform = getV2CoreContext().platform
+  const layoutMode = computed(() => resolveEffectiveLayoutMode(route, platform.runtime))
+  const runtimePlatform = platform.runtime.runtimePlatform
+  const routeFamily = computed(() => resolveRouteFamily(route))
+
+  const activeTab = ref<V2ShellTab>('chat')
+  const initializing = ref(!sessionStore.isAuthenticated)
+  const sendError = ref<string | null>(null)
+  const creatingGroup = ref(false)
+  const createGroupError = ref<string | null>(null)
+  const settingsOpen = ref(false)
+  const quotaWarning = ref<string | null>(null)
+  const incomingToast = ref<string | null>(null)
+  let incomingToastTimer: ReturnType<typeof setTimeout> | null = null
+  let unsubQuotaWarning: (() => void) | null = null
+
+  const activeRoomHasMore = computed(() =>
+    chatStore.activeRoomId ? Boolean(chatStore.hasMoreByRoom[chatStore.activeRoomId]) : false
+  )
+  const activeRoomLoadingHistory = computed(() =>
+    chatStore.activeRoomId ? Boolean(chatStore.loadingMessagesByRoom[chatStore.activeRoomId]) : false
+  )
+  const activeRoomMembers = computed(() =>
+    chatStore.activeRoomId ? (chatStore.membersByRoom[chatStore.activeRoomId] ?? []) : []
+  )
+  const allInFlightUploads = computed(() => Object.values(chatStore.inFlightUploads))
+  const activeRoomBlockedUserIds = computed(() => chatStore.getEffectiveBlockedUserIds(chatStore.activeRoomId))
+  const activeRoomTasksByMessage = computed(() => aiclawStore.getTasksByMessageForRoom(chatStore.activeRoomId))
+  const activeRoomBusyRuns = computed(() => aiclawStore.getBusyRunsForRoom(chatStore.activeRoomId))
+  const ownedAiclawIds = computed(() => aiclawStore.instances.map((item) => item.aiclawId))
+
+  // 401 失效 / SESSION_REVOKED 自动回退到登录页（Windows 桌面端由 tauriAuthPort 统一单飞切窗，不在 home 窗内路由跳转）
+  watch(
+    () => sessionStore.status,
+    (nextStatus) => {
+      if (nextStatus === 'unauthenticated' && !platform.runtime.isWindows) {
+        const loginPath = routeFamily.value.loginPath
+        if (route.path !== loginPath) {
+          void router.replace(loginPath)
+        }
+      }
+    }
+  )
+
+  watch(
+    () => sessionStore.sessionEpoch,
+    () => {
+      sendError.value = null
+      creatingGroup.value = false
+      createGroupError.value = null
+      settingsOpen.value = false
+      quotaWarning.value = null
+      incomingToast.value = null
+      activeTab.value = 'chat'
+    }
+  )
+
+  watch(
+    () => chatStore.activeRoomId,
+    (nextId) => {
+      if (!nextId) {
+        settingsOpen.value = false
+      }
+      aiclawStore.startRoomTaskPolling(nextId)
+    },
+    { immediate: true }
+  )
+
+  const handleForegroundCalibrate = () => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+    if (sessionStore.isAuthenticated && chatStore.activeRoomId) {
+      void aiclawStore.calibrateActiveRoomTasks()
+    }
+  }
+
+  watch(
+    () => chatStore.lastIncomingAlert,
+    (alert) => {
+      if (!alert) return
+      if (incomingToastTimer !== null) {
+        clearTimeout(incomingToastTimer)
+      }
+      incomingToast.value = alert.previewText
+      incomingToastTimer = setTimeout(() => {
+        incomingToast.value = null
+        incomingToastTimer = null
+      }, 4000)
+    }
+  )
+
+  onMounted(async () => {
+    sessionStore.bindPlatform()
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleForegroundCalibrate)
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('focus', handleForegroundCalibrate)
+    }
+    const webStorage = platform.storage as Partial<WebStoragePort>
+    if (typeof webStorage.onQuotaWarning === 'function') {
+      unsubQuotaWarning = webStorage.onQuotaWarning((msg) => {
+        quotaWarning.value = msg
+      })
+    }
+    if (!sessionStore.isAuthenticated) {
+      initializing.value = true
+      try {
+        const restored = await sessionStore.restoreSession()
+        if (!restored) {
+          if (platform.runtime.isWindows) {
+            await platform.window.openLoginAndCloseHome(sessionStore.notice ?? undefined)
+          } else {
+            const loginPath = routeFamily.value.loginPath
+            if (route.path !== loginPath) {
+              await router.replace(loginPath)
+            }
+          }
+        }
+      } finally {
+        initializing.value = false
+      }
+    } else {
+      initializing.value = false
+    }
+  })
+
+  onBeforeUnmount(() => {
+    aiclawStore.stopRoomTaskPolling()
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', handleForegroundCalibrate)
+    }
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('focus', handleForegroundCalibrate)
+    }
+    unsubQuotaWarning?.()
+    unsubQuotaWarning = null
+    if (incomingToastTimer !== null) {
+      clearTimeout(incomingToastTimer)
+      incomingToastTimer = null
+    }
+  })
+
+  const handleSelectRoom = async (roomId: string) => {
+    const epoch = platform.sessionEpoch.current
+    sendError.value = null
+    settingsOpen.value = false
+    await chatStore.selectRoom(roomId)
+    if (!platform.sessionEpoch.isCurrent(epoch) || chatStore.activeRoomId !== roomId) {
+      return
+    }
+    await chatStore.markRoomRead(roomId).catch(() => {})
+  }
+
+  const handleMobileBack = () => {
+    settingsOpen.value = false
+    chatStore.activeRoomId = null
+  }
+
+  const handleStartDirect = async (peerUserId: string) => {
+    sendError.value = null
+    settingsOpen.value = false
+    activeTab.value = 'chat'
+    await chatStore.openDirectChat(peerUserId)
+  }
+
+  const handleCreateGroup = async (input: { name: string; avatarFile?: PickedFile | null; onSuccess?: () => void }) => {
+    if (creatingGroup.value) return
+    creatingGroup.value = true
+    createGroupError.value = null
+    try {
+      await chatStore.createGroup({ name: input.name, avatarFile: input.avatarFile })
+      input.onSuccess?.()
+    } catch (error) {
+      createGroupError.value = error instanceof Error ? error.message : String(error)
+    } finally {
+      creatingGroup.value = false
+    }
+  }
+
+  const formatSendError = (error: unknown): string => {
+    if (error instanceof V2HttpError && error.status === 403 && error.code === 'AICLAW_POLICY_DENIED') {
+      return formatAiclawPolicyDeniedError(error.message)
+    }
+    if (error instanceof V2HttpError && error.status === 404 && error.code === 'USER_NOT_FOUND') {
+      return '该 Aiclaw 实例已停用或已删除，无法发送消息 (404 USER_NOT_FOUND)'
+    }
+    return error instanceof Error ? error.message : String(error)
+  }
+
+  const handleSend = async (text: string, meta?: { inReplyTo?: string | null; mentions?: string[] }) => {
+    if (!chatStore.activeRoomId) return
+    sendError.value = null
+    try {
+      await chatStore.sendTextMessage(chatStore.activeRoomId, text, meta)
+    } catch (error) {
+      sendError.value = formatSendError(error)
+    }
+  }
+
+  const handleRefreshTask = async (payload: {
+    roomId: string
+    runId: string
+    messageId: string
+    targetAiclawId: string
+  }) => {
+    await aiclawStore
+      .refreshTaskRun(payload.roomId, payload.runId, {
+        messageId: payload.messageId,
+        targetAiclawId: payload.targetAiclawId
+      })
+      .catch(() => {})
+  }
+
+  const handleUploadFile = async (payload: {
+    file: PickedFile
+    kind?: 'IMAGE' | 'FILE'
+    inReplyTo?: string | null
+    mentions?: string[]
+  }) => {
+    if (!chatStore.activeRoomId) return
+    sendError.value = null
+    try {
+      await chatStore.sendAttachmentMessage(chatStore.activeRoomId, payload.file, {
+        kind: payload.kind,
+        inReplyTo: payload.inReplyTo,
+        mentions: payload.mentions
+      })
+    } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError') return
+      sendError.value = formatSendError(error)
+    }
+  }
+
+  const handleRetry = async (clientMessageId: string) => {
+    if (!chatStore.activeRoomId) return
+    sendError.value = null
+    try {
+      await chatStore.retryOutboxMessage(chatStore.activeRoomId, clientMessageId)
+    } catch (error) {
+      sendError.value = formatSendError(error)
+    }
+  }
+
+  const handleDiscard = async (clientMessageId: string) => {
+    if (!chatStore.activeRoomId) return
+    await chatStore.discardFailedOutboxMessage(chatStore.activeRoomId, clientMessageId)
+  }
+
+  const handleLoadEarlier = async () => {
+    if (!chatStore.activeRoomId) return
+    await chatStore.loadEarlierMessages(chatStore.activeRoomId)
+  }
+
+  const handleMarkRead = async () => {
+    if (!chatStore.activeRoomId) return
+    await chatStore.markRoomRead(chatStore.activeRoomId).catch(() => {})
+  }
+
+  const handleTogglePin = async (roomId: string, pinned: boolean) => {
+    await chatStore.updateRoomPreferences(roomId, { pinned })
+  }
+
+  const handleToggleMute = async (roomId: string, muted: boolean) => {
+    await chatStore.updateRoomPreferences(roomId, { muted })
+  }
+
+  const handleLogout = async () => {
+    await sessionStore.logout('user')
+    if (!platform.runtime.isWindows) {
+      await router.replace(routeFamily.value.loginPath)
+    }
+  }
+
+  const handlePasswordChanged = async () => {
+    if (!platform.runtime.isWindows) {
+      await router.replace(routeFamily.value.loginPath)
+    }
+  }
+
+  return {
+    sessionStore,
+    chatStore,
+    contactsStore,
+    layoutMode,
+    runtimePlatform,
+    activeTab,
+    initializing,
+    sendError,
+    creatingGroup,
+    createGroupError,
+    settingsOpen,
+    quotaWarning,
+    incomingToast,
+    activeRoomHasMore,
+    activeRoomLoadingHistory,
+    activeRoomMembers,
+    allInFlightUploads,
+    activeRoomBlockedUserIds,
+    activeRoomTasksByMessage,
+    activeRoomBusyRuns,
+    ownedAiclawIds,
+    handleSelectRoom,
+    handleMobileBack,
+    handleStartDirect,
+    handleCreateGroup,
+    handleSend,
+    handleRefreshTask,
+    handleUploadFile,
+    handleRetry,
+    handleDiscard,
+    handleLoadEarlier,
+    handleMarkRead,
+    handleTogglePin,
+    handleToggleMute,
+    handleLogout,
+    handlePasswordChanged
+  }
+}

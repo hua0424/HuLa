@@ -19,7 +19,7 @@
           </div>
           <div>
             layoutMode:
-            <strong data-testid="v2-layout-mode">{{ platform.runtime.layoutMode }}</strong>
+            <strong data-testid="v2-layout-mode">{{ effectiveLayoutMode }}</strong>
           </div>
           <div>
             clientType:
@@ -136,12 +136,15 @@
 </template>
 
 <script setup lang="ts">
+import { computed, onUnmounted, ref } from 'vue'
+import { useRoute } from 'vue-router'
 import { resolveV2Endpoints } from '@/config/deployment'
 import { isV2DiagnosticsEnabled } from '@/config/diagnostics'
 import { runH5DiagnosticsFixtureSmoke } from '@/config/diagnosticsSmoke'
 import { type M1EvidenceEntry, sharedM1EvidenceRecorder } from '@/core/m1Evidence'
 import { getPlatform } from '@/platform'
 import { defaultNativeBridge } from '@/platform/native/tauriInvoke'
+import { resolveEffectiveLayoutMode } from '@/router/webLayout'
 
 interface NativeIsolationSmokeReport {
   runId: string
@@ -159,8 +162,10 @@ interface NativeIsolationSmokeReport {
   fixtureCleaned: boolean
 }
 
+const route = useRoute()
 const diagnosticsEnabled = isV2DiagnosticsEnabled()
 const platform = getPlatform()
+const effectiveLayoutMode = computed(() => resolveEffectiveLayoutMode(route, platform.runtime))
 const endpoints = resolveV2Endpoints({ runtimePlatform: platform.runtime.runtimePlatform })
 const sanitizedRoutePath =
   typeof window !== 'undefined' ? `${window.location.pathname}${window.location.hash}` : '/v2/diagnostics'

@@ -114,6 +114,28 @@
       </button>
     </div>
 
+    <!-- 界面布局（仅 Web 端显示） -->
+    <div
+      v-if="platform.runtime.isWeb"
+      class="border border-solid border-#e5e7eb rounded-10px p-12px flex flex-col gap-8px"
+      data-testid="v2-profile-layout-card">
+      <h3 class="text-13px font-600 m-0 text-#111827">界面布局</h3>
+      <div class="text-12px text-#4b5563" data-testid="v2-profile-layout-current">
+        {{ currentLayoutMode === 'desktop' ? '当前：桌面布局' : '当前：移动布局' }}
+      </div>
+      <div class="flex items-center gap-8px flex-wrap">
+        <button
+          type="button"
+          class="px-12px py-6px rounded-6px border border-solid border-#d1d5db bg-#ffffff text-#111827 text-12px cursor-pointer"
+          data-testid="v2-profile-layout-switch"
+          :aria-label="targetLayoutMode === 'mobile' ? '切换为移动布局' : '切换为桌面布局'"
+          @click="handleSwitchLayout">
+          {{ targetLayoutMode === 'mobile' ? '切换为移动布局' : '切换为桌面布局' }}
+        </button>
+        <span class="text-11px text-#6b7280">切换将刷新当前页面</span>
+      </div>
+    </div>
+
     <!-- 退出与切号 -->
     <div class="flex gap-8px">
       <button
@@ -129,15 +151,23 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { getV2CoreContext } from '@/core/context'
 import { useV2SessionStore } from '@/core/stores/session'
 import { MAX_AVATAR_BYTES } from '@/platform/contracts/file'
+import type { LayoutMode } from '@/platform/runtime'
+import { resolveEffectiveLayoutMode, switchWebLayoutMode } from '@/router/webLayout'
 
 const emit = defineEmits<{
   (e: 'logout'): void
   (e: 'password-changed'): void
 }>()
+
+const route = useRoute()
+const platform = getV2CoreContext().platform
+const currentLayoutMode = computed(() => resolveEffectiveLayoutMode(route, platform.runtime))
+const targetLayoutMode = computed<LayoutMode>(() => (currentLayoutMode.value === 'desktop' ? 'mobile' : 'desktop'))
 
 const sessionStore = useV2SessionStore()
 const displayNameInput = ref(sessionStore.currentAccount?.displayName ?? '')
@@ -215,5 +245,9 @@ const submitPasswordChange = async () => {
   } catch (error) {
     feedback.value = error instanceof Error ? error.message : String(error)
   }
+}
+
+const handleSwitchLayout = () => {
+  switchWebLayoutMode(targetLayoutMode.value)
 }
 </script>
