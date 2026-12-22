@@ -2,7 +2,7 @@ use crate::scope::{AccountPaths, safe_remove_temp_file, validate_path_within_dir
 use crate::session::V2SessionManager;
 use crate::storage;
 use bytes::Bytes;
-use entity::v2::V2AttachmentRecord;
+use entity::V2AttachmentRecord;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

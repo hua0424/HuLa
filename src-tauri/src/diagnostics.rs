@@ -2,7 +2,7 @@
 use crate::scope::resolve_v2_data_root;
 use crate::session::V2SessionManager;
 use crate::storage;
-use entity::v2::V2RoomRecord;
+use entity::V2RoomRecord;
 use sea_orm::{ConnectionTrait, DbBackend, Statement};
 use serde::Serialize;
 use std::path::{Path, PathBuf};

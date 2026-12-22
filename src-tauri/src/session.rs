@@ -757,7 +757,7 @@ pub async fn v2_session_get_access_token(
 mod tests {
     use super::*;
     use crate::storage;
-    use entity::v2::V2RoomRecord;
+    use entity::{V2MessageRecord, V2RoomRecord};
 
     fn unique_temp_root(prefix: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("{prefix}_{}", uuid::Uuid::new_v4()));
@@ -1118,6 +1118,294 @@ mod tests {
         assert_eq!(mgr.invalidate(None).await, 2);
         assert_eq!(mgr.current_epoch(), 2);
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn relocated_v2_migrator_preserves_exact_migration_names() {
+        let names: Vec<String> = migration::V2Migrator::migrations()
+            .into_iter()
+            .map(|m| m.name().to_string())
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                "m20261210_000001_v2_init",
+                "m20261212_000002_v2_room_join_after_seq",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn relocated_v2_migrator_skips_already_applied_existing_db_and_preserves_data() {
+        let root = unique_temp_root("hula_v2_existing_mig");
+        let db_file = root.join("aichat_v2.sqlite");
+        let db_url = format!(
+            "sqlite://{}?mode=rwc",
+            db_file.to_string_lossy().replace('\\', "/")
+        );
+        let db = Database::connect(ConnectOptions::new(db_url))
+            .await
+            .unwrap();
+
+        // 模拟归位前已存在且已执行过两次迁移的旧库（含 seaql_migrations 与业务数据）
+        db.execute_unprepared(
+            "CREATE TABLE seaql_migrations (
+                version TEXT PRIMARY KEY NOT NULL,
+                applied_at INTEGER NOT NULL
+            )",
+        )
+        .await
+        .unwrap();
+        db.execute_unprepared(
+            "INSERT INTO seaql_migrations (version, applied_at) VALUES
+                ('m20261210_000001_v2_init', 1765324800),
+                ('m20261212_000002_v2_room_join_after_seq', 1765497600)",
+        )
+        .await
+        .unwrap();
+        db.execute_unprepared(
+            "CREATE TABLE v2_scope_meta (
+                id INTEGER PRIMARY KEY CHECK(id = 1),
+                deployment_key TEXT NOT NULL,
+                account_id TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE v2_kv_meta (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            CREATE TABLE v2_rooms (
+                room_id TEXT PRIMARY KEY,
+                room_type TEXT NOT NULL,
+                name TEXT NOT NULL,
+                avatar_url TEXT,
+                peer_user_id TEXT,
+                owner_id TEXT,
+                member_epoch TEXT NOT NULL,
+                membership_version TEXT NOT NULL,
+                pinned INTEGER NOT NULL DEFAULT 0,
+                muted INTEGER NOT NULL DEFAULT 0,
+                room_last_seq TEXT NOT NULL DEFAULT '0',
+                server_unread_count INTEGER NOT NULL DEFAULT 0,
+                preview_json TEXT,
+                updated_at TEXT NOT NULL,
+                join_after_seq TEXT NOT NULL DEFAULT '0'
+            );
+            CREATE TABLE v2_messages (
+                room_id TEXT NOT NULL,
+                message_id TEXT NOT NULL,
+                seq TEXT NOT NULL,
+                seq_num INTEGER NOT NULL,
+                sender_id TEXT NOT NULL,
+                sender_type TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                body_json TEXT NOT NULL,
+                mentions_json TEXT,
+                in_reply_to TEXT,
+                client_message_id TEXT,
+                committed_at TEXT NOT NULL,
+                PRIMARY KEY (room_id, message_id)
+            );",
+        )
+        .await
+        .unwrap();
+
+        db.execute_unprepared(
+            "INSERT INTO v2_scope_meta (id, deployment_key, account_id, created_at)
+             VALUES (1, 'http://192.168.8.83:8088/api/v2', 'usr_legacy_01', '2026-12-12T00:00:00Z');
+             INSERT INTO v2_kv_meta (key, value, updated_at)
+             VALUES ('session_token', 'tok_existing_user', 1765497600000);",
+        )
+        .await
+        .unwrap();
+        storage::upsert_rooms_db(
+            &db,
+            &[V2RoomRecord {
+                room_id: "room_existing".into(),
+                room_type: "GROUP".into(),
+                name: "Existing Room".into(),
+                avatar_url: None,
+                peer_user_id: None,
+                owner_id: Some("usr_legacy_01".into()),
+                member_epoch: "2".into(),
+                membership_version: "3".into(),
+                join_after_seq: Some("5".into()),
+                pinned: true,
+                muted: false,
+                room_last_seq: "12".into(),
+                server_unread_count: 2,
+                preview_json: None,
+                updated_at: "2026-12-12T01:00:00.000Z".into(),
+            }],
+        )
+        .await
+        .unwrap();
+        storage::upsert_messages_db(
+            &db,
+            &[V2MessageRecord {
+                room_id: "room_existing".into(),
+                message_id: "msg_existing_1".into(),
+                seq: "12".into(),
+                sender_id: "usr_legacy_01".into(),
+                sender_type: "HUMAN".into(),
+                kind: "TEXT".into(),
+                body_json: r#"{"text":"persisted before relocation"}"#.into(),
+                mentions_json: None,
+                in_reply_to: None,
+                client_message_id: Some("cm_existing_1".into()),
+                committed_at: "2026-12-12T01:00:00.000Z".into(),
+            }],
+        )
+        .await
+        .unwrap();
+
+        // 对既有库执行归位后的 V2Migrator::up：应完全跳过已应用迁移，不重复插入记录，也不破坏既有数据
+        migration::V2Migrator::up(&db, None).await.unwrap();
+
+        let mig_rows = db
+            .query_all(Statement::from_string(
+                DbBackend::Sqlite,
+                "SELECT version, applied_at FROM seaql_migrations ORDER BY version".to_string(),
+            ))
+            .await
+            .unwrap();
+        let mig_records: Vec<(String, i64)> = mig_rows
+            .into_iter()
+            .map(|r| {
+                (
+                    r.try_get("", "version").unwrap(),
+                    r.try_get("", "applied_at").unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            mig_records,
+            vec![
+                ("m20261210_000001_v2_init".to_string(), 1765324800_i64),
+                (
+                    "m20261212_000002_v2_room_join_after_seq".to_string(),
+                    1765497600_i64
+                ),
+            ]
+        );
+
+        assert_eq!(
+            storage::get_meta_db(&db, "session_token").await.unwrap(),
+            Some("tok_existing_user".to_string())
+        );
+        let rooms = storage::list_rooms_db(&db).await.unwrap();
+        assert_eq!(rooms.len(), 1);
+        assert_eq!(rooms[0].room_id, "room_existing");
+        assert_eq!(rooms[0].join_after_seq.as_deref(), Some("5"));
+        let msgs = storage::list_room_messages_db(&db, "room_existing", None, 20)
+            .await
+            .unwrap();
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].message_id, "msg_existing_1");
+        assert_eq!(
+            msgs[0].body_json,
+            r#"{"text":"persisted before relocation"}"#
+        );
+
+        let _ = db.close().await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn relocated_v2_migrator_initializes_fresh_empty_db_with_8_tables_and_2_migrations() {
+        let root = unique_temp_root("hula_v2_fresh_mig");
+        let db_file = root.join("aichat_v2.sqlite");
+        let db_url = format!(
+            "sqlite://{}?mode=rwc",
+            db_file.to_string_lossy().replace('\\', "/")
+        );
+        let db = Database::connect(ConnectOptions::new(db_url))
+            .await
+            .unwrap();
+
+        migration::V2Migrator::up(&db, None).await.unwrap();
+
+        let table_rows = db
+            .query_all(Statement::from_string(
+                DbBackend::Sqlite,
+                "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'v2_%' ORDER BY name"
+                    .to_string(),
+            ))
+            .await
+            .unwrap();
+        let table_names: Vec<String> = table_rows
+            .into_iter()
+            .map(|r| r.try_get("", "name").unwrap())
+            .collect();
+        assert_eq!(
+            table_names,
+            vec![
+                "v2_attachments_local",
+                "v2_contacts",
+                "v2_kv_meta",
+                "v2_messages",
+                "v2_outbox",
+                "v2_read_positions",
+                "v2_rooms",
+                "v2_scope_meta",
+            ]
+        );
+
+        let mig_rows = db
+            .query_all(Statement::from_string(
+                DbBackend::Sqlite,
+                "SELECT version FROM seaql_migrations ORDER BY version".to_string(),
+            ))
+            .await
+            .unwrap();
+        let mig_names: Vec<String> = mig_rows
+            .into_iter()
+            .map(|r| r.try_get("", "version").unwrap())
+            .collect();
+        assert_eq!(
+            mig_names,
+            vec![
+                "m20261210_000001_v2_init",
+                "m20261212_000002_v2_room_join_after_seq",
+            ]
+        );
+
+        storage::set_meta_db(&db, "relocation_check", "ok")
+            .await
+            .unwrap();
+        assert_eq!(
+            storage::get_meta_db(&db, "relocation_check").await.unwrap(),
+            Some("ok".to_string())
+        );
+        storage::upsert_rooms_db(
+            &db,
+            &[V2RoomRecord {
+                room_id: "room_fresh_1".into(),
+                room_type: "DIRECT".into(),
+                name: "Fresh Room".into(),
+                avatar_url: None,
+                peer_user_id: Some("usr_peer".into()),
+                owner_id: None,
+                member_epoch: "1".into(),
+                membership_version: "1".into(),
+                join_after_seq: Some("0".into()),
+                pinned: false,
+                muted: false,
+                room_last_seq: "1".into(),
+                server_unread_count: 0,
+                preview_json: None,
+                updated_at: "2026-12-22T05:00:00.000Z".into(),
+            }],
+        )
+        .await
+        .unwrap();
+        let rooms = storage::list_rooms_db(&db).await.unwrap();
+        assert_eq!(rooms.len(), 1);
+        assert_eq!(rooms[0].room_id, "room_fresh_1");
+
+        let _ = db.close().await;
         let _ = std::fs::remove_dir_all(&root);
     }
 }

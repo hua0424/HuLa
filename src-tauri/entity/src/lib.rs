@@ -1,2 +1,4 @@
+pub mod models;
 pub mod prelude;
-pub mod v2;
+
+pub use models::*;

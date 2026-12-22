@@ -1,5 +1,5 @@
 use crate::scope::{AccountPaths, validate_path_within_dir};
-use entity::v2::{
+use entity::{
     V2AttachmentRecord, V2ContactRecord, V2MessageRecord, V2OutboxRecord, V2ReadPositionRecord,
     V2RoomRecord,
 };
