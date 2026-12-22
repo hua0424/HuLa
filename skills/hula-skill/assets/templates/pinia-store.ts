@@ -1,13 +1,17 @@
 import { defineStore } from 'pinia'
-import { StoresEnum } from '@/enums'
+import { ref } from 'vue'
+import { createV2StoreOptions } from '@/core/storeOptions'
 
-// Add the enum entry in src/enums/index.ts before using this store.
-export const useExampleStore = defineStore(StoresEnum.EXAMPLE, () => {
-  const items = ref<string[]>([])
+export const useExampleStore = defineStore(
+  'example',
+  () => {
+    const items = ref<string[]>([])
 
-  const addItem = (value: string) => {
-    items.value.push(value)
-  }
+    const addItem = (value: string) => {
+      items.value.push(value)
+    }
 
-  return { items, addItem }
-})
+    return { items, addItem }
+  },
+  createV2StoreOptions()
+)

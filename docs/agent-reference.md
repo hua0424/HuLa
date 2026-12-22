@@ -86,7 +86,7 @@ Linux 下 Tauri 需要系统依赖：`libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `l
 - `src-tauri/src/main.rs`: 桌面端入口与 runtime guards
 - `src-tauri/src/{session,scope,storage,http,ws,file,network_log,diagnostics}.rs`: 会话隔离、SQLite 存储读写、HTTP/WS 桥接、附件传输、网络日志与隔离诊断命令
 - `src-tauri/src/common/`, `src-tauri/src/desktops/`, `src-tauri/src/mobiles/`, `src-tauri/src/utils/`, `src-tauri/src/webview_helper/`: 公共插件初始化、桌面端两窗/托盘管理、移动端启动/安全区/键盘辅助与平台守卫
-- `src-tauri/entity/` 与 `src-tauri/migration/`: SeaORM 记录结构（`entity::v2`）与 SQLite 迁移（`migration::V2Migrator`）
+- `src-tauri/entity/` 与 `src-tauri/migration/`: SeaORM 记录结构（`src-tauri/entity/src/models.rs`，导出 `entity::*`）与 SQLite 迁移（`src-tauri/migration/src/`，`migration::V2Migrator`）
 
 ## Security & Configuration
 

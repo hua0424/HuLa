@@ -1,7 +1,5 @@
-import { TauriCommand } from '@/enums'
-import { invokeWithErrorHandler } from '@/utils/TauriInvokeHandler'
+import { defaultNativeBridge, type NativeBridge } from '@/platform/native/tauriInvoke'
 
-// Add the enum entry in src/enums/index.ts before using this command.
-export const exampleCommand = async (payload: string): Promise<string> => {
-  return await invokeWithErrorHandler<string>(TauriCommand.EXAMPLE_COMMAND, { payload })
+export const exampleCommand = async (payload: string, bridge: NativeBridge = defaultNativeBridge): Promise<string> => {
+  return await bridge.invoke<string>('example_command', { payload })
 }

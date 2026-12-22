@@ -1,11 +1,11 @@
 <template>
   <section class="size-full p-16px">
-    <n-flex vertical :size="12">
+    <div class="flex flex-col gap-12px">
       <h1 class="text-18px font-600">{{ title }}</h1>
       <div class="text-14px text-[--text-color]">
         {{ description }}
       </div>
-    </n-flex>
+    </div>
   </section>
 </template>
 

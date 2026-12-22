@@ -2,26 +2,26 @@
 
 ## Frontend Changes
 
-- Confirm platform (desktop/mobile) and target window/view.
-- Reuse existing view/component patterns from nearby files.
-- Update routes in `src/router/index.ts` when adding a new view.
-- Add i18n keys under `locales/` when new user-facing strings appear.
+- Confirm platform (desktop, mobile, or web/H5) and target view/component.
+- Reuse existing view/component patterns from `src/views/` and `src/components/`.
+- Preserve existing `/v2/login`, `/v2/chat`, and gated `/v2/diagnostics` routes in `src/router/index.ts`.
 - Use UnoCSS utilities and shared tokens from `src/styles/scss/global/variable.scss`.
+- Keep `data-testid` and `aria-label` hooks stable for automated tests.
 
 ## Backend Changes
 
-- Add `#[tauri::command]` and register it in `src-tauri/src/lib.rs`.
-- Export new command modules in `src-tauri/src/command/mod.rs` if added.
-- Update SeaORM entities and migrations when schema changes.
+- Add `#[tauri::command]` under `src-tauri/src/` and register it in `get_invoke_handlers()` inside `src-tauri/src/lib.rs`.
+- Preserve `v2_*` command names, Tauri event names, and isolated `aichat_v2.sqlite` paths.
+- Update `src-tauri/entity/src/models.rs` and `src-tauri/migration/src/` when schema changes without altering existing `seaql_migrations` version names.
 
 ## Fullstack Changes
 
-- Add a `TauriCommand` enum entry if the frontend uses a named constant.
-- Add or update a frontend wrapper in `src/services/tauriCommand.ts`.
-- Use `invokeWithErrorHandler` for consistent error handling where needed.
-- Validate payload and response types end-to-end.
+- Update TypeScript port contracts in `src/platform/contracts/`.
+- Update `src/platform/native/`, `src/platform/web/`, and `src/platform/mock/mockPlatform.ts` consistently.
+- Guard async native calls with `sessionEpoch` to prevent cross-account stale callbacks.
+- Validate payload and response types end-to-end with Vitest and `cargo test --workspace --lib`.
 
 ## Build/Release Work
 
-- Use the existing `pnpm` scripts for checks and builds.
-- Avoid touching `.rules` unless explicitly asked.
+- Run `pnpm check`, `pnpm exec vue-tsc --noEmit`, `pnpm test:run`, and `cargo check --workspace`.
+- Avoid touching `.rules`, `.husky/`, or committing `dist/` / `src-tauri/configuration/local.yaml`.

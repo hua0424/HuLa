@@ -1,6 +1,6 @@
 ---
 name: hula-skill
-description: "HuLa project skill for frontend (Vue 3 + Vite + UnoCSS + Naive UI/Vant), backend (Tauri v2 + Rust + SeaORM/SQLite), full-stack flows, and build/release work. Use when the user mentions hula or HuLa or requests changes in this repository; after triggering, ask which scope (frontend/backend/fullstack/build-release) to enable."
+description: "HuLa project skill for frontend (Vue 3 + Vite 7 + TypeScript + Pinia + UnoCSS), backend (Tauri v2 + Rust + SeaORM/SQLite), full-stack flows, and build/release work. Use when the user mentions hula or HuLa or requests changes in this repository; after triggering, ask which scope (frontend/backend/fullstack/build-release) to enable."
 ---
 
 # HuLa Skill
@@ -12,14 +12,14 @@ Enable consistent changes across the HuLa frontend, backend, full-stack flows, a
 ## Activation Gate
 
 Ask which scope to enable: frontend, backend, fullstack, or build-release.
-Confirm platform (desktop or mobile), target area (view/component/store/command), and any constraints before editing.
+Confirm platform (desktop, mobile, or web), target area (view/component/store/port/command), and any constraints before editing.
 
 ## Workflow
 
 1. Identify scope and platform.
 2. Locate similar code paths and follow existing patterns.
 3. Apply changes using repo conventions and available templates.
-4. Update related layers (routes, stores, commands) when needed.
+4. Update related layers (routes, stores, platform ports, Tauri commands) when needed.
 5. Propose or run checks/tests only when requested.
 
 ## Scope Routing
@@ -31,8 +31,8 @@ Confirm platform (desktop or mobile), target area (view/component/store/command)
 
 ## Scripts
 
-Use `scripts/hula_summary.py` for quick repo context (views/stores counts and paths).
-Use `scripts/hula_tauri_map.py` to list Tauri commands and frontend invoke usage.
+Use `scripts/hula_summary.py` for quick repo context (views, components, stores, and platform ports counts and paths).
+Use `scripts/hula_tauri_map.py` to list Rust `#[tauri::command]` definitions and frontend invoke call sites.
 
 ## References
 

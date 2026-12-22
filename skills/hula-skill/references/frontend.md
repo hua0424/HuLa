@@ -4,40 +4,36 @@
 
 - Vue 3 Composition API with `<script setup>`
 - Vite 7 + TypeScript
-- Pinia for global state
-- UnoCSS for utility styling
-- Naive UI on desktop, Vant on mobile
-- vue-i18n for translations
+- Pinia for state management
+- Vue Router for routing
+- UnoCSS + Sass for styling
 
 ## File Placement
 
-- Desktop views: `src/views/`
-- Mobile views: `src/mobile/views/`
-- Shared components: `src/components/`
-- Mobile components: `src/mobile/components/`
-- Layouts: `src/layout/` and `src/mobile/layout/`
+- Views: `src/views/` (`V2AuthView.vue`, `V2ShellView.vue`, `V2DiagnosticsView.vue`)
+- Components: `src/components/`
 - Routes: `src/router/index.ts`
-- Stores: `src/stores/`
-- Services/hooks/utils: `src/services/`, `src/hooks/`, `src/utils/`
+- Pinia entry: `src/stores/index.ts`
+- Feature stores: `src/core/stores/` (`session.ts`, `chat.ts`, `contacts.ts`, `aiclaw.ts`)
+- Core logic & API: `src/core/`
+- Deployment & diagnostics config: `src/config/`
+- Cross-platform ports: `src/platform/{contracts,native,web,mock}/`
+- Unit & regression tests: `src/__tests__/`
 
 ## Pinia Patterns
 
-- Use setup-style stores: `defineStore(StoresEnum.X, () => { ... })`.
+- Use setup-style stores with `createV2StoreOptions()` (`persist: false`) so account data never leaks to shared `localStorage`: `defineStore('v2-example', () => { ... }, createV2StoreOptions())`.
 - Keep imperative logic inside store actions.
 - Use `storeToRefs` when destructuring state in components.
-- Enable persistence per-store with `persist: true` only when needed.
 
 ## Styling
 
 - Prefer UnoCSS utilities for simple styling.
-- Use `src/styles/scss/global/variable.scss` for shared tokens.
+- Use `src/styles/scss/global/variable.scss` for shared semantic tokens.
 - Consume tokens via `bg-[--token]`, `text-[--token]`, `border-[--token]`.
 
 ## Routing and Views
 
-- Add new routes in `src/router/index.ts`.
-- Use `@/` for `src/` imports and `#/` for `src/mobile/`.
-
-## i18n
-
-- Add new strings under `locales/` and reference via `t(...)`.
+- Preserve `/v2/login`, `/v2/chat`, `/` redirect to `/v2/login`, and gated `/v2/diagnostics` in `src/router/index.ts`.
+- Use `@/` for `src/` imports and `~/` for repo-root imports.
+- Keep stable kebab-case `data-testid` and `aria-label` attributes on controls targeted by automated tests.
