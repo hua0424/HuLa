@@ -114,7 +114,7 @@
             :loading-history="activeRoomLoadingHistory"
             :send-error="sendError"
             :members="activeRoomMembers"
-            :users-by-id="contactsStore.usersById"
+            :users-by-id="usersByIdWithSelf"
             :current-user-id="sessionStore.currentAccount?.id"
             :blocked-user-ids="activeRoomBlockedUserIds"
             :in-flight-uploads="allInFlightUploads"
@@ -175,6 +175,7 @@ const {
   activeRoomTasksByMessage,
   activeRoomBusyRuns,
   ownedAiclawIds,
+  usersByIdWithSelf,
   handleSelectRoom,
   handleStartDirect,
   handleCreateGroup,

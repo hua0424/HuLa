@@ -96,14 +96,14 @@
           </div>
 
           <div
-            class="max-w-78% rounded-12px px-12px py-8px text-13px leading-1.5 whitespace-pre-wrap break-words"
+            class="max-w-78% rounded-12px px-12px py-8px text-13px leading-normal whitespace-pre-wrap break-words"
             :class="
               item.isSelf ? 'bg-#2563eb text-#ffffff' : 'bg-#ffffff text-#111827 border border-solid border-#e5e7eb'
             ">
             <!-- 引用回复预览 -->
             <div
               v-if="item.inReplyTo"
-              class="mb-6px px-8px py-4px rounded-6px text-11px border-l-2 border-solid"
+              class="mb-6px px-8px py-4px rounded-6px text-11px leading-normal border-l-2 border-solid"
               :class="
                 item.isSelf ? 'bg-#1d4ed8/50 border-#bfdbfe text-#eff6ff' : 'bg-#f3f4f6 border-#9ca3af text-#4b5563'
               "
@@ -716,7 +716,13 @@ const resolveSenderLabel = (userId: string): string => {
     return resolveRoomDisplayName(member.nicknameInRoom, member.user.displayName)
   }
   const user = props.usersById?.[userId]
-  return user?.displayName || user?.username || userId
+  if (user?.displayName || user?.username) {
+    return user.displayName || user.username
+  }
+  if (props.currentUserId && userId === props.currentUserId) {
+    return '我'
+  }
+  return userId
 }
 
 const formatQuotedMessage = (replyToId: string): string => {
@@ -1181,6 +1187,10 @@ const handleKeydown = (event: KeyboardEvent) => {
 </script>
 
 <style scoped>
+.v2-aiclaw-markdown {
+  line-height: 1.6;
+}
+
 .v2-aiclaw-markdown :deep(p) {
   margin: 0 0 6px;
   white-space: pre-wrap;
@@ -1201,10 +1211,50 @@ const handleKeydown = (event: KeyboardEvent) => {
   line-height: 1.35;
 }
 
+.v2-aiclaw-markdown :deep(h1) {
+  font-size: 18px;
+}
+
+.v2-aiclaw-markdown :deep(h2) {
+  font-size: 16px;
+}
+
+.v2-aiclaw-markdown :deep(h3) {
+  font-size: 15px;
+}
+
+.v2-aiclaw-markdown :deep(h4) {
+  font-size: 14px;
+}
+
+.v2-aiclaw-markdown :deep(h5) {
+  font-size: 13px;
+}
+
+.v2-aiclaw-markdown :deep(h6) {
+  font-size: 12px;
+}
+
+.v2-aiclaw-markdown :deep(strong) {
+  font-weight: 600;
+}
+
+.v2-aiclaw-markdown :deep(em) {
+  font-style: italic;
+}
+
 .v2-aiclaw-markdown :deep(ul),
 .v2-aiclaw-markdown :deep(ol) {
   margin: 4px 0 6px;
   padding-left: 18px;
+}
+
+.v2-aiclaw-markdown :deep(ul) {
+  list-style-type: disc;
+}
+
+.v2-aiclaw-markdown :deep(ol) {
+  list-style-type: decimal;
 }
 
 .v2-aiclaw-markdown :deep(blockquote) {
@@ -1223,13 +1273,16 @@ const handleKeydown = (event: KeyboardEvent) => {
   color: #f8fafc;
   overflow-x: auto;
   white-space: pre-wrap;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace;
   font-size: 12px;
+  line-height: 1.5;
 }
 
 .v2-aiclaw-markdown :deep(code.v2-md-inline-code) {
   padding: 1px 4px;
   border-radius: 4px;
   background: #f1f5f9;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace;
   font-size: 12px;
 }
 
@@ -1239,6 +1292,9 @@ const handleKeydown = (event: KeyboardEvent) => {
 }
 
 .v2-aiclaw-markdown :deep(table) {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
   border-collapse: collapse;
   margin: 6px 0;
   font-size: 12px;

@@ -335,6 +335,7 @@ export const useV2ContactsStore = defineStore(
         const blockedSet = new Set(blockedUserIds.value)
         await ctx.platform.storage.upsertContacts(toLocalContacts([updatedContact], blockedSet), epoch).catch(() => {})
       }
+      await useV2ChatStore().syncDirectRoomRemark(peerUserId, normalized, epoch)
       return resp.data
     }
 

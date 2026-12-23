@@ -6,6 +6,7 @@ import { useV2ChatStore } from '@/core/stores/chat'
 import { useV2ContactsStore } from '@/core/stores/contacts'
 import { useV2SessionStore } from '@/core/stores/session'
 import { formatAiclawPolicyDeniedError } from '@/core/types'
+import type { PublicUser } from '@/platform/contracts/auth'
 import type { PickedFile } from '@/platform/contracts/file'
 import { V2HttpError } from '@/platform/contracts/http'
 import type { WebStoragePort } from '@/platform/web/webStoragePort'
@@ -51,6 +52,20 @@ export function useV2Shell() {
   const activeRoomTasksByMessage = computed(() => aiclawStore.getTasksByMessageForRoom(chatStore.activeRoomId))
   const activeRoomBusyRuns = computed(() => aiclawStore.getBusyRunsForRoom(chatStore.activeRoomId))
   const ownedAiclawIds = computed(() => aiclawStore.instances.map((item) => item.aiclawId))
+  const usersByIdWithSelf = computed<Record<string, PublicUser>>(() => {
+    const account = sessionStore.currentAccount
+    if (!account) return contactsStore.usersById
+    return {
+      ...contactsStore.usersById,
+      [account.id]: {
+        id: account.id,
+        username: account.username,
+        displayName: account.displayName,
+        avatarUrl: account.avatarUrl,
+        accountType: account.accountType ?? 'HUMAN'
+      }
+    }
+  })
 
   // 401 失效 / SESSION_REVOKED 自动回退到登录页（Windows 桌面端由 tauriAuthPort 统一单飞切窗，不在 home 窗内路由跳转）
   watch(
@@ -322,6 +337,7 @@ export function useV2Shell() {
     activeRoomTasksByMessage,
     activeRoomBusyRuns,
     ownedAiclawIds,
+    usersByIdWithSelf,
     handleSelectRoom,
     handleMobileBack,
     handleStartDirect,

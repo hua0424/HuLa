@@ -493,6 +493,7 @@ const confirmDeleteId = ref<string | null>(null)
 const formMode = ref<'create' | 'edit' | null>(null)
 const editingId = ref<string | null>(null)
 const editingConfigVersion = ref<string | null>(null)
+const editingOriginalPersona = ref('')
 const formDisplayName = ref('')
 const formPersona = ref('')
 const formEnabled = ref(true)
@@ -536,6 +537,7 @@ const resetLocalUiState = () => {
   formMode.value = null
   editingId.value = null
   editingConfigVersion.value = null
+  editingOriginalPersona.value = ''
   formDisplayName.value = ''
   formPersona.value = ''
   formEnabled.value = true
@@ -578,6 +580,7 @@ const openCreateForm = () => {
   formMode.value = 'create'
   editingId.value = null
   editingConfigVersion.value = null
+  editingOriginalPersona.value = ''
   formDisplayName.value = ''
   formPersona.value = ''
   formEnabled.value = true
@@ -593,7 +596,9 @@ const openEditForm = (inst: AiclawInstanceDto) => {
   editingId.value = inst.aiclawId
   editingConfigVersion.value = inst.configVersion
   formDisplayName.value = inst.displayName
-  formPersona.value = inst.persona ?? ''
+  const initialPersona = inst.persona ?? ''
+  editingOriginalPersona.value = initialPersona
+  formPersona.value = initialPersona
   formEnabled.value = inst.enabled
   formAvatarUrl.value = inst.avatarUrl ?? null
   formAvatarCleared.value = false
@@ -604,6 +609,7 @@ const closeForm = () => {
   formMode.value = null
   editingId.value = null
   editingConfigVersion.value = null
+  editingOriginalPersona.value = ''
   pendingAvatarFile.value = null
   formAvatarCleared.value = false
 }
@@ -647,9 +653,10 @@ const submitForm = async () => {
       feedback.value = `已创建实例「${created.displayName}」(v${created.configVersion})`
       closeForm()
     } else if (formMode.value === 'edit' && editingId.value) {
+      const personaChanged = formPersona.value !== editingOriginalPersona.value
       const updated = await aiclawStore.updateInstance(editingId.value, {
         displayName: formDisplayName.value,
-        persona: formPersona.value,
+        ...(personaChanged ? { persona: formPersona.value } : {}),
         enabled: formEnabled.value,
         ...(pendingAvatarFile.value
           ? { avatarFile: pendingAvatarFile.value }

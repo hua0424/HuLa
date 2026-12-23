@@ -409,8 +409,8 @@ export const useV2ChatStore = defineStore(
       const views: V2RoomView[] = Object.values(roomsById.value).map((room) => {
         const previewMeta = decodeRoomPreview(room.previewJson)
         const peerUser = room.peerUserId ? (usersById[room.peerUserId] ?? null) : null
-        const contactRemark = room.peerUserId ? (contactsById[room.peerUserId]?.remark ?? null) : null
-        const remark = contactRemark ?? previewMeta.remark ?? null
+        const contactEntry = room.peerUserId ? contactsById[room.peerUserId] : undefined
+        const remark = contactEntry !== undefined ? (contactEntry.remark ?? null) : (previewMeta.remark ?? null)
 
         const messages = messagesByRoom.value[room.roomId] ?? []
         const blockedSet = getBlockedSetForRoom(room.roomId)
@@ -1914,6 +1914,32 @@ export const useV2ChatStore = defineStore(
       return sortedRooms.value.find((r) => r.roomType === 'DIRECT' && r.peerUserId === peerUserId) ?? null
     }
 
+    const syncDirectRoomRemark = async (
+      peerUserId: string,
+      remark: string | null,
+      expectedEpoch?: number
+    ): Promise<void> => {
+      const ctx = getV2CoreContext()
+      const epoch = expectedEpoch ?? ctx.platform.sessionEpoch.current
+      if (!ctx.platform.sessionEpoch.isCurrent(epoch)) return
+      const directRoom = Object.values(roomsById.value).find(
+        (room) => room.roomType === 'DIRECT' && room.peerUserId === peerUserId
+      )
+      if (!directRoom) return
+      const previewMeta = decodeRoomPreview(directRoom.previewJson)
+      const nextPreviewJson = encodeRoomPreview(remark, previewMeta.previewMessage ?? null)
+      if (nextPreviewJson === directRoom.previewJson) return
+      const updatedRoom: LocalRoomRecord = {
+        ...directRoom,
+        previewJson: nextPreviewJson
+      }
+      roomsById.value = {
+        ...roomsById.value,
+        [directRoom.roomId]: updatedRoom
+      }
+      await ctx.platform.storage.upsertRooms([updatedRoom], epoch).catch(() => {})
+    }
+
     const retryOutboxMessage = async (roomId: string, clientMessageId: string): Promise<LocalMessageRecord> => {
       const ctx = getV2CoreContext()
       const epoch = ctx.platform.sessionEpoch.current
@@ -2360,6 +2386,7 @@ export const useV2ChatStore = defineStore(
       removeMember,
       updateMyRoomNickname,
       findDirectRoomByPeer,
+      syncDirectRoomRemark,
       sendTextMessage,
       sendAttachmentMessage,
       cancelUpload,
