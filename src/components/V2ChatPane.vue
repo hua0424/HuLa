@@ -31,9 +31,13 @@
             <span v-if="room?.roomType === 'GROUP'" class="text-11px text-#0f766e mr-4px">[群]</span>
             {{ room ? room.displayName : '请选择一个会话' }}
           </h2>
-          <p v-if="room" class="text-11px text-#6b7280 m-0 mt-2px">
-            已读 seq={{ room.readSeq }} / 最新 seq={{ room.roomLastSeq }}
-            <span v-if="room.muted" class="ml-6px text-#9ca3af">· 已免打扰</span>
+          <p v-if="room && (showMessageSeq || room.muted)" class="text-11px text-#6b7280 m-0 mt-2px">
+            <span v-if="showMessageSeq" data-testid="v2-chat-header-seq">
+              已读 seq={{ room.readSeq }} / 最新 seq={{ room.roomLastSeq }}
+            </span>
+            <span v-if="room.muted" :class="showMessageSeq ? 'ml-6px text-#9ca3af' : 'text-#9ca3af'">
+              {{ showMessageSeq ? '· 已免打扰' : '已免打扰' }}
+            </span>
           </p>
         </div>
       </div>
@@ -246,7 +250,9 @@
           </div>
 
           <div class="flex items-center gap-6px mt-3px text-11px text-#6b7280">
-            <span v-if="item.seq">seq {{ item.seq }}</span>
+            <span v-if="showMessageSeq && item.seq" :data-testid="`v2-msg-seq-${item.messageId ?? item.clientMessageId}`">
+              seq {{ item.seq }}
+            </span>
             <button
               v-if="item.messageId && item.status === 'SENT'"
               type="button"
@@ -486,6 +492,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { showMessageSeq } from '@/config/runtimeConfig'
 import { getV2CoreContext } from '@/core/context'
 import { createImeComposerGuard } from '@/core/ime'
 import { renderSafeAiclawMarkdown } from '@/core/markdown'

@@ -29,6 +29,15 @@
         <button
           type="button"
           class="w-48px h-40px rounded-8px border-0 text-12px cursor-pointer"
+          :class="activeTab === 'groups' ? 'bg-#2563eb text-#ffffff' : 'bg-transparent text-#cbd5e1'"
+          data-testid="v2-nav-groups"
+          aria-label="群聊"
+          @click="activeTab = 'groups'">
+          群
+        </button>
+        <button
+          type="button"
+          class="w-48px h-40px rounded-8px border-0 text-12px cursor-pointer"
           :class="activeTab === 'contacts' ? 'bg-#2563eb text-#ffffff' : 'bg-transparent text-#cbd5e1'"
           data-testid="v2-nav-contacts"
           aria-label="联系人与黑名单"
@@ -88,8 +97,9 @@
           新消息提醒：{{ incomingToast }}
         </div>
         <V2RoomList
-          v-if="activeTab === 'chat'"
+          v-if="activeTab === 'chat' || activeTab === 'groups'"
           :rooms="chatStore.sortedRooms"
+          :mode="activeTab === 'groups' ? 'groups' : 'all'"
           :active-room-id="chatStore.activeRoomId"
           :loading="chatStore.loadingRooms"
           :creating-group="creatingGroup"
