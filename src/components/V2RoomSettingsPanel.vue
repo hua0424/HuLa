@@ -59,7 +59,9 @@
         <h4 class="text-12px font-600 m-0 text-#374151">对方信息与单向备注</h4>
         <div class="text-12px text-#111827">
           {{ room.peerUser?.displayName || room.displayName }}
-          <span v-if="room.peerUser?.username" class="text-#6b7280">(@{{ room.peerUser.username }})</span>
+          <span v-if="room.peerUser?.username && !isAiclawAccount(room.peerUser)" class="text-#6b7280">
+            (@{{ room.peerUser.username }})
+          </span>
         </div>
         <div class="flex gap-6px">
           <input
@@ -197,15 +199,20 @@
             邀请
           </button>
         </div>
-        <div v-if="quickInviteContacts.length > 0" class="flex flex-wrap gap-4px">
+        <div v-if="quickInviteCandidates.length > 0" class="flex flex-wrap gap-4px">
           <button
-            v-for="contact in quickInviteContacts"
-            :key="contact.user.id"
+            v-for="candidate in quickInviteCandidates"
+            :key="candidate.id"
             type="button"
-            class="px-6px py-2px rounded-4px border border-solid border-#d1d5db bg-#f9fafb text-11px text-#374151 cursor-pointer"
-            :data-testid="`v2-group-quick-invite-${contact.user.id}`"
-            @click="submitInvite(contact.user.id)">
-            + {{ contact.remark || contact.user.displayName }}
+            class="px-6px py-2px rounded-4px border border-solid border-#d1d5db bg-#f9fafb text-11px text-#374151 cursor-pointer inline-flex items-center gap-4px"
+            :data-testid="`v2-group-quick-invite-${candidate.id}`"
+            @click="submitInvite(candidate.id)">
+            <span>+ {{ candidate.label }}</span>
+            <span
+              v-if="candidate.isAiclaw"
+              class="px-3px py-0.5px rounded-3px bg-#f3e8ff text-#6b21a8 text-9px font-600">
+              AI
+            </span>
           </button>
         </div>
       </div>
@@ -231,7 +238,7 @@
             :key="member.userId"
             class="flex items-center justify-between gap-6px p-6px rounded-6px bg-#f9fafb"
             :data-testid="`v2-group-member-${member.userId}`">
-            <div class="min-w-0">
+            <div class="min-w-0 flex-1">
               <div class="text-12px font-600 text-#111827 truncate">
                 {{ resolveRoomDisplayName(member.nicknameInRoom, member.user.displayName) }}
                 <span
@@ -240,14 +247,38 @@
                   群主
                 </span>
                 <span
-                  v-if="member.user.accountType === 'AICLAW'"
-                  class="ml-4px px-4px py-1px rounded-4px bg-#f3e8ff text-#6b21a8 text-10px">
+                  v-if="isAiclawAccount(member.user)"
+                  class="ml-4px px-4px py-1px rounded-4px bg-#f3e8ff text-#6b21a8 text-10px"
+                  :data-testid="`v2-group-member-ai-badge-${member.userId}`">
                   AI
                 </span>
               </div>
-              <div class="text-10px text-#6b7280 truncate">
-                @{{ member.user.username }}
-                <span v-if="member.nicknameInRoom">· 原名 {{ member.user.displayName }}</span>
+              <div
+                v-if="!isAiclawAccount(member.user) || member.nicknameInRoom"
+                class="text-10px text-#6b7280 truncate">
+                <template v-if="!isAiclawAccount(member.user)">@{{ member.user.username }}</template>
+                <span v-if="member.nicknameInRoom">
+                  {{
+                    isAiclawAccount(member.user)
+                      ? `原名 ${member.user.displayName}`
+                      : `· 原名 ${member.user.displayName}`
+                  }}
+                </span>
+              </div>
+              <div class="flex items-center gap-4px flex-wrap mt-2px">
+                <code
+                  class="text-10px text-#6b7280 break-all select-all"
+                  :data-testid="`v2-group-member-account-id-${member.userId}`">
+                  {{ member.userId }}
+                </code>
+                <button
+                  type="button"
+                  class="px-5px py-1px rounded-4px border border-solid border-#d1d5db bg-#ffffff text-9px text-#374151 cursor-pointer shrink-0"
+                  :data-testid="`v2-group-member-copy-id-${member.userId}`"
+                  aria-label="复制群成员账号 ID"
+                  @click="copyMemberAccountId(member.userId)">
+                  复制 ID
+                </button>
               </div>
             </div>
             <div v-if="member.userId !== currentUserId" class="flex gap-4px shrink-0">
@@ -298,12 +329,19 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { copyTextToClipboard } from '@/core/clipboard'
 import { getV2CoreContext } from '@/core/context'
 import { useV2AiclawStore } from '@/core/stores/aiclaw'
 import { useV2ChatStore } from '@/core/stores/chat'
 import { useV2ContactsStore } from '@/core/stores/contacts'
 import { useV2SessionStore } from '@/core/stores/session'
-import { type AiclawMode, formatAiclawPolicyDeniedError, resolveRoomDisplayName, type V2RoomView } from '@/core/types'
+import {
+  type AiclawMode,
+  formatAiclawPolicyDeniedError,
+  isAiclawAccount,
+  resolveRoomDisplayName,
+  type V2RoomView
+} from '@/core/types'
 import { MAX_AVATAR_BYTES } from '@/platform/contracts/file'
 import { V2HttpError } from '@/platform/contracts/http'
 
@@ -322,16 +360,14 @@ const chatStore = useV2ChatStore()
 const contactsStore = useV2ContactsStore()
 const aiclawStore = useV2AiclawStore()
 
+interface QuickInviteCandidate {
+  id: string
+  label: string
+  isAiclaw: boolean
+}
+
 const effectiveAiclawMode = computed<AiclawMode>(() => props.aiclawMode ?? chatStore.aiclawMode)
 const ownedAiclawIds = computed(() => new Set(aiclawStore.instances.map((item) => item.aiclawId)))
-const quickInviteContacts = computed(() => {
-  if (effectiveAiclawMode.value === 'ALL') {
-    return contactsStore.contacts
-  }
-  return contactsStore.contacts.filter(
-    (contact) => contact.user.accountType !== 'AICLAW' && !ownedAiclawIds.value.has(contact.user.id)
-  )
-})
 
 const feedback = ref<string | null>(null)
 const groupNameInput = ref(props.room.name)
@@ -346,6 +382,53 @@ let isUnmounted = false
 const currentUserId = computed(() => sessionStore.currentAccount?.id ?? '')
 const isOwner = computed(() => props.room.roomType === 'GROUP' && props.room.ownerId === currentUserId.value)
 const members = computed(() => chatStore.membersByRoom[props.room.roomId] ?? [])
+const memberIdSet = computed(() => new Set(members.value.map((member) => member.userId)))
+
+const quickInviteCandidates = computed<QuickInviteCandidate[]>(() => {
+  const allowAiclaw = effectiveAiclawMode.value === 'ALL'
+  const seen = new Set<string>()
+  const result: QuickInviteCandidate[] = []
+
+  for (const contact of contactsStore.contacts) {
+    const id = contact.user.id
+    if (!id || seen.has(id) || memberIdSet.value.has(id)) continue
+    const isAi = isAiclawAccount(contact.user) || ownedAiclawIds.value.has(id)
+    if (!allowAiclaw && isAi) continue
+    seen.add(id)
+    result.push({
+      id,
+      label: contact.remark || contact.user.displayName,
+      isAiclaw: isAi
+    })
+  }
+
+  if (allowAiclaw) {
+    for (const inst of aiclawStore.enabledInstances) {
+      const id = inst.aiclawId
+      if (!id || seen.has(id) || memberIdSet.value.has(id)) continue
+      seen.add(id)
+      result.push({
+        id,
+        label: inst.displayName,
+        isAiclaw: true
+      })
+    }
+  }
+
+  return result
+})
+
+const ensureOwnAiclawsLoaded = () => {
+  if (
+    props.room.roomType === 'GROUP' &&
+    sessionStore.isAuthenticated &&
+    !aiclawStore.instancesLoaded &&
+    aiclawStore.instances.length === 0 &&
+    !aiclawStore.loadingInstances
+  ) {
+    void aiclawStore.loadInstances().catch(() => {})
+  }
+}
 const serverMyNickname = computed(
   () => members.value.find((m) => m.userId === currentUserId.value)?.nicknameInRoom ?? ''
 )
@@ -369,6 +452,7 @@ watch(
     inviteUserIdInput.value = ''
     if (props.room.roomType === 'GROUP') {
       void chatStore.loadRoomMembers(props.room.roomId, { reset: true }).catch(() => {})
+      ensureOwnAiclawsLoaded()
     }
   }
 )
@@ -396,6 +480,7 @@ watch(serverMyNickname, (nextVal) => {
 onMounted(() => {
   if (props.room.roomType === 'GROUP') {
     void chatStore.loadRoomMembers(props.room.roomId, { reset: true }).catch(() => {})
+    ensureOwnAiclawsLoaded()
   }
 })
 
@@ -570,6 +655,12 @@ const toggleBlockUser = async (userId: string) => {
   } catch (error) {
     feedback.value = formatError(error)
   }
+}
+
+const copyMemberAccountId = async (accountId: string) => {
+  feedback.value = null
+  const copied = await copyTextToClipboard(accountId)
+  feedback.value = copied ? `账号 ID（${accountId}）已复制` : '复制失败，请手动选中复制'
 }
 
 const handleLeaveGroup = async () => {

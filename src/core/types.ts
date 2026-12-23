@@ -724,6 +724,12 @@ export function resolveRoomDisplayName(nicknameInRoom: string | null | undefined
   return nick ? nick : displayName
 }
 
+export function isAiclawAccount(
+  account: { id?: string | null; accountType?: string | null } | null | undefined
+): boolean {
+  return account?.accountType === 'AICLAW' || Boolean(account?.id?.startsWith('ac_'))
+}
+
 /**
  * 构造 POST /api/v2/rooms/{roomId}/messages 请求体：
  * - 严格保留 #537 TEXT 无 @ 时的最小请求体字节语义（省略空 mentions 与缺失 inReplyTo，绝不发 null）
