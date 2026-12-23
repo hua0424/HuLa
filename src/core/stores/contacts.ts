@@ -230,7 +230,7 @@ export const useV2ContactsStore = defineStore(
       const epoch = ctx.platform.sessionEpoch.current
       const resp = await ctx.api.sendContactRequest({ targetUserId, greeting }, epoch)
       ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Contacts.sendFriendRequest')
-      if (resp.data.autoAccepted && resp.data.contact) {
+      if (resp.data.autoAccepted) {
         contactsMutationSeq += 1
         await syncContacts(epoch)
       }

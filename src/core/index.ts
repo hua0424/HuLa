@@ -1,4 +1,5 @@
 export * from '@/core/api'
+export * from '@/core/clipboard'
 export * from '@/core/context'
 export * from '@/core/m1Evidence'
 export * from '@/core/markdown'

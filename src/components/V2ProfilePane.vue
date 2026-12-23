@@ -22,12 +22,25 @@
             data-testid="v2-profile-avatar-img" />
           <span v-else>{{ (sessionStore.currentAccount?.displayName || '?').slice(0, 1).toUpperCase() }}</span>
         </div>
-        <div class="min-w-0">
+        <div class="min-w-0 flex-1">
           <div class="text-15px font-600 text-#111827 truncate" data-testid="v2-profile-display-name">
             {{ sessionStore.currentAccount?.displayName }}
           </div>
           <div class="text-12px text-#6b7280 truncate">
             @{{ sessionStore.currentAccount?.username }} · epoch={{ sessionStore.sessionEpoch }}
+          </div>
+          <div v-if="sessionStore.currentAccount?.id" class="flex items-center gap-6px flex-wrap mt-2px">
+            <code class="text-11px text-#4b5563 break-all select-all" data-testid="v2-profile-account-id">
+              {{ sessionStore.currentAccount.id }}
+            </code>
+            <button
+              type="button"
+              class="px-6px py-1px rounded-4px border border-solid border-#d1d5db bg-#ffffff text-10px text-#374151 cursor-pointer shrink-0"
+              data-testid="v2-profile-copy-account-id"
+              aria-label="复制账号 ID"
+              @click="copyAccountId">
+              复制 ID
+            </button>
           </div>
           <div class="text-11px text-#6b7280 mt-2px" data-testid="v2-profile-ws-state">
             WS 状态：{{ sessionStore.wsState }}
@@ -153,6 +166,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
+import { copyTextToClipboard } from '@/core/clipboard'
 import { getV2CoreContext } from '@/core/context'
 import { useV2SessionStore } from '@/core/stores/session'
 import { MAX_AVATAR_BYTES } from '@/platform/contracts/file'
@@ -249,5 +263,12 @@ const submitPasswordChange = async () => {
 
 const handleSwitchLayout = () => {
   switchWebLayoutMode(targetLayoutMode.value)
+}
+
+const copyAccountId = async () => {
+  const accountId = sessionStore.currentAccount?.id
+  if (!accountId) return
+  const copied = await copyTextToClipboard(accountId)
+  feedback.value = copied ? '账号 ID 已复制' : '复制失败，请手动选中复制'
 }
 </script>

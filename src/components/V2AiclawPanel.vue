@@ -224,7 +224,21 @@
                 v{{ inst.configVersion }}
               </span>
             </div>
-            <div class="text-11px text-#6b7280 truncate mt-2px">{{ inst.aiclawId }}</div>
+            <div class="flex items-center gap-6px flex-wrap mt-2px">
+              <code
+                class="text-11px text-#6b7280 break-all select-all"
+                :data-testid="`v2-aiclaw-account-id-${inst.aiclawId}`">
+                {{ inst.aiclawId }}
+              </code>
+              <button
+                type="button"
+                class="px-6px py-1px rounded-4px border border-solid border-#d1d5db bg-#ffffff text-10px text-#374151 cursor-pointer shrink-0"
+                :data-testid="`v2-aiclaw-copy-id-${inst.aiclawId}`"
+                aria-label="复制 Aiclaw 账号 ID"
+                @click="copyAiclawId(inst.aiclawId)">
+                复制 ID
+              </button>
+            </div>
             <div
               v-if="inst.persona"
               class="text-11px text-#4b5563 mt-4px line-clamp-2 break-words"
@@ -471,6 +485,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { resolveV2Endpoints } from '@/config/deployment'
 import { resolveAvatarDisplayUrl } from '@/core/api'
+import { copyTextToClipboard } from '@/core/clipboard'
 import { getV2CoreContext } from '@/core/context'
 import { useV2AiclawStore } from '@/core/stores/aiclaw'
 import { useV2ContactsStore } from '@/core/stores/contacts'
@@ -748,19 +763,17 @@ const handleConfirmDelete = async (aiclawId: string) => {
   }
 }
 
+const copyAiclawId = async (aiclawId: string) => {
+  actionError.value = null
+  const copied = await copyTextToClipboard(aiclawId)
+  feedback.value = copied ? `账号 ID（${aiclawId}）已复制` : '复制失败，请手动选中复制'
+}
+
 const copyIssuedSecret = async () => {
   const secret = aiclawStore.lastIssuedSecret?.instanceSecret
   if (!secret) return
-  try {
-    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(secret)
-      feedback.value = '新密钥已复制到剪贴板'
-    } else {
-      feedback.value = '当前环境不支持剪贴板 API，请手动选中复制'
-    }
-  } catch {
-    feedback.value = '复制失败，请手动选中复制'
-  }
+  const copied = await copyTextToClipboard(secret)
+  feedback.value = copied ? '新密钥已复制到剪贴板' : '复制失败，请手动选中复制'
 }
 
 const dismissIssuedSecret = () => {

@@ -254,6 +254,7 @@ export const useV2AiclawStore = defineStore(
   () => {
     // 实例管理（纯内存态，严禁落盘）
     const instances = ref<AiclawInstanceDto[]>([])
+    const instancesLoaded = ref(false)
     const loadingInstances = ref(false)
     const instancesError = ref<string | null>(null)
     const lastIssuedSecret = ref<V2IssuedAiclawSecret | null>(null)
@@ -653,6 +654,7 @@ export const useV2AiclawStore = defineStore(
         ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Aiclaw.loadInstances')
         if (gen !== instancesOpGen) return instances.value
         instances.value = Array.isArray(resp.data.items) ? resp.data.items.map((item) => ({ ...item })) : []
+        instancesLoaded.value = true
         return instances.value
       } catch (error) {
         if (error instanceof SessionEpochStaleError || !ctx.platform.sessionEpoch.isCurrent(epoch)) {
@@ -1651,6 +1653,7 @@ export const useV2AiclawStore = defineStore(
       inFlightPollByRoom.clear()
 
       instances.value = []
+      instancesLoaded.value = false
       loadingInstances.value = false
       instancesError.value = null
       lastIssuedSecret.value = null
@@ -1665,6 +1668,7 @@ export const useV2AiclawStore = defineStore(
 
     return {
       instances,
+      instancesLoaded,
       enabledInstances,
       loadingInstances,
       instancesError,

@@ -18,7 +18,7 @@
           v-model="searchQuery"
           type="text"
           class="flex-1 rounded-6px border border-solid border-#d1d5db px-8px py-6px text-13px"
-          placeholder="输入用户名或昵称"
+          placeholder="输入账号 ID（u_ / ac_）、昵称或用户名"
           data-testid="v2-user-search-input"
           aria-label="搜索用户"
           @keydown.enter="runSearch" />
@@ -47,17 +47,36 @@
         <li
           v-for="user in contactsStore.searchResults"
           :key="user.id"
-          class="flex items-center justify-between gap-8px p-8px rounded-6px bg-#f9fafb">
-          <div class="min-w-0">
+          class="flex items-center justify-between gap-8px p-8px rounded-6px bg-#f9fafb"
+          :data-testid="`v2-search-result-${user.id}`">
+          <div class="min-w-0 flex-1">
             <div class="text-13px font-600 text-#111827 truncate">
               {{ user.displayName }}
               <span
-                v-if="user.accountType === 'AICLAW'"
-                class="ml-4px px-4px py-1px rounded-4px bg-#f3e8ff text-#6b21a8 text-10px">
+                v-if="isAiclawAccount(user)"
+                class="ml-4px px-4px py-1px rounded-4px bg-#f3e8ff text-#6b21a8 text-10px"
+                :data-testid="`v2-search-ai-badge-${user.id}`">
                 AI
               </span>
             </div>
-            <div class="text-11px text-#6b7280 truncate">@{{ user.username }}</div>
+            <div v-if="!isAiclawAccount(user) && user.username" class="text-11px text-#6b7280 truncate">
+              @{{ user.username }}
+            </div>
+            <div class="flex items-center gap-6px flex-wrap mt-2px">
+              <code
+                class="text-11px text-#6b7280 break-all select-all"
+                :data-testid="`v2-search-account-id-${user.id}`">
+                {{ user.id }}
+              </code>
+              <button
+                type="button"
+                class="px-5px py-1px rounded-4px border border-solid border-#d1d5db bg-#ffffff text-10px text-#374151 cursor-pointer shrink-0"
+                :data-testid="`v2-search-copy-id-${user.id}`"
+                aria-label="复制账号 ID"
+                @click="copyAccountId(user.id)">
+                复制 ID
+              </button>
+            </div>
           </div>
           <button
             type="button"
@@ -181,17 +200,34 @@
           class="p-8px rounded-6px border border-solid border-#f3f4f6 flex flex-col gap-6px"
           :data-testid="`v2-contact-${contact.user.id}`">
           <div class="flex items-center justify-between gap-8px">
-            <div class="min-w-0">
+            <div class="min-w-0 flex-1">
               <div class="text-13px font-600 text-#111827 truncate">
                 {{ contact.remark || contact.user.displayName }}
                 <span
-                  v-if="contact.user.accountType === 'AICLAW'"
-                  class="ml-4px px-4px py-1px rounded-4px bg-#f3e8ff text-#6b21a8 text-10px">
+                  v-if="isAiclawAccount(contact.user)"
+                  class="ml-4px px-4px py-1px rounded-4px bg-#f3e8ff text-#6b21a8 text-10px"
+                  :data-testid="`v2-contact-ai-badge-${contact.user.id}`">
                   AI
                 </span>
               </div>
               <div class="text-11px text-#6b7280 truncate">
-                {{ contact.user.displayName }} (@{{ contact.user.username }})
+                <template v-if="isAiclawAccount(contact.user)">{{ contact.user.displayName }}</template>
+                <template v-else>{{ contact.user.displayName }} (@{{ contact.user.username }})</template>
+              </div>
+              <div class="flex items-center gap-6px flex-wrap mt-2px">
+                <code
+                  class="text-11px text-#6b7280 break-all select-all"
+                  :data-testid="`v2-contact-account-id-${contact.user.id}`">
+                  {{ contact.user.id }}
+                </code>
+                <button
+                  type="button"
+                  class="px-5px py-1px rounded-4px border border-solid border-#d1d5db bg-#ffffff text-10px text-#374151 cursor-pointer shrink-0"
+                  :data-testid="`v2-contact-copy-id-${contact.user.id}`"
+                  aria-label="复制账号 ID"
+                  @click="copyAccountId(contact.user.id)">
+                  复制 ID
+                </button>
               </div>
             </div>
             <div class="flex gap-4px shrink-0">
@@ -323,10 +359,11 @@
 
 <script setup lang="ts">
 import { ref, watch } from 'vue'
+import { copyTextToClipboard } from '@/core/clipboard'
 import { useV2ChatStore } from '@/core/stores/chat'
 import { useV2ContactsStore } from '@/core/stores/contacts'
 import { useV2SessionStore } from '@/core/stores/session'
-import type { ContactRequestDecision, RoomInviteDecision } from '@/core/types'
+import { type ContactRequestDecision, isAiclawAccount, type RoomInviteDecision } from '@/core/types'
 
 defineEmits<(e: 'start-direct', peerUserId: string) => void>()
 
@@ -366,7 +403,14 @@ watch(
 
 const resolveActorLabel = (actorId: string): string => {
   const user = contactsStore.usersById[actorId]
-  return user ? `${user.displayName} (@${user.username})` : actorId
+  if (!user) return actorId
+  return isAiclawAccount(user) ? `${user.displayName} (${user.id})` : `${user.displayName} (@${user.username})`
+}
+
+const copyAccountId = async (accountId: string) => {
+  feedback.value = null
+  const copied = await copyTextToClipboard(accountId)
+  feedback.value = copied ? `账号 ID（${accountId}）已复制` : '复制失败，请手动选中复制'
 }
 
 const findDirectRoom = (peerUserId: string) => chatStore.findDirectRoomByPeer(peerUserId)
