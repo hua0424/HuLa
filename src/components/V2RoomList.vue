@@ -1,7 +1,7 @@
 <template>
   <section class="flex flex-col h-full bg-#ffffff" data-testid="v2-room-list">
     <header class="flex items-center justify-between gap-6px px-12px py-10px border-b border-solid border-#e5e7eb">
-      <h2 class="text-14px font-600 m-0 text-#111827">消息会话</h2>
+      <h2 class="text-14px font-600 m-0 text-#111827">{{ isGroupsMode ? '群聊' : '消息会话' }}</h2>
       <div class="flex items-center gap-6px">
         <button
           type="button"
@@ -22,6 +22,17 @@
         </button>
       </div>
     </header>
+
+    <!-- 群聊名称本地搜索（仅「群」模式显示） -->
+    <div v-if="isGroupsMode" class="px-10px py-8px border-b border-solid border-#e5e7eb bg-#f8fafc">
+      <input
+        v-model="groupSearchQuery"
+        type="search"
+        class="w-full box-border rounded-6px border border-solid border-#d1d5db px-8px py-5px text-12px bg-#ffffff text-#111827 outline-none"
+        placeholder="搜索群聊名称"
+        data-testid="v2-groups-search"
+        aria-label="搜索群聊名称" />
+    </div>
 
     <!-- 创建群聊面板 -->
     <div
@@ -63,13 +74,15 @@
       </div>
     </div>
 
-    <div v-if="rooms.length === 0" class="flex-1 flex items-center justify-center p-16px text-13px text-#6b7280">
-      暂无会话，可在联系人页发起私聊或点击上方“建群”
+    <div
+      v-if="displayedRooms.length === 0"
+      class="flex-1 flex items-center justify-center p-16px text-13px text-#6b7280">
+      {{ emptyHintText }}
     </div>
 
     <ul v-else class="flex-1 overflow-y-auto m-0 p-0 list-none">
       <li
-        v-for="room in rooms"
+        v-for="room in displayedRooms"
         :key="room.roomId"
         class="flex items-center gap-10px px-12px py-10px border-b border-solid border-#f3f4f6 cursor-pointer transition-colors"
         :class="room.roomId === activeRoomId ? 'bg-#eff6ff' : 'hover:bg-#f9fafb'"
@@ -130,7 +143,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { getV2CoreContext } from '@/core/context'
 import type { V2RoomView } from '@/core/types'
 import { MAX_AVATAR_BYTES, type PickedFile } from '@/platform/contracts/file'
@@ -141,6 +154,7 @@ const props = defineProps<{
   loading: boolean
   creatingGroup?: boolean
   createGroupError?: string | null
+  mode?: 'all' | 'groups'
 }>()
 
 const emit = defineEmits<{
@@ -155,6 +169,30 @@ const showCreateGroup = ref(false)
 const groupName = ref('')
 const selectedAvatar = ref<PickedFile | null>(null)
 const createError = ref<string | null>(null)
+const groupSearchQuery = ref('')
+
+const isGroupsMode = computed(() => props.mode === 'groups')
+
+watch(isGroupsMode, (next) => {
+  if (!next) {
+    groupSearchQuery.value = ''
+  }
+})
+
+const displayedRooms = computed<V2RoomView[]>(() => {
+  if (!isGroupsMode.value) return props.rooms
+  const keyword = groupSearchQuery.value.trim().toLowerCase()
+  return props.rooms.filter((room) => {
+    if (room.roomType !== 'GROUP') return false
+    if (!keyword) return true
+    return room.displayName.toLowerCase().includes(keyword) || room.name.toLowerCase().includes(keyword)
+  })
+})
+
+const emptyHintText = computed(() => {
+  if (!isGroupsMode.value) return '暂无会话，可在联系人页发起私聊或点击上方“建群”'
+  return groupSearchQuery.value.trim() ? '未找到匹配的群聊' : '暂无群聊，可点击上方“建群”创建群聊'
+})
 
 const pickGroupAvatar = async () => {
   createError.value = null
@@ -181,6 +219,7 @@ const submitCreateGroup = () => {
     onSuccess: () => {
       groupName.value = ''
       selectedAvatar.value = null
+      groupSearchQuery.value = ''
       showCreateGroup.value = false
     }
   })

@@ -12,7 +12,7 @@ import { V2HttpError } from '@/platform/contracts/http'
 import type { WebStoragePort } from '@/platform/web/webStoragePort'
 import { resolveEffectiveLayoutMode, resolveRouteFamily } from '@/router/webLayout'
 
-export type V2ShellTab = 'chat' | 'contacts' | 'notifications' | 'aiclaw' | 'profile'
+export type V2ShellTab = 'chat' | 'groups' | 'contacts' | 'notifications' | 'aiclaw' | 'profile'
 
 export function useV2Shell() {
   const route = useRoute()
