@@ -4,7 +4,8 @@
     data-testid="v2-contacts-pane">
     <div
       v-if="feedback"
-      class="px-10px py-8px rounded-8px bg-#eff6ff text-#1d4ed8 text-12px"
+      class="px-10px py-8px rounded-8px text-12px"
+      :class="feedbackKind === 'error' ? 'bg-#fef2f2 text-#b91c1c' : 'bg-#eff6ff text-#1d4ed8'"
       data-testid="v2-contacts-feedback">
       {{ feedback }}
     </div>
@@ -222,15 +223,29 @@
               placeholder="单向好友备注（留空保存即清空）"
               :data-testid="`v2-contact-remark-input-${contact.user.id}`"
               aria-label="编辑好友备注"
+              :disabled="Boolean(savingRemarkByUserId[contact.user.id])"
               @input="onRemarkInput(contact.user.id, ($event.target as HTMLInputElement).value)" />
             <button
               type="button"
-              class="px-8px py-4px rounded-6px border border-solid border-#d1d5db bg-#ffffff text-11px cursor-pointer"
+              class="px-8px py-4px rounded-6px border border-solid border-#d1d5db bg-#ffffff text-11px cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
               :data-testid="`v2-contact-remark-save-${contact.user.id}`"
               aria-label="保存好友备注"
+              :disabled="Boolean(savingRemarkByUserId[contact.user.id])"
               @click="saveRemark(contact.user.id)">
-              保存备注
+              {{ savingRemarkByUserId[contact.user.id] ? '保存中...' : '保存备注' }}
             </button>
+          </div>
+          <div
+            v-if="remarkFeedbackByUserId[contact.user.id]"
+            class="px-8px py-4px rounded-6px text-11px border border-solid"
+            :class="
+              remarkFeedbackByUserId[contact.user.id].kind === 'error'
+                ? 'bg-#fef2f2 text-#b91c1c border-#fecaca'
+                : 'bg-#f0fdf4 text-#15803d border-#bbf7d0'
+            "
+            :data-testid="`v2-contact-remark-feedback-${contact.user.id}`"
+            :data-status="remarkFeedbackByUserId[contact.user.id].kind">
+            {{ remarkFeedbackByUserId[contact.user.id].message }}
           </div>
 
           <!-- 好友详情直连私聊房间偏好与拉黑映射 -->
@@ -321,7 +336,20 @@ const contactsStore = useV2ContactsStore()
 const searchQuery = ref('')
 const greeting = ref('')
 const feedback = ref<string | null>(null)
+const feedbackKind = ref<'info' | 'error'>('info')
 const remarkDrafts = ref<Record<string, string>>({})
+const savingRemarkByUserId = ref<Record<string, boolean>>({})
+const remarkFeedbackByUserId = ref<Record<string, { kind: 'success' | 'error'; message: string }>>({})
+
+watch(
+  feedback,
+  (val) => {
+    if (!val) {
+      feedbackKind.value = 'info'
+    }
+  },
+  { flush: 'sync' }
+)
 
 watch(
   () => sessionStore.sessionEpoch,
@@ -329,7 +357,10 @@ watch(
     searchQuery.value = ''
     greeting.value = ''
     feedback.value = null
+    feedbackKind.value = 'info'
     remarkDrafts.value = {}
+    savingRemarkByUserId.value = {}
+    remarkFeedbackByUserId.value = {}
   }
 )
 
@@ -397,13 +428,38 @@ const onRemarkInput = (peerUserId: string, val: string) => {
 }
 
 const saveRemark = async (peerUserId: string) => {
+  if (savingRemarkByUserId.value[peerUserId]) return
   feedback.value = null
+  feedbackKind.value = 'info'
+  savingRemarkByUserId.value = {
+    ...savingRemarkByUserId.value,
+    [peerUserId]: true
+  }
+  const clearedFeedback = { ...remarkFeedbackByUserId.value }
+  delete clearedFeedback[peerUserId]
+  remarkFeedbackByUserId.value = clearedFeedback
+
   const draft = remarkDrafts.value[peerUserId] ?? contactsStore.contactByUserId[peerUserId]?.remark ?? ''
   try {
     await contactsStore.updateRemark(peerUserId, draft)
-    feedback.value = draft.trim() ? '备注已更新' : '备注已清空'
+    const msg = draft.trim() ? '备注已更新' : '备注已清空'
+    remarkFeedbackByUserId.value = {
+      ...remarkFeedbackByUserId.value,
+      [peerUserId]: { kind: 'success', message: msg }
+    }
+    feedback.value = msg
   } catch (error) {
-    feedback.value = error instanceof Error ? error.message : String(error)
+    const msg = error instanceof Error ? error.message : String(error)
+    remarkFeedbackByUserId.value = {
+      ...remarkFeedbackByUserId.value,
+      [peerUserId]: { kind: 'error', message: msg }
+    }
+    feedbackKind.value = 'error'
+    feedback.value = msg
+  } finally {
+    const nextSaving = { ...savingRemarkByUserId.value }
+    delete nextSaving[peerUserId]
+    savingRemarkByUserId.value = nextSaving
   }
 }
 
