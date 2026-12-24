@@ -4,8 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import V2ChatPane from '@/components/V2ChatPane.vue'
+import V2QuickSearchModal from '@/components/V2QuickSearchModal.vue'
 import { loadRuntimeConfig, showMessageSeq } from '@/config/runtimeConfig'
 import { resetV2CoreContextForTest } from '@/core/context'
+import { useV2ContactsStore } from '@/core/stores/contacts'
 import { useV2SessionStore } from '@/core/stores/session'
 import type { RoomSummaryDto, V2RoomView, V2TimelineItem } from '@/core/types'
 import { createPlatformContainer } from '@/platform'
@@ -442,6 +444,177 @@ describe('v2 #595 runtime config seq gate & groups nav tab', () => {
     expect(wrapper.find('[data-testid="v2-profile-pane"]').exists()).toBe(true)
     await wrapper.get('[data-testid="v2-profile-modal-close"]').trigger('click')
     expect(wrapper.find('[data-testid="v2-profile-modal-backdrop"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('blocks unsafe avatar protocols and resolves relative avatar URLs via resolveAvatarDisplayUrl in V2ChatPane and V2DesktopShellView', async () => {
+    const platform = createPlatformContainer({ mode: 'mock', runtimePlatform: 'tauri-windows' })
+    const sessionStore = useV2SessionStore()
+    sessionStore.bindPlatform(platform)
+
+    platform.mockControls!.setHttpHandler((req) => {
+      if (req.path === '/api/v2/rooms') return { items: [], nextCursor: null }
+      if (req.path === '/api/v2/contacts') return { items: [], nextCursor: null }
+      if (req.path === '/api/v2/notifications') return { items: [], nextCursor: null }
+      if (req.path === '/api/v2/blocks') return { items: [] }
+      if (req.path === '/api/v2/hosts') {
+        return {
+          items: [
+            {
+              hostId: 'h_av_1',
+              displayName: 'Host',
+              enabled: true,
+              online: true,
+              osPlatform: 'win32',
+              osArch: 'x64',
+              frameworks: [],
+              catalogVersion: '1',
+              botCount: 1
+            }
+          ]
+        }
+      }
+      if (req.path === '/api/v2/bots') {
+        return {
+          items: [
+            {
+              botId: 'bot_av_1',
+              hostId: 'h_av_1',
+              displayName: 'Safe Bot',
+              avatarUrl: '/api/v2/assets/avatars/bot-safe.png',
+              persona: null,
+              enabled: true,
+              frameworkId: null,
+              modelId: null,
+              reasoningEffort: null,
+              configVersion: '1',
+              contextGeneration: '1'
+            }
+          ]
+        }
+      }
+      return {}
+    })
+
+    await sessionStore.login({ username: 'alice', password: 'password123' })
+
+    const chatWrapper = mount(V2ChatPane, {
+      props: {
+        room: makeRoomView({ roomType: 'GROUP' }),
+        timeline: [
+          makeTimelineItem({ key: 'msg:m_js', messageId: 'm_js', senderId: 'u_js', isSelf: false }),
+          makeTimelineItem({ key: 'msg:m_data', messageId: 'm_data', senderId: 'u_data', isSelf: false }),
+          makeTimelineItem({ key: 'msg:m_proto', messageId: 'm_proto', senderId: 'u_proto', isSelf: false }),
+          makeTimelineItem({
+            key: 'msg:m_ok',
+            messageId: 'm_ok',
+            senderId: 'bot_av_1',
+            senderType: 'BOT',
+            isSelf: false
+          })
+        ],
+        hasMore: false,
+        loadingHistory: false,
+        usersById: {
+          u_js: {
+            id: 'u_js',
+            username: 'u_js',
+            displayName: 'JS',
+            avatarUrl: 'javascript:alert(1)',
+            accountType: 'HUMAN'
+          },
+          u_data: {
+            id: 'u_data',
+            username: 'u_data',
+            displayName: 'SVG',
+            avatarUrl: 'data:image/svg+xml,<svg/>',
+            accountType: 'HUMAN'
+          },
+          u_proto: {
+            id: 'u_proto',
+            username: 'u_proto',
+            displayName: 'Proto',
+            avatarUrl: '//evil.example/a.png',
+            accountType: 'HUMAN'
+          },
+          bot_av_1: {
+            id: 'bot_av_1',
+            username: 'bot_av_1',
+            displayName: 'Safe Bot',
+            avatarUrl: '/api/v2/assets/avatars/bot-safe.png',
+            accountType: 'BOT'
+          }
+        }
+      }
+    })
+
+    expect(chatWrapper.get('[data-testid="v2-msg-bubble-m_js"]').find('img').exists()).toBe(false)
+    expect(chatWrapper.get('[data-testid="v2-msg-bubble-m_data"]').find('img').exists()).toBe(false)
+    expect(chatWrapper.get('[data-testid="v2-msg-bubble-m_proto"]').find('img').exists()).toBe(false)
+    expect(chatWrapper.get('[data-testid="v2-msg-bubble-m_ok"] img').attributes('src')).toBe(
+      'http://localhost:8088/api/v2/assets/avatars/bot-safe.png'
+    )
+    chatWrapper.unmount()
+
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/v2/desktop/chat', meta: { layoutMode: 'desktop' }, component: V2DesktopShellView }]
+    })
+    await router.push('/v2/desktop/chat')
+    await router.isReady()
+    const shellWrapper = mount(V2DesktopShellView, { global: { plugins: [router] } })
+    await flushPromises()
+    expect(shellWrapper.get('[data-testid="v2-pinned-bot-card"] img').attributes('src')).toBe(
+      'http://localhost:8088/api/v2/assets/avatars/bot-safe.png'
+    )
+    shellWrapper.unmount()
+  })
+
+  it('prevents global contactsStore.searchResults leakage and ignores IME composing Enter in V2QuickSearchModal', async () => {
+    const contactsStore = useV2ContactsStore()
+    contactsStore.searchResults = [
+      {
+        id: 'u_leaked_global',
+        username: 'leaked',
+        displayName: 'Leaked User',
+        avatarUrl: null,
+        accountType: 'HUMAN'
+      }
+    ]
+    const searchSpy = vi.spyOn(contactsStore, 'searchUsers').mockResolvedValue([
+      {
+        id: 'u_fresh_hit',
+        username: 'fresh',
+        displayName: 'Fresh Hit',
+        avatarUrl: null,
+        accountType: 'HUMAN'
+      }
+    ])
+
+    const wrapper = mount(V2QuickSearchModal, {
+      props: { rooms: [], activeRoomId: null }
+    })
+
+    // Freshly opened modal must NOT leak pre-populated global searchResults
+    expect(wrapper.find('[data-testid="v2-quick-search-user-u_leaked_global"]').exists()).toBe(false)
+
+    // Enter during IME composition must NOT trigger remote search
+    const input = wrapper.get('[data-testid="v2-quick-search-input"]')
+    await input.setValue('zhongwen')
+    await input.trigger('keydown', { key: 'Enter', isComposing: true })
+    expect(searchSpy).not.toHaveBeenCalled()
+
+    // Clean Enter triggers remote search and populates modal-local results
+    await input.trigger('keydown', { key: 'Enter', isComposing: false })
+    await flushPromises()
+    expect(searchSpy).toHaveBeenCalledWith('zhongwen')
+    expect(wrapper.find('[data-testid="v2-quick-search-user-u_fresh_hit"]').exists()).toBe(true)
+
+    // Clearing input clears modal-local results without leaking global state
+    await input.setValue('')
+    await nextTick()
+    expect(wrapper.find('[data-testid="v2-quick-search-user-u_fresh_hit"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="v2-quick-search-user-u_leaked_global"]').exists()).toBe(false)
     wrapper.unmount()
   })
 })

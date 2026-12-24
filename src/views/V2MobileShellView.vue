@@ -227,6 +227,8 @@ import V2NotificationsPane from '@/components/V2NotificationsPane.vue'
 import V2ProfilePane from '@/components/V2ProfilePane.vue'
 import V2RoomList, { type V2PinnedBotInfo } from '@/components/V2RoomList.vue'
 import V2RoomSettingsPanel from '@/components/V2RoomSettingsPanel.vue'
+import { DEFAULT_V2_API_PATH, resolveV2Endpoints } from '@/config/deployment'
+import { resolveAvatarDisplayUrl } from '@/core/api'
 import { getV2CoreContext } from '@/core/context'
 import { useV2BotStore } from '@/core/stores/bot'
 import { switchWebLayoutMode } from '@/router/webLayout'
@@ -291,6 +293,15 @@ watch(
   { immediate: true }
 )
 
+const apiBaseUrl = computed(() => {
+  try {
+    const ctx = getV2CoreContext()
+    return resolveV2Endpoints({ runtimePlatform: ctx.platform.runtime.runtimePlatform }).apiBaseUrl
+  } catch {
+    return DEFAULT_V2_API_PATH
+  }
+})
+
 const pinnedBotInfo = computed<V2PinnedBotInfo | null>(() => {
   const firstBot = botStore.enabledBots[0]
   if (!firstBot) return null
@@ -298,7 +309,7 @@ const pinnedBotInfo = computed<V2PinnedBotInfo | null>(() => {
   return {
     botId: firstBot.botId,
     displayName: firstBot.displayName,
-    avatarUrl: firstBot.avatarUrl,
+    avatarUrl: resolveAvatarDisplayUrl(firstBot.avatarUrl, apiBaseUrl.value),
     hostOnline: Boolean(host?.online)
   }
 })

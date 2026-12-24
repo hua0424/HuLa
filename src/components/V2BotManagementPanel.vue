@@ -254,7 +254,7 @@
                 </button>
                 <div
                   v-if="openHostMenuId === host.hostId"
-                  class="absolute right-0 bottom-32px z-20 min-w-132px rounded-10px bg-v2-canvas border border-solid border-v2-border shadow-[0_12px_32px_rgba(15,23,42,0.08)] p-4px flex flex-col gap-2px"
+                  class="absolute right-0 top-full mt-4px z-20 min-w-132px rounded-10px bg-v2-canvas border border-solid border-v2-border shadow-[0_12px_32px_rgba(15,23,42,0.08)] p-4px flex flex-col gap-2px"
                   :data-testid="`v2-host-menu-${host.hostId}`">
                   <button
                     type="button"

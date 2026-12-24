@@ -830,6 +830,8 @@ import {
 } from 'lucide-vue-next'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { showMessageSeq } from '@/config/runtimeConfig'
+import { DEFAULT_V2_API_PATH, resolveV2Endpoints } from '@/config/deployment'
+import { resolveAvatarDisplayUrl } from '@/core/api'
 import { copyTextToClipboard } from '@/core/clipboard'
 import { getV2CoreContext } from '@/core/context'
 import { createImeComposerGuard } from '@/core/ime'
@@ -1124,10 +1126,19 @@ const resolveSenderLabel = (userId: string): string => {
   return userId
 }
 
+const apiBaseUrl = computed(() => {
+  try {
+    const ctx = getV2CoreContext()
+    return resolveV2Endpoints({ runtimePlatform: ctx.platform.runtime.runtimePlatform }).apiBaseUrl
+  } catch {
+    return DEFAULT_V2_API_PATH
+  }
+})
+
 const resolveSenderAvatar = (userId: string): string | null => {
   const member = membersByUserId.value[userId]
-  if (member?.user?.avatarUrl) return member.user.avatarUrl
-  return props.usersById?.[userId]?.avatarUrl ?? null
+  const rawUrl = member?.user?.avatarUrl ?? props.usersById?.[userId]?.avatarUrl ?? null
+  return resolveAvatarDisplayUrl(rawUrl, apiBaseUrl.value)
 }
 
 const humanAvatarClass = (item: V2TimelineItem): string => {

@@ -20,15 +20,15 @@
           placeholder="搜索已有会话、群聊，或输入账号 ID（u_ / bot_）搜索新用户"
           data-testid="v2-quick-search-input"
           aria-label="快捷搜索输入框"
-          @keydown.enter="runRemoteSearch" />
+          @keydown.enter="handleEnterKeydown" />
         <button
           v-if="query.trim()"
           type="button"
           class="px-9px py-4px rounded-6px bg-v2-accent hover:bg-v2-accent-hover text-white border-0 text-12px font-500 cursor-pointer shrink-0 disabled:opacity-50"
           data-testid="v2-quick-search-submit"
-          :disabled="contactsStore.searchingUsers"
+          :disabled="searchingRemote"
           @click="runRemoteSearch">
-          {{ contactsStore.searchingUsers ? '搜索中...' : '搜用户' }}
+          {{ searchingRemote ? '搜索中...' : '搜用户' }}
         </button>
         <button
           type="button"
@@ -79,22 +79,22 @@
       <div class="v2-scroll flex-1 overflow-y-auto p-12px flex flex-col gap-14px">
         <!-- 远程搜索结果（搜新用户 / Bot 加好友） -->
         <div
-          v-if="(scope === 'all' || scope === 'users') && (contactsStore.searchResults.length > 0 || hasSearchedRemote)"
+          v-if="(scope === 'all' || scope === 'users') && (remoteResults.length > 0 || hasSearchedRemote)"
           class="flex flex-col gap-6px">
           <div class="px-6px text-11px font-600 text-v2-muted">可添加的新用户（账号 ID / 昵称匹配）</div>
           <div
-            v-if="contactsStore.searchingUsers"
+            v-if="searchingRemote"
             class="px-10px py-8px text-12px text-v2-muted">
             正在搜索用户...
           </div>
           <div
-            v-else-if="contactsStore.searchResults.length === 0"
+            v-else-if="remoteResults.length === 0"
             class="px-10px py-8px text-12px text-v2-muted">
             未找到匹配的新用户，可尝试精确输入账号 ID（u_ / bot_）
           </div>
           <ul v-else class="m-0 p-0 list-none flex flex-col gap-4px" data-testid="v2-quick-search-users">
             <li
-              v-for="user in contactsStore.searchResults"
+              v-for="user in remoteResults"
               :key="user.id"
               class="flex items-center justify-between gap-10px px-10px py-8px rounded-10px hover:bg-v2-sidebar transition-colors"
               :data-testid="`v2-quick-search-user-${user.id}`">
@@ -239,10 +239,11 @@
 
 <script setup lang="ts">
 import { Bot, CornerDownLeft, Hash, Plus, Search, X } from 'lucide-vue-next'
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useV2BotStore } from '@/core/stores/bot'
 import { useV2ContactsStore } from '@/core/stores/contacts'
 import { isBotAccount, type V2RoomView } from '@/core/types'
+import type { PublicUser } from '@/platform/contracts/auth'
 
 type SearchScope = 'all' | 'users' | 'rooms' | 'bots'
 
@@ -271,10 +272,23 @@ const scopeTabs: Array<{ value: SearchScope; label: string }> = [
 const inputRef = ref<HTMLInputElement | null>(null)
 const query = ref('')
 const scope = ref<SearchScope>('all')
+const remoteResults = ref<PublicUser[]>([])
+const searchingRemote = ref(false)
 const hasSearchedRemote = ref(false)
 const sendingRequestUserId = ref<string | null>(null)
 const feedback = ref<string | null>(null)
 const feedbackKind = ref<'info' | 'error'>('info')
+let searchSeq = 0
+
+watch(query, (val) => {
+  if (!val.trim()) {
+    searchSeq += 1
+    remoteResults.value = []
+    searchingRemote.value = false
+    hasSearchedRemote.value = false
+    feedback.value = null
+  }
+})
 
 const botIdSet = computed(() => new Set(props.botIds ?? []))
 
@@ -305,16 +319,30 @@ const filteredBots = computed(() => {
   })
 })
 
+const handleEnterKeydown = (event: KeyboardEvent) => {
+  if (event.isComposing || event.keyCode === 229) return
+  void runRemoteSearch()
+}
+
 const runRemoteSearch = async () => {
   const kw = query.value.trim()
   if (!kw) return
+  const seq = ++searchSeq
   feedback.value = null
   hasSearchedRemote.value = true
+  searchingRemote.value = true
   try {
-    await contactsStore.searchUsers(kw)
+    const items = await contactsStore.searchUsers(kw)
+    if (seq !== searchSeq) return
+    remoteResults.value = items
   } catch (error) {
+    if (seq !== searchSeq) return
     feedbackKind.value = 'error'
     feedback.value = error instanceof Error ? error.message : String(error)
+  } finally {
+    if (seq === searchSeq) {
+      searchingRemote.value = false
+    }
   }
 }
 
@@ -352,6 +380,9 @@ const handleGlobalKeydown = (event: KeyboardEvent) => {
 }
 
 onMounted(() => {
+  searchSeq += 1
+  remoteResults.value = []
+  hasSearchedRemote.value = false
   window.addEventListener('keydown', handleGlobalKeydown)
   void nextTick(() => {
     inputRef.value?.focus()
