@@ -48,18 +48,20 @@ export type V2WsHumanFrameType =
   | 'notifications.changed'
 
 export type V2WsPluginFrameType =
-  | 'aiclaw.trigger'
-  | 'aiclaw.received'
-  | 'aiclaw.receipt'
-  | 'aiclaw.receipt.query'
-  | 'aiclaw.config.updated'
+  | 'host.scan'
+  | 'host.models.query'
+  | 'bot.trigger'
+  | 'bot.received'
+  | 'bot.receipt'
+  | 'bot.receipt.query'
+  | 'bot.config.updated'
   | 'run.heartbeat'
   | 'run.query'
   | 'run.snapshot'
   | 'history.sessions.query'
   | 'history.sessions.result'
-  | 'history.records.query'
-  | 'history.records.result'
+  | 'history.turns.query'
+  | 'history.turns.result'
 
 export type V2WsFrameType = V2WsControlFrameType | V2WsHumanFrameType | V2WsPluginFrameType
 
@@ -69,7 +71,7 @@ export interface WsAuthPayload {
 
 export interface WsReadyPayload {
   actorId: string
-  actorType: 'HUMAN' | 'AICLAW'
+  actorType: 'HUMAN' | 'BOT'
   connectionEpoch: string
   serverTime: string
   heartbeatIntervalMs: number

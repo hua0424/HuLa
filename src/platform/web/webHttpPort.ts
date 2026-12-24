@@ -96,9 +96,39 @@ export function createWebHttpPort(options: CreateWebHttpPortOptions): HttpPort {
       }
     }
 
-    const signal = requireAuth
+    const baseSignal = requireAuth
       ? options.sessionEpoch.createScopedSignal(capturedEpoch, reqOptions.signal)
       : reqOptions.signal
+
+    let timeoutController: AbortController | null = null
+    let timeoutTimer: ReturnType<typeof setTimeout> | null = null
+    let onBaseAbort: (() => void) | null = null
+    let signal = baseSignal
+
+    if (typeof reqOptions.timeoutMs === 'number' && reqOptions.timeoutMs > 0) {
+      timeoutController = new AbortController()
+      if (baseSignal?.aborted) {
+        timeoutController.abort(baseSignal.reason)
+      } else if (baseSignal) {
+        onBaseAbort = () => timeoutController?.abort(baseSignal.reason)
+        baseSignal.addEventListener('abort', onBaseAbort, { once: true })
+      }
+      timeoutTimer = setTimeout(() => {
+        timeoutController?.abort(new DOMException('Request timeout', 'TimeoutError'))
+      }, reqOptions.timeoutMs)
+      signal = timeoutController.signal
+    }
+
+    const cleanupTimeout = () => {
+      if (timeoutTimer !== null) {
+        clearTimeout(timeoutTimer)
+        timeoutTimer = null
+      }
+      if (baseSignal && onBaseAbort) {
+        baseSignal.removeEventListener('abort', onBaseAbort)
+        onBaseAbort = null
+      }
+    }
 
     const url = buildUrlWithQuery(apiBaseUrl, reqOptions.path, reqOptions.query)
     let response: Response
@@ -116,6 +146,7 @@ export function createWebHttpPort(options: CreateWebHttpPortOptions): HttpPort {
         signal
       })
     } catch (error) {
+      cleanupTimeout()
       if (requireAuth && !options.sessionEpoch.isCurrent(capturedEpoch)) {
         throw new SessionEpochStaleError(capturedEpoch, options.sessionEpoch.current, 'webHttp.aborted')
       }
@@ -123,11 +154,17 @@ export function createWebHttpPort(options: CreateWebHttpPortOptions): HttpPort {
     }
 
     if (requireAuth && !options.sessionEpoch.isCurrent(capturedEpoch)) {
+      cleanupTimeout()
       throw new SessionEpochStaleError(capturedEpoch, options.sessionEpoch.current, 'webHttp.after')
     }
 
     const respRequestId = response.headers.get('x-request-id') || requestId
-    const bodyText = await response.text()
+    let bodyText: string
+    try {
+      bodyText = await response.text()
+    } finally {
+      cleanupTimeout()
+    }
 
     if (requireAuth && !options.sessionEpoch.isCurrent(capturedEpoch)) {
       throw new SessionEpochStaleError(capturedEpoch, options.sessionEpoch.current, 'webHttp.afterBody')

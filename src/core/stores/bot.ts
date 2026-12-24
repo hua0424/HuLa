@@ -6,27 +6,31 @@ import { V2_STORE_OPTIONS } from '@/core/storeOptions'
 import { useV2ChatStore } from '@/core/stores/chat'
 import {
   type ActiveRunSummaryDto,
-  type AiclawHistoryRecordDto,
-  type AiclawHistorySessionDto,
-  type AiclawInstanceCreateResponseDto,
-  type AiclawInstanceDto,
-  type AiclawRotateSecretResponseDto,
-  type AiclawRunRefreshResponseDto,
-  type AiclawTaskState,
-  type AiclawTaskViewDto,
+  type BotCreateResponseDto,
+  type BotDetail,
+  type BotHistorySessionDto,
+  type BotHistoryTurnDto,
+  type BotRunRefreshResponseDto,
+  type BotTaskState,
+  type BotTaskViewDto,
   type ChatRunStatusFramePayload,
   type ChatTaskUpdatedFramePayload,
-  isAiclawRunningState,
-  isAiclawTerminalState
+  type FrameworkModelDto,
+  type HostCreateResponseDto,
+  type HostRotateSecretResponseDto,
+  type HostScanResponseDto,
+  type HostSummary,
+  isBotRunningState,
+  isBotTerminalState
 } from '@/core/types'
 import type { PickedFile } from '@/platform/contracts/file'
 import { SessionEpochStaleError, V2HttpError } from '@/platform/contracts/http'
 
 export const HANDOVER_UNCONFIRMED_MS = 5_000
-export const AICLAW_STATUS_POLL_INTERVAL_MS = 60_000
-export const AICLAW_STATUS_BATCH_LIMIT = 50
+export const BOT_STATUS_POLL_INTERVAL_MS = 60_000
+export const BOT_STATUS_BATCH_LIMIT = 50
 
-export interface V2AiclawTaskEntry extends AiclawTaskViewDto {
+export interface V2BotTaskEntry extends BotTaskViewDto {
   roomId: string
   memberEpoch: string
   firstSeenAtMs: number
@@ -47,35 +51,52 @@ export interface V2AiclawTaskEntry extends AiclawTaskViewDto {
 export interface V2RoomBusyEntry {
   roomId: string
   messageId: string
-  targetAiclawId: string
+  targetBotId: string
   state: 'BUSY'
   version: string
   memberEpoch: string
 }
 
-export interface V2IssuedAiclawSecret {
-  aiclawId: string
+export interface V2IssuedHostSecret {
+  hostId: string
   displayName: string
-  instanceSecret: string
+  secretVersion?: number | string
+  hostSecret: string
 }
 
-export interface V2AiclawHistoryError {
+export interface V2HostFrameworkModelsEntry {
+  hostId: string
+  frameworkId: string
+  models: FrameworkModelDto[]
+  cached: boolean
+  fetchedAt: string | null
+}
+
+export interface V2BotHistoryError {
   code: string
   status?: number
   message: string
 }
 
-export interface V2AiclawTaskDisplayInfo {
+export interface V2BotTaskDisplayInfo {
   label: string
   tone: 'neutral' | 'info' | 'warning' | 'success' | 'danger'
   detail?: string
 }
 
-function makeTaskKey(messageId: string, targetAiclawId: string): string {
-  return `${messageId}::${targetAiclawId}`
+export function makeHostFrameworkKey(hostId: string, frameworkId: string): string {
+  return `${hostId}::${frameworkId}`
 }
 
-function nonTerminalStateRank(state: AiclawTaskState): number {
+export function resolveHistorySessionRoomKey(session: BotHistorySessionDto): string {
+  return (session.roomKey || session.sessionRef || session.roomId || '').trim()
+}
+
+function makeTaskKey(messageId: string, targetBotId: string): string {
+  return `${messageId}::${targetBotId}`
+}
+
+function nonTerminalStateRank(state: BotTaskState): number {
   switch (state) {
     case 'PENDING_HANDOVER':
       return 1
@@ -120,45 +141,70 @@ export function normalizeHeartbeatTimestamp(raw: unknown): string | null {
   return trimmed
 }
 
-function isValidServerTaskItem(item: unknown): item is AiclawTaskViewDto {
+function isValidServerTaskItem(item: unknown): item is BotTaskViewDto {
   if (!item || typeof item !== 'object') return false
   const rec = item as Record<string, unknown>
   return (
     typeof rec.messageId === 'string' &&
     rec.messageId.trim().length > 0 &&
-    typeof rec.targetAiclawId === 'string' &&
-    rec.targetAiclawId.trim().length > 0 &&
+    typeof rec.targetBotId === 'string' &&
+    rec.targetBotId.trim().length > 0 &&
     typeof rec.state === 'string' &&
     rec.state.trim().length > 0
   )
 }
 
-export function classifyAiclawHistoryError(error: unknown): V2AiclawHistoryError {
+export function formatHostRpcError(error: unknown): string {
+  if (error instanceof V2HttpError) {
+    if (error.status === 503 || error.code === 'HOST_OFFLINE') {
+      return `Host 当前离线，请先启动并连接 Host (503 ${error.code || 'HOST_OFFLINE'})`
+    }
+    if (error.status === 504 || error.code === 'HOST_SCAN_TIMEOUT') {
+      return `Host 扫描或模型拉取超时 (504 ${error.code || 'HOST_SCAN_TIMEOUT'})，请稍后重试`
+    }
+    if (error.code === 'FRAMEWORK_UNAVAILABLE') {
+      return `目标框架当前不可用 (${error.code}): ${error.message}`
+    }
+    if (error.code === 'FRAMEWORK_NOT_CONFIGURED') {
+      return `尚未配置执行框架 (${error.code}): ${error.message}`
+    }
+    if (error.code === 'INVALID_RUNTIME_OPTION') {
+      return `模型或思考强度配置无效 (${error.code}): ${error.message}`
+    }
+    return `${error.code}: ${error.message}`
+  }
+  if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) {
+    return '请求超时，请检查 Host 连接状态后重试'
+  }
+  return error instanceof Error ? error.message : String(error)
+}
+
+export function classifyBotHistoryError(error: unknown): V2BotHistoryError {
   if (error instanceof V2HttpError) {
     if (error.status === 403 || error.status === 404 || error.code === 'USER_NOT_FOUND') {
       return {
         code: error.code || 'FORBIDDEN',
         status: error.status,
-        message: '仅实例主人可查看框架历史，当前账号无权访问或实例已删除'
+        message: '仅 Bot 主人可查看执行历史，当前账号无权访问或 Bot 已删除'
       }
     }
     if (
       error.status === 503 ||
-      error.code === 'AICLAW_OFFLINE' ||
+      error.code === 'HOST_OFFLINE' ||
       error.code === 'HISTORY_CONNECTION_LOST' ||
       error.code === 'ROUTE_UNCERTAIN'
     ) {
       return {
-        code: error.code || 'AICLAW_OFFLINE',
+        code: error.code || 'HOST_OFFLINE',
         status: error.status,
-        message: '插件当前未连接或已离线，无法读取框架历史 (503)'
+        message: 'Host 当前未连接或已离线，无法读取执行历史 (503 HOST_OFFLINE)'
       }
     }
     if (error.status === 504 || error.code === 'HISTORY_QUERY_TIMEOUT') {
       return {
         code: error.code || 'HISTORY_QUERY_TIMEOUT',
         status: error.status,
-        message: '查询插件框架历史超时 (504)，请稍后重试'
+        message: '查询执行历史超时 (504)，请稍后重试'
       }
     }
     return {
@@ -173,7 +219,7 @@ export function classifyAiclawHistoryError(error: unknown): V2AiclawHistoryError
   }
 }
 
-export function formatAiclawRefreshError(error: unknown): string {
+export function formatBotRefreshError(error: unknown): string {
   if (error instanceof V2HttpError) {
     if (error.status === 404 && error.code === 'RUN_NOT_FOUND') {
       return '状态暂无法确认，正在向服务端核验最新任务状态'
@@ -184,8 +230,8 @@ export function formatAiclawRefreshError(error: unknown): string {
     if (error.status === 409 && error.code === 'RUN_RESULT_CONFLICT') {
       return '任务结果冲突，请保留已有终态 (409 RUN_RESULT_CONFLICT)'
     }
-    if (error.status === 503 || error.code === 'AICLAW_OFFLINE' || error.code === 'RUN_QUERY_INTERRUPTED') {
-      return '插件离线或连接中断，暂无法刷新 (503)'
+    if (error.status === 503 || error.code === 'HOST_OFFLINE' || error.code === 'RUN_QUERY_INTERRUPTED') {
+      return 'Host 离线或连接中断，暂无法刷新 (503 HOST_OFFLINE)'
     }
     if (error.status === 504 || error.code === 'RUN_QUERY_TIMEOUT') {
       return '刷新任务超时 (504)，请稍后重试'
@@ -201,14 +247,14 @@ export function formatAiclawRefreshError(error: unknown): string {
  *   严禁使用端侧 Date.now() / lastHeartbeatAt / handoverDeadline / 首次可见时间做本地超时推断（免疫端侧时钟偏移）；
  * - PENDING_HANDOVER 仅保留 5s 送达未确认 UI 提示，60s 交接超时严格以服务端终态 DELIVERY_EXPIRED 为准。
  */
-export function describeAiclawTaskState(task: V2AiclawTaskEntry, nowMs: number = Date.now()): V2AiclawTaskDisplayInfo {
-  if (task.temporarilyPaused && !isAiclawTerminalState(task.state)) {
+export function describeBotTaskState(task: V2BotTaskEntry, nowMs: number = Date.now()): V2BotTaskDisplayInfo {
+  if (task.temporarilyPaused && !isBotTerminalState(task.state)) {
     return { label: '状态核验中…', tone: 'neutral' }
   }
 
   switch (task.state) {
     case 'OFFLINE':
-      return { label: '插件离线（未触发）', tone: 'neutral' }
+      return { label: 'Host 离线（未触发）', tone: 'neutral' }
     case 'ROUTE_UNCERTAIN':
       return { label: '路由不确定（未触发）', tone: 'warning' }
     case 'PENDING_HANDOVER': {
@@ -249,38 +295,53 @@ export function describeAiclawTaskState(task: V2AiclawTaskEntry, nowMs: number =
   }
 }
 
-export const useV2AiclawStore = defineStore(
-  'v2-aiclaw',
+export const useV2BotStore = defineStore(
+  'v2-bot',
   () => {
-    // 实例管理（纯内存态，严禁落盘）
-    const instances = ref<AiclawInstanceDto[]>([])
-    const instancesLoaded = ref(false)
-    const loadingInstances = ref(false)
-    const instancesError = ref<string | null>(null)
-    const lastIssuedSecret = ref<V2IssuedAiclawSecret | null>(null)
+    // === Host 两级管理状态（纯内存态，严禁落盘） ===
+    const hosts = ref<HostSummary[]>([])
+    const hostsLoaded = ref(false)
+    const loadingHosts = ref(false)
+    const hostsError = ref<string | null>(null)
+    const selectedHostId = ref<string | null>(null)
+    const scanningHostIds = ref<Record<string, boolean>>({})
+    const lastIssuedHostSecret = ref<V2IssuedHostSecret | null>(null)
 
-    // 主人在线只读框架历史（纯内存态，严禁写入 SQLite / IndexedDB / localStorage）
-    const historyAiclawId = ref<string | null>(null)
-    const historySessions = ref<AiclawHistorySessionDto[]>([])
+    // === Bot 管理状态（纯内存态，严禁落盘） ===
+    const bots = ref<BotDetail[]>([])
+    const botsLoaded = ref(false)
+    const loadingBots = ref(false)
+    const botsError = ref<string | null>(null)
+
+    // === 框架模型目录缓存（key = `${hostId}::${frameworkId}`） ===
+    const modelsCacheByHostFramework = ref<Record<string, V2HostFrameworkModelsEntry>>({})
+    const loadingModelsByKey = ref<Record<string, boolean>>({})
+    const modelsErrorByKey = ref<Record<string, string>>({})
+
+    // === 主人在线只读执行历史（纯内存态，严禁写入 SQLite / IndexedDB / localStorage） ===
+    const historyBotId = ref<string | null>(null)
+    const historySessions = ref<BotHistorySessionDto[]>([])
     const historySessionsNextCursor = ref<string | null>(null)
     const loadingHistorySessions = ref(false)
-    const historySessionsError = ref<V2AiclawHistoryError | null>(null)
-    const selectedHistorySessionRef = ref<string | null>(null)
-    const historyRecords = ref<AiclawHistoryRecordDto[]>([])
-    const historyRecordsNextCursor = ref<string | null>(null)
-    const loadingHistoryRecords = ref(false)
-    const historyRecordsError = ref<V2AiclawHistoryError | null>(null)
+    const historySessionsError = ref<V2BotHistoryError | null>(null)
+    const selectedHistoryRoomKey = ref<string | null>(null)
+    const historyTurns = ref<BotHistoryTurnDto[]>([])
+    const historyTurnsNextCursor = ref<string | null>(null)
+    const loadingHistoryTurns = ref(false)
+    const historyTurnsError = ref<V2BotHistoryError | null>(null)
 
-    // 每房间任务状态（触发人私有，按 messageId::targetAiclawId 索引）
-    const tasksByRoom = ref<Record<string, Record<string, V2AiclawTaskEntry>>>({})
-    // 每房间公开忙碌态（绝不含 runId / deliveryId）
+    // === 每房间任务状态（触发人私有，按 messageId::targetBotId 索引） ===
+    const tasksByRoom = ref<Record<string, Record<string, V2BotTaskEntry>>>({})
+    // === 每房间公开忙碌态（绝不含 runId / deliveryId） ===
     const busyByRoom = ref<Record<string, Record<string, V2RoomBusyEntry>>>({})
 
-    let instancesOpGen = 0
+    let hostsOpGen = 0
+    let botsOpGen = 0
     let historySessionsGen = 0
-    let historyRecordsGen = 0
+    let historyTurnsGen = 0
     let globalTaskUpdateSeq = 0
     let statusRequestSeq = 0
+    const modelsReqGenByKey = new Map<string, number>()
 
     const roomFenceGenByRoom = new Map<string, number>()
     const minAcceptedMemberEpochByRoom = new Map<string, bigint>()
@@ -291,7 +352,33 @@ export const useV2AiclawStore = defineStore(
     // 当前可见房 60s 单飞补查状态
     let pollingRoomId: string | null = null
     let pollingTimer: ReturnType<typeof setInterval> | null = null
-    const inFlightPollByRoom = new Map<string, Promise<V2AiclawTaskEntry[]>>()
+    const inFlightPollByRoom = new Map<string, Promise<V2BotTaskEntry[]>>()
+
+    // === 派生视图 ===
+    const botsByHostId = computed<Record<string, BotDetail[]>>(() => {
+      const grouped: Record<string, BotDetail[]> = {}
+      for (const bot of bots.value) {
+        const list = grouped[bot.hostId] ?? []
+        list.push(bot)
+        grouped[bot.hostId] = list
+      }
+      return grouped
+    })
+
+    const selectedHost = computed<HostSummary | null>(() => {
+      if (!selectedHostId.value) return null
+      return hosts.value.find((h) => h.hostId === selectedHostId.value) ?? null
+    })
+
+    const selectedHostBots = computed<BotDetail[]>(() => {
+      if (!selectedHostId.value) return []
+      return botsByHostId.value[selectedHostId.value] ?? []
+    })
+
+    const enabledBots = computed<BotDetail[]>(() => bots.value.filter((b) => b.enabled))
+
+    /** 跨全部 Host 聚合当前用户所有已启用 Bot ID（供联系人、统一搜索、群快捷邀请消费） */
+    const ownedBotIds = computed<string[]>(() => enabledBots.value.map((b) => b.botId))
 
     const getRoomFenceGen = (roomId: string): number => roomFenceGenByRoom.get(roomId) ?? 0
 
@@ -316,6 +403,39 @@ export const useV2AiclawStore = defineStore(
       return true
     }
 
+    const invalidateModelsCacheForHost = (hostId: string) => {
+      const prefix = `${hostId}::`
+      const nextCache = { ...modelsCacheByHostFramework.value }
+      let cacheChanged = false
+      for (const key of Object.keys(nextCache)) {
+        if (key.startsWith(prefix)) {
+          delete nextCache[key]
+          cacheChanged = true
+        }
+      }
+      if (cacheChanged) {
+        modelsCacheByHostFramework.value = nextCache
+      }
+
+      const nextErrors = { ...modelsErrorByKey.value }
+      let errChanged = false
+      for (const key of Object.keys(nextErrors)) {
+        if (key.startsWith(prefix)) {
+          delete nextErrors[key]
+          errChanged = true
+        }
+      }
+      if (errChanged) {
+        modelsErrorByKey.value = nextErrors
+      }
+
+      for (const key of Array.from(modelsReqGenByKey.keys())) {
+        if (key.startsWith(prefix)) {
+          modelsReqGenByKey.set(key, (modelsReqGenByKey.get(key) ?? 0) + 1)
+        }
+      }
+    }
+
     const stopRoomTaskPolling = () => {
       if (pollingTimer !== null) {
         clearInterval(pollingTimer)
@@ -326,17 +446,17 @@ export const useV2AiclawStore = defineStore(
 
     const clearHistory = () => {
       historySessionsGen += 1
-      historyRecordsGen += 1
-      historyAiclawId.value = null
+      historyTurnsGen += 1
+      historyBotId.value = null
       historySessions.value = []
       historySessionsNextCursor.value = null
       loadingHistorySessions.value = false
       historySessionsError.value = null
-      selectedHistorySessionRef.value = null
-      historyRecords.value = []
-      historyRecordsNextCursor.value = null
-      loadingHistoryRecords.value = false
-      historyRecordsError.value = null
+      selectedHistoryRoomKey.value = null
+      historyTurns.value = []
+      historyTurnsNextCursor.value = null
+      loadingHistoryTurns.value = false
+      historyTurnsError.value = null
     }
 
     const clearRoomState = (
@@ -391,16 +511,17 @@ export const useV2AiclawStore = defineStore(
       }
       doneVersionByRoom.delete(roomId)
 
-      // 若当前内存浏览的框架历史会话关联到已撤权/换代房间，同步清理防止旧期泄漏
-      if (selectedHistorySessionRef.value) {
-        const activeSession = historySessions.value.find((s) => s.sessionRef === selectedHistorySessionRef.value)
-        if (activeSession?.roomId === roomId) {
-          historyRecordsGen += 1
-          selectedHistorySessionRef.value = null
-          historyRecords.value = []
-          historyRecordsNextCursor.value = null
-          loadingHistoryRecords.value = false
-          historyRecordsError.value = null
+      if (selectedHistoryRoomKey.value) {
+        const activeSession = historySessions.value.find(
+          (s) => resolveHistorySessionRoomKey(s) === selectedHistoryRoomKey.value
+        )
+        if (activeSession?.roomId === roomId || selectedHistoryRoomKey.value === roomId) {
+          historyTurnsGen += 1
+          selectedHistoryRoomKey.value = null
+          historyTurns.value = []
+          historyTurnsNextCursor.value = null
+          loadingHistoryTurns.value = false
+          historyTurnsError.value = null
         }
       }
     }
@@ -437,7 +558,7 @@ export const useV2AiclawStore = defineStore(
     const removePrivateNonTerminalTask = (roomId: string, key: string) => {
       const roomTasks = tasksByRoom.value[roomId]
       const target = roomTasks?.[key]
-      if (target && !isAiclawTerminalState(target.state)) {
+      if (target && !isBotTerminalState(target.state)) {
         const nextRoomTasks = { ...roomTasks }
         delete nextRoomTasks[key]
         if (Object.keys(nextRoomTasks).length === 0) {
@@ -451,7 +572,6 @@ export const useV2AiclawStore = defineStore(
           }
         }
       }
-      // 仅移除当前条目忙碌标，不写 doneVersion（不伪造 DONE，同代恢复仍可重新展示）
       removeBusyEntry(roomId, key)
     }
 
@@ -459,10 +579,10 @@ export const useV2AiclawStore = defineStore(
       roomId: string,
       memberEpoch: string,
       messageId: string,
-      targetAiclawId: string,
+      targetBotId: string,
       version: string
     ) => {
-      const key = makeTaskKey(messageId, targetAiclawId)
+      const key = makeTaskKey(messageId, targetBotId)
       const incomingV = parseSeqBigInt(version || '0')
       const doneV = doneVersionByRoom.get(roomId)?.get(key)
       if (doneV !== undefined && incomingV <= doneV) {
@@ -472,11 +592,10 @@ export const useV2AiclawStore = defineStore(
       if (existing && compareVersionStrings(version, existing.version) < 0) {
         return
       }
-      // 仅保存公开投影字段，严禁写入 runId / deliveryId
       const entry: V2RoomBusyEntry = {
         roomId,
         messageId,
-        targetAiclawId,
+        targetBotId,
         state: 'BUSY',
         version: version || '0',
         memberEpoch
@@ -493,20 +612,20 @@ export const useV2AiclawStore = defineStore(
     const mergeTaskEntry = (
       roomId: string,
       memberEpoch: string,
-      incoming: AiclawTaskViewDto,
+      incoming: BotTaskViewDto,
       options: { source: 'delivery' | 'ws' | 'status' | 'refresh'; nowMs?: number } = { source: 'status' }
-    ): V2AiclawTaskEntry | null => {
-      if (!incoming.messageId || !incoming.targetAiclawId) return null
+    ): V2BotTaskEntry | null => {
+      if (!incoming.messageId || !incoming.targetBotId) return null
       if (!isMemberEpochAccepted(roomId, memberEpoch)) return null
 
       const nowMs = options.nowMs ?? Date.now()
-      const key = makeTaskKey(incoming.messageId, incoming.targetAiclawId)
+      const key = makeTaskKey(incoming.messageId, incoming.targetBotId)
       const roomTasks = tasksByRoom.value[roomId] ?? {}
       const existing = roomTasks[key]
       const normalizedIncomingHb = normalizeHeartbeatTimestamp(incoming.lastHeartbeatAt)
       const hasExplicitAwaiting = typeof incoming.awaitingConfirmation === 'boolean'
 
-      let nextEntry: V2AiclawTaskEntry
+      let nextEntry: V2BotTaskEntry
       if (!existing) {
         nextEntry = {
           ...incoming,
@@ -524,8 +643,8 @@ export const useV2AiclawStore = defineStore(
           statusUnconfirmed: false
         }
       } else {
-        const existingTerminal = isAiclawTerminalState(existing.state)
-        const incomingTerminal = isAiclawTerminalState(incoming.state)
+        const existingTerminal = isBotTerminalState(existing.state)
+        const incomingTerminal = isBotTerminalState(incoming.state)
 
         // 规则 1：终态绝不回退为非终态
         if (existingTerminal && !incomingTerminal) {
@@ -571,9 +690,6 @@ export const useV2AiclawStore = defineStore(
           }
         } else {
           // 规则 4：双非终态
-          // 严格对齐阿杰裁定：服务端同状态心跳只写 Redis、不升 version，因此 verCmp === 0 时
-          // 必须照常更新 lastHeartbeatAt 与 awaitingConfirmation（显式 false 立即清警告）；
-          // refresh 返回非终态不携带心跳/布尔值，严禁伪造心跳或强行清 awaitingConfirmation: true。
           const verCmp = compareVersionStrings(incoming.version, existing.version)
           if (verCmp < 0) {
             return existing
@@ -630,54 +746,291 @@ export const useV2AiclawStore = defineStore(
         }
       }
 
-      if (isAiclawTerminalState(nextEntry.state)) {
+      if (isBotTerminalState(nextEntry.state)) {
         removeBusyEntry(roomId, key, nextEntry.version)
-      } else if (isAiclawRunningState(nextEntry.state) && !nextEntry.temporarilyPaused) {
-        upsertBusyEntry(roomId, memberEpoch, nextEntry.messageId, nextEntry.targetAiclawId, nextEntry.version)
+      } else if (isBotRunningState(nextEntry.state) && !nextEntry.temporarilyPaused) {
+        upsertBusyEntry(roomId, memberEpoch, nextEntry.messageId, nextEntry.targetBotId, nextEntry.version)
       }
 
       return nextEntry
     }
 
-    // === 实例管理 ===
+    // === Host 管理 ===
 
-    const loadInstances = async (expectedEpoch?: number): Promise<AiclawInstanceDto[]> => {
+    const selectHost = (hostId: string | null) => {
+      selectedHostId.value = hostId
+    }
+
+    const loadHosts = async (expectedEpoch?: number): Promise<HostSummary[]> => {
       const ctx = getV2CoreContext()
       const epoch = expectedEpoch ?? ctx.platform.sessionEpoch.current
       if (!ctx.platform.sessionEpoch.isCurrent(epoch)) return []
 
-      const gen = ++instancesOpGen
-      loadingInstances.value = true
-      instancesError.value = null
+      const gen = ++hostsOpGen
+      loadingHosts.value = true
+      hostsError.value = null
       try {
-        const resp = await ctx.api.listAiclawInstances(epoch)
-        ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Aiclaw.loadInstances')
-        if (gen !== instancesOpGen) return instances.value
-        instances.value = Array.isArray(resp.data.items) ? resp.data.items.map((item) => ({ ...item })) : []
-        instancesLoaded.value = true
-        return instances.value
+        const resp = await ctx.api.listHosts(epoch)
+        ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Bot.loadHosts')
+        if (gen !== hostsOpGen) return hosts.value
+        const items = Array.isArray(resp.data.items)
+          ? resp.data.items.map((item) => ({
+              ...item,
+              frameworks: Array.isArray(item.frameworks) ? item.frameworks.map((fw) => ({ ...fw })) : []
+            }))
+          : []
+        hosts.value = items
+        hostsLoaded.value = true
+        if (!selectedHostId.value || !items.some((h) => h.hostId === selectedHostId.value)) {
+          selectedHostId.value = items[0]?.hostId ?? null
+        }
+        return hosts.value
       } catch (error) {
         if (error instanceof SessionEpochStaleError || !ctx.platform.sessionEpoch.isCurrent(epoch)) {
           return []
         }
-        if (gen === instancesOpGen) {
-          instancesError.value = error instanceof V2HttpError ? `${error.code}: ${error.message}` : String(error)
+        if (gen === hostsOpGen) {
+          hostsError.value = formatHostRpcError(error)
         }
         throw error
       } finally {
-        if (gen === instancesOpGen && ctx.platform.sessionEpoch.isCurrent(epoch)) {
-          loadingInstances.value = false
+        if (gen === hostsOpGen && ctx.platform.sessionEpoch.isCurrent(epoch)) {
+          loadingHosts.value = false
         }
       }
     }
 
-    const createInstance = async (input: {
+    const createHost = async (input: { displayName: string }): Promise<HostCreateResponseDto> => {
+      const ctx = getV2CoreContext()
+      const epoch = ctx.platform.sessionEpoch.current
+      const resp = await ctx.api.createHost(input, epoch)
+      ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Bot.createHost')
+      const created: HostSummary = {
+        ...resp.data.host,
+        frameworks: Array.isArray(resp.data.host.frameworks) ? resp.data.host.frameworks.map((fw) => ({ ...fw })) : []
+      }
+      hosts.value = [...hosts.value.filter((h) => h.hostId !== created.hostId), created]
+      selectedHostId.value = created.hostId
+      if (resp.data.hostSecret) {
+        lastIssuedHostSecret.value = {
+          hostId: created.hostId,
+          displayName: created.displayName,
+          secretVersion: created.secretVersion,
+          hostSecret: resp.data.hostSecret
+        }
+      }
+      return resp.data
+    }
+
+    const updateHost = async (
+      hostId: string,
+      patch: { displayName?: string; enabled?: boolean }
+    ): Promise<HostSummary> => {
+      const ctx = getV2CoreContext()
+      const epoch = ctx.platform.sessionEpoch.current
+      const resp = await ctx.api.updateHost(hostId, patch, epoch)
+      ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Bot.updateHost')
+      const updated: HostSummary = {
+        ...resp.data.host,
+        frameworks: Array.isArray(resp.data.host.frameworks) ? resp.data.host.frameworks.map((fw) => ({ ...fw })) : []
+      }
+      hosts.value = hosts.value.some((h) => h.hostId === updated.hostId)
+        ? hosts.value.map((h) => (h.hostId === updated.hostId ? updated : h))
+        : [...hosts.value, updated]
+      return updated
+    }
+
+    const deleteHost = async (hostId: string): Promise<void> => {
+      const ctx = getV2CoreContext()
+      const epoch = ctx.platform.sessionEpoch.current
+      await ctx.api.deleteHost(hostId, epoch)
+      ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Bot.deleteHost')
+
+      const removedBotIds = new Set(bots.value.filter((b) => b.hostId === hostId).map((b) => b.botId))
+      hosts.value = hosts.value.filter((h) => h.hostId !== hostId)
+      bots.value = bots.value.filter((b) => b.hostId !== hostId)
+      invalidateModelsCacheForHost(hostId)
+
+      if (lastIssuedHostSecret.value?.hostId === hostId) {
+        lastIssuedHostSecret.value = null
+      }
+      if (historyBotId.value && removedBotIds.has(historyBotId.value)) {
+        clearHistory()
+      }
+      if (selectedHostId.value === hostId) {
+        selectedHostId.value = hosts.value[0]?.hostId ?? null
+      }
+    }
+
+    const rotateHostSecret = async (hostId: string): Promise<HostRotateSecretResponseDto> => {
+      const ctx = getV2CoreContext()
+      const epoch = ctx.platform.sessionEpoch.current
+      const resp = await ctx.api.rotateHostSecret(hostId, epoch)
+      ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Bot.rotateHostSecret')
+      const target = hosts.value.find((h) => h.hostId === hostId)
+      hosts.value = hosts.value.map((h) => (h.hostId === hostId ? { ...h, secretVersion: resp.data.secretVersion } : h))
+      lastIssuedHostSecret.value = {
+        hostId: resp.data.hostId,
+        displayName: target?.displayName ?? resp.data.hostId,
+        secretVersion: resp.data.secretVersion,
+        hostSecret: resp.data.hostSecret
+      }
+      return resp.data
+    }
+
+    const scanHost = async (hostId: string): Promise<HostScanResponseDto> => {
+      const ctx = getV2CoreContext()
+      const epoch = ctx.platform.sessionEpoch.current
+      scanningHostIds.value = { ...scanningHostIds.value, [hostId]: true }
+      try {
+        const resp = await ctx.api.scanHost(hostId, epoch)
+        ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Bot.scanHost')
+        const scanned = resp.data
+        hosts.value = hosts.value.map((h) =>
+          h.hostId === hostId
+            ? {
+                ...h,
+                osPlatform: scanned.osPlatform,
+                osArch: scanned.osArch,
+                frameworks: Array.isArray(scanned.frameworks) ? scanned.frameworks.map((fw) => ({ ...fw })) : [],
+                catalogVersion: scanned.catalogVersion
+              }
+            : h
+        )
+        // 与服务端清空 models_cache_json 对齐：扫描成功后失效该 Host 的全部本地模型缓存
+        invalidateModelsCacheForHost(hostId)
+        return scanned
+      } finally {
+        if (ctx.platform.sessionEpoch.isCurrent(epoch)) {
+          const next = { ...scanningHostIds.value }
+          delete next[hostId]
+          scanningHostIds.value = next
+        }
+      }
+    }
+
+    const loadFrameworkModels = async (
+      hostId: string,
+      frameworkId: string,
+      options: { refresh?: boolean } = {}
+    ): Promise<V2HostFrameworkModelsEntry | null> => {
+      const ctx = getV2CoreContext()
+      const epoch = ctx.platform.sessionEpoch.current
+      if (!ctx.platform.sessionEpoch.isCurrent(epoch)) return null
+
+      const key = makeHostFrameworkKey(hostId, frameworkId)
+      if (!options.refresh && modelsCacheByHostFramework.value[key]) {
+        return modelsCacheByHostFramework.value[key]
+      }
+
+      const gen = (modelsReqGenByKey.get(key) ?? 0) + 1
+      modelsReqGenByKey.set(key, gen)
+      loadingModelsByKey.value = { ...loadingModelsByKey.value, [key]: true }
+      if (modelsErrorByKey.value[key]) {
+        const nextErr = { ...modelsErrorByKey.value }
+        delete nextErr[key]
+        modelsErrorByKey.value = nextErr
+      }
+
+      try {
+        const resp = await ctx.api.listFrameworkModels(
+          hostId,
+          frameworkId,
+          { refresh: Boolean(options.refresh) },
+          epoch
+        )
+        ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Bot.loadFrameworkModels')
+        if (modelsReqGenByKey.get(key) !== gen) {
+          return modelsCacheByHostFramework.value[key] ?? null
+        }
+        const entry: V2HostFrameworkModelsEntry = {
+          hostId: resp.data.hostId,
+          frameworkId: resp.data.frameworkId,
+          models: Array.isArray(resp.data.models) ? resp.data.models.map((m) => ({ ...m })) : [],
+          cached: Boolean(resp.data.cached),
+          fetchedAt: resp.data.fetchedAt ?? null
+        }
+        modelsCacheByHostFramework.value = {
+          ...modelsCacheByHostFramework.value,
+          [key]: entry
+        }
+        return entry
+      } catch (error) {
+        if (error instanceof SessionEpochStaleError || !ctx.platform.sessionEpoch.isCurrent(epoch)) {
+          return null
+        }
+        if (modelsReqGenByKey.get(key) === gen) {
+          modelsErrorByKey.value = {
+            ...modelsErrorByKey.value,
+            [key]: formatHostRpcError(error)
+          }
+        }
+        throw error
+      } finally {
+        if (modelsReqGenByKey.get(key) === gen && ctx.platform.sessionEpoch.isCurrent(epoch)) {
+          const nextLoading = { ...loadingModelsByKey.value }
+          delete nextLoading[key]
+          loadingModelsByKey.value = nextLoading
+        }
+      }
+    }
+
+    const clearIssuedHostSecret = () => {
+      lastIssuedHostSecret.value = null
+    }
+
+    // === Bot 管理 ===
+
+    const loadBots = async (options: { hostId?: string; expectedEpoch?: number } = {}): Promise<BotDetail[]> => {
+      const ctx = getV2CoreContext()
+      const epoch = options.expectedEpoch ?? ctx.platform.sessionEpoch.current
+      if (!ctx.platform.sessionEpoch.isCurrent(epoch)) return []
+
+      const gen = ++botsOpGen
+      loadingBots.value = true
+      botsError.value = null
+      try {
+        const resp = await ctx.api.listBots(options.hostId ? { hostId: options.hostId } : {}, epoch)
+        ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Bot.loadBots')
+        if (gen !== botsOpGen) return bots.value
+        const items = Array.isArray(resp.data.items) ? resp.data.items.map((item) => ({ ...item })) : []
+        if (options.hostId) {
+          bots.value = [...bots.value.filter((b) => b.hostId !== options.hostId), ...items]
+        } else {
+          bots.value = items
+          botsLoaded.value = true
+        }
+        return bots.value
+      } catch (error) {
+        if (error instanceof SessionEpochStaleError || !ctx.platform.sessionEpoch.isCurrent(epoch)) {
+          return []
+        }
+        if (gen === botsOpGen) {
+          botsError.value = formatHostRpcError(error)
+        }
+        throw error
+      } finally {
+        if (gen === botsOpGen && ctx.platform.sessionEpoch.isCurrent(epoch)) {
+          loadingBots.value = false
+        }
+      }
+    }
+
+    const loadHostsAndBots = async (expectedEpoch?: number): Promise<void> => {
+      await Promise.all([loadHosts(expectedEpoch), loadBots({ expectedEpoch })])
+    }
+
+    const createBot = async (input: {
+      hostId: string
       displayName: string
       avatarUrl?: string | null
       avatarFile?: PickedFile | null
       persona?: string | null
+      frameworkId?: string | null
+      modelId?: string | null
+      reasoningEffort?: string | null
       enabled?: boolean
-    }): Promise<AiclawInstanceCreateResponseDto> => {
+    }): Promise<BotCreateResponseDto> => {
       const ctx = getV2CoreContext()
       const epoch = ctx.platform.sessionEpoch.current
       let avatarUrl = input.avatarUrl ?? undefined
@@ -686,50 +1039,46 @@ export const useV2AiclawStore = defineStore(
           file: input.avatarFile,
           sessionEpoch: epoch
         })
-        ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Aiclaw.createInstance.afterAvatar')
+        ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Bot.createBot.afterAvatar')
         avatarUrl = uploaded.avatarUrl
       }
-      const resp = await ctx.api.createAiclawInstance(
+      const resp = await ctx.api.createBot(
         {
+          hostId: input.hostId,
           displayName: input.displayName,
           avatarUrl,
           persona: input.persona,
+          frameworkId: input.frameworkId,
+          modelId: input.modelId,
+          reasoningEffort: input.reasoningEffort,
           enabled: input.enabled
         },
         epoch
       )
-      ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Aiclaw.createInstance')
-      const created: AiclawInstanceDto = {
-        aiclawId: resp.data.aiclawId,
-        displayName: resp.data.displayName,
-        avatarUrl: resp.data.avatarUrl ?? null,
-        persona: resp.data.persona ?? null,
-        configVersion: resp.data.configVersion,
-        enabled: resp.data.enabled
-      }
-      instances.value = [...instances.value.filter((i) => i.aiclawId !== created.aiclawId), created].sort((a, b) =>
-        a.aiclawId.localeCompare(b.aiclawId)
+      ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Bot.createBot')
+      const created: BotDetail = { ...resp.data.bot }
+      bots.value = [...bots.value.filter((b) => b.botId !== created.botId), created].sort((a, b) =>
+        a.botId.localeCompare(b.botId)
       )
-      if (resp.data.instanceSecret) {
-        lastIssuedSecret.value = {
-          aiclawId: resp.data.aiclawId,
-          displayName: resp.data.displayName,
-          instanceSecret: resp.data.instanceSecret
-        }
-      }
+      hosts.value = hosts.value.map((h) =>
+        h.hostId === created.hostId ? { ...h, botCount: (botsByHostId.value[h.hostId] ?? []).length } : h
+      )
       return resp.data
     }
 
-    const updateInstance = async (
-      aiclawId: string,
+    const updateBot = async (
+      botId: string,
       patch: {
         displayName?: string
         avatarUrl?: string | null
         avatarFile?: PickedFile | null
-        persona?: string
+        persona?: string | null
+        frameworkId?: string | null
+        modelId?: string | null
+        reasoningEffort?: string | null
         enabled?: boolean
       }
-    ): Promise<AiclawInstanceDto> => {
+    ): Promise<BotDetail> => {
       const ctx = getV2CoreContext()
       const epoch = ctx.platform.sessionEpoch.current
       let avatarUrl = patch.avatarUrl
@@ -738,120 +1087,110 @@ export const useV2AiclawStore = defineStore(
           file: patch.avatarFile,
           sessionEpoch: epoch
         })
-        ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Aiclaw.updateInstance.afterAvatar')
+        ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Bot.updateBot.afterAvatar')
         avatarUrl = uploaded.avatarUrl
       }
-      const resp = await ctx.api.updateAiclawInstance(
-        aiclawId,
+      const resp = await ctx.api.updateBot(
+        botId,
         {
           displayName: patch.displayName,
           avatarUrl,
           persona: patch.persona,
+          frameworkId: patch.frameworkId,
+          modelId: patch.modelId,
+          reasoningEffort: patch.reasoningEffort,
           enabled: patch.enabled
         },
         epoch
       )
-      ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Aiclaw.updateInstance')
-      const updated: AiclawInstanceDto = { ...resp.data }
-      instances.value = instances.value.some((i) => i.aiclawId === updated.aiclawId)
-        ? instances.value.map((i) => (i.aiclawId === updated.aiclawId ? updated : i))
-        : [...instances.value, updated]
-      if (!updated.enabled && historyAiclawId.value === aiclawId) {
+      ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Bot.updateBot')
+      const updated: BotDetail = { ...resp.data.bot }
+      bots.value = bots.value.some((b) => b.botId === updated.botId)
+        ? bots.value.map((b) => (b.botId === updated.botId ? updated : b))
+        : [...bots.value, updated]
+      if (!updated.enabled && historyBotId.value === botId) {
         clearHistory()
       }
       return updated
     }
 
-    const toggleInstanceEnabled = async (aiclawId: string, enabled: boolean): Promise<AiclawInstanceDto> => {
-      return await updateInstance(aiclawId, { enabled })
+    const toggleBotEnabled = async (botId: string, enabled: boolean): Promise<BotDetail> => {
+      return await updateBot(botId, { enabled })
     }
 
-    const deleteInstance = async (aiclawId: string): Promise<void> => {
+    const deleteBot = async (botId: string): Promise<void> => {
       const ctx = getV2CoreContext()
       const epoch = ctx.platform.sessionEpoch.current
-      await ctx.api.deleteAiclawInstance(aiclawId, epoch)
-      ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Aiclaw.deleteInstance')
-      instances.value = instances.value.filter((i) => i.aiclawId !== aiclawId)
-      if (lastIssuedSecret.value?.aiclawId === aiclawId) {
-        lastIssuedSecret.value = null
+      const existing = bots.value.find((b) => b.botId === botId)
+      await ctx.api.deleteBot(botId, epoch)
+      ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Bot.deleteBot')
+      bots.value = bots.value.filter((b) => b.botId !== botId)
+      if (existing) {
+        hosts.value = hosts.value.map((h) =>
+          h.hostId === existing.hostId
+            ? { ...h, botCount: Math.max(0, (botsByHostId.value[h.hostId] ?? []).length) }
+            : h
+        )
       }
-      if (historyAiclawId.value === aiclawId) {
+      if (historyBotId.value === botId) {
         clearHistory()
       }
     }
 
-    const rotateSecret = async (aiclawId: string): Promise<AiclawRotateSecretResponseDto> => {
-      const ctx = getV2CoreContext()
-      const epoch = ctx.platform.sessionEpoch.current
-      const resp = await ctx.api.rotateAiclawSecret(aiclawId, epoch)
-      ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Aiclaw.rotateSecret')
-      const target = instances.value.find((i) => i.aiclawId === aiclawId)
-      lastIssuedSecret.value = {
-        aiclawId: resp.data.aiclawId,
-        displayName: target?.displayName ?? resp.data.aiclawId,
-        instanceSecret: resp.data.instanceSecret
-      }
-      return resp.data
-    }
-
-    const clearIssuedSecret = () => {
-      lastIssuedSecret.value = null
-    }
-
-    // === 主人在线只读框架历史（严格纯内存） ===
+    // === 主人在线只读执行历史（严格纯内存） ===
 
     const loadHistorySessions = async (
-      aiclawId: string,
+      botId: string,
       options: { cursor?: string; limit?: number; reset?: boolean } = {}
-    ): Promise<AiclawHistorySessionDto[]> => {
+    ): Promise<BotHistorySessionDto[]> => {
       const ctx = getV2CoreContext()
       const epoch = ctx.platform.sessionEpoch.current
       if (!ctx.platform.sessionEpoch.isCurrent(epoch)) return []
 
-      const isReset = options.reset || historyAiclawId.value !== aiclawId || !options.cursor
+      const isReset = options.reset || historyBotId.value !== botId || !options.cursor
       const gen = ++historySessionsGen
       if (isReset) {
-        historyAiclawId.value = aiclawId
+        historyBotId.value = botId
         historySessions.value = []
         historySessionsNextCursor.value = null
-        selectedHistorySessionRef.value = null
-        historyRecords.value = []
-        historyRecordsNextCursor.value = null
-        historyRecordsError.value = null
+        selectedHistoryRoomKey.value = null
+        historyTurns.value = []
+        historyTurnsNextCursor.value = null
+        historyTurnsError.value = null
       }
       loadingHistorySessions.value = true
       historySessionsError.value = null
 
       try {
-        const resp = await ctx.api.listAiclawHistorySessions(
-          aiclawId,
+        const resp = await ctx.api.listBotHistorySessions(
+          botId,
           { cursor: isReset ? undefined : options.cursor, limit: options.limit ?? 20 },
           epoch
         )
-        ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Aiclaw.loadHistorySessions')
-        if (gen !== historySessionsGen || historyAiclawId.value !== aiclawId) {
+        ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Bot.loadHistorySessions')
+        if (gen !== historySessionsGen || historyBotId.value !== botId) {
           return historySessions.value
         }
         const incoming = Array.isArray(resp.data.items) ? resp.data.items : []
         const base = isReset ? [] : historySessions.value
-        const byRef = new Map<string, AiclawHistorySessionDto>()
+        const byKey = new Map<string, BotHistorySessionDto>()
         for (const item of base) {
-          byRef.set(item.sessionRef, item)
+          const rk = resolveHistorySessionRoomKey(item)
+          if (rk) byKey.set(rk, item)
         }
         for (const item of incoming) {
-          if (item?.sessionRef) {
-            byRef.set(item.sessionRef, item)
-          }
+          const rk = resolveHistorySessionRoomKey(item)
+          if (rk) byKey.set(rk, item)
         }
-        historySessions.value = Array.from(byRef.values())
+        historySessions.value = Array.from(byKey.values())
         historySessionsNextCursor.value = resp.data.nextCursor ?? null
         return historySessions.value
       } catch (error) {
         if (error instanceof SessionEpochStaleError || !ctx.platform.sessionEpoch.isCurrent(epoch)) {
           return []
         }
-        if (gen === historySessionsGen && historyAiclawId.value === aiclawId) {
-          const classified = classifyAiclawHistoryError(error)
+        if (gen === historySessionsGen && historyBotId.value === botId) {
+          const classified = classifyBotHistoryError(error)
           historySessionsError.value = classified
           if (classified.status === 403 || classified.status === 404) {
             historySessions.value = []
@@ -866,69 +1205,57 @@ export const useV2AiclawStore = defineStore(
       }
     }
 
-    const loadHistoryRecords = async (
-      aiclawId: string,
-      sessionRef: string,
+    const loadHistoryTurns = async (
+      botId: string,
+      roomKey: string,
       options: { cursor?: string; limit?: number; reset?: boolean } = {}
-    ): Promise<AiclawHistoryRecordDto[]> => {
+    ): Promise<BotHistoryTurnDto[]> => {
       const ctx = getV2CoreContext()
       const epoch = ctx.platform.sessionEpoch.current
       if (!ctx.platform.sessionEpoch.isCurrent(epoch)) return []
 
       const isReset =
-        options.reset ||
-        historyAiclawId.value !== aiclawId ||
-        selectedHistorySessionRef.value !== sessionRef ||
-        !options.cursor
-      const gen = ++historyRecordsGen
-      historyAiclawId.value = aiclawId
-      selectedHistorySessionRef.value = sessionRef
+        options.reset || historyBotId.value !== botId || selectedHistoryRoomKey.value !== roomKey || !options.cursor
+      const gen = ++historyTurnsGen
+      historyBotId.value = botId
+      selectedHistoryRoomKey.value = roomKey
       if (isReset) {
-        historyRecords.value = []
-        historyRecordsNextCursor.value = null
+        historyTurns.value = []
+        historyTurnsNextCursor.value = null
       }
-      loadingHistoryRecords.value = true
-      historyRecordsError.value = null
+      loadingHistoryTurns.value = true
+      historyTurnsError.value = null
 
       try {
-        const resp = await ctx.api.listAiclawHistoryRecords(
-          aiclawId,
-          sessionRef,
-          { cursor: isReset ? undefined : options.cursor, limit: options.limit ?? 20 },
+        const resp = await ctx.api.listBotHistoryTurns(
+          botId,
+          { roomKey, cursor: isReset ? undefined : options.cursor, limit: options.limit ?? 30 },
           epoch
         )
-        ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Aiclaw.loadHistoryRecords')
-        if (
-          gen !== historyRecordsGen ||
-          historyAiclawId.value !== aiclawId ||
-          selectedHistorySessionRef.value !== sessionRef
-        ) {
-          return historyRecords.value
+        ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Bot.loadHistoryTurns')
+        if (gen !== historyTurnsGen || historyBotId.value !== botId || selectedHistoryRoomKey.value !== roomKey) {
+          return historyTurns.value
         }
         const incoming = Array.isArray(resp.data.items) ? resp.data.items : []
-        historyRecords.value = isReset ? incoming : [...historyRecords.value, ...incoming]
-        historyRecordsNextCursor.value = resp.data.nextCursor ?? null
-        return historyRecords.value
+        historyTurns.value = isReset ? incoming : [...historyTurns.value, ...incoming]
+        historyTurnsNextCursor.value = resp.data.nextCursor ?? null
+        return historyTurns.value
       } catch (error) {
         if (error instanceof SessionEpochStaleError || !ctx.platform.sessionEpoch.isCurrent(epoch)) {
           return []
         }
-        if (
-          gen === historyRecordsGen &&
-          historyAiclawId.value === aiclawId &&
-          selectedHistorySessionRef.value === sessionRef
-        ) {
-          const classified = classifyAiclawHistoryError(error)
-          historyRecordsError.value = classified
+        if (gen === historyTurnsGen && historyBotId.value === botId && selectedHistoryRoomKey.value === roomKey) {
+          const classified = classifyBotHistoryError(error)
+          historyTurnsError.value = classified
           if (classified.status === 403 || classified.status === 404) {
-            historyRecords.value = []
-            historyRecordsNextCursor.value = null
+            historyTurns.value = []
+            historyTurnsNextCursor.value = null
           }
         }
         throw error
       } finally {
-        if (gen === historyRecordsGen && ctx.platform.sessionEpoch.isCurrent(epoch)) {
-          loadingHistoryRecords.value = false
+        if (gen === historyTurnsGen && ctx.platform.sessionEpoch.isCurrent(epoch)) {
+          loadingHistoryTurns.value = false
         }
       }
     }
@@ -939,7 +1266,7 @@ export const useV2AiclawStore = defineStore(
       roomId: string,
       memberEpoch: string,
       messageId: string,
-      deliveries: AiclawTaskViewDto[],
+      deliveries: BotTaskViewDto[],
       expectedEpoch?: number
     ): void => {
       const ctx = getV2CoreContext()
@@ -977,11 +1304,11 @@ export const useV2AiclawStore = defineStore(
       const nextRoomBusy: Record<string, V2RoomBusyEntry> = {}
 
       for (const run of activeRuns) {
-        if (!run?.messageId || !run?.targetAiclawId) continue
+        if (!run?.messageId || !run?.targetBotId) continue
         if (run.state !== 'BUSY') continue
-        const key = makeTaskKey(run.messageId, run.targetAiclawId)
+        const key = makeTaskKey(run.messageId, run.targetBotId)
         const existingTask = tasksByRoom.value[roomId]?.[key]
-        if (existingTask && isAiclawTerminalState(existingTask.state)) {
+        if (existingTask && isBotTerminalState(existingTask.state)) {
           continue
         }
         if (roomDone?.has(key) && !existingRoomBusy[key]) {
@@ -991,7 +1318,7 @@ export const useV2AiclawStore = defineStore(
         nextRoomBusy[key] = {
           roomId,
           messageId: run.messageId,
-          targetAiclawId: run.targetAiclawId,
+          targetBotId: run.targetBotId,
           state: 'BUSY',
           version: prevVersion,
           memberEpoch
@@ -1012,7 +1339,7 @@ export const useV2AiclawStore = defineStore(
       }
     }
 
-    const patchTaskUi = (roomId: string, key: string | null, patch: Partial<V2AiclawTaskEntry>) => {
+    const patchTaskUi = (roomId: string, key: string | null, patch: Partial<V2BotTaskEntry>) => {
       if (!key) return
       const roomTasks = tasksByRoom.value[roomId]
       if (!roomTasks?.[key]) return
@@ -1106,7 +1433,7 @@ export const useV2AiclawStore = defineStore(
 
       patchTaskUi(params.roomId, params.taskKey, {
         ...(params.mode === 'manual' ? { refreshing: false } : {}),
-        refreshNotice: '该回复已发布，请从本机历史或主人框架历史查看'
+        refreshNotice: '该回复已发布，请从本机历史或主人执行历史查看'
       })
     }
 
@@ -1114,7 +1441,7 @@ export const useV2AiclawStore = defineStore(
       const ctx = getV2CoreContext()
       const accountId = getCurrentAccountId()
       if (!ctx.platform.sessionEpoch.isCurrent(epoch) || !accountId) return
-      if (!payload?.roomId || !payload?.task?.targetAiclawId) return
+      if (!payload?.roomId || !payload?.task?.targetBotId) return
       const chatStore = useV2ChatStore()
       const currentRoom = chatStore.roomsById[payload.roomId]
       const frameEpoch = payload.memberEpoch || currentRoom?.memberEpoch
@@ -1142,7 +1469,7 @@ export const useV2AiclawStore = defineStore(
       if (merged?.state === 'COMPLETED' && merged.replyMessageId) {
         void ensureCompletedReplyLoaded({
           roomId: payload.roomId,
-          taskKey: makeTaskKey(merged.messageId, merged.targetAiclawId),
+          taskKey: makeTaskKey(merged.messageId, merged.targetBotId),
           memberEpoch: frameEpoch!,
           replyMessageId: merged.replyMessageId,
           epoch,
@@ -1156,7 +1483,7 @@ export const useV2AiclawStore = defineStore(
     const handleRunStatusFrame = (payload: ChatRunStatusFramePayload, epoch: number): void => {
       const ctx = getV2CoreContext()
       if (!ctx.platform.sessionEpoch.isCurrent(epoch) || !getCurrentAccountId()) return
-      if (!payload?.roomId || !payload?.messageId || !payload?.targetAiclawId) return
+      if (!payload?.roomId || !payload?.messageId || !payload?.targetBotId) return
       const chatStore = useV2ChatStore()
       const currentRoom = chatStore.roomsById[payload.roomId]
       const frameEpoch = payload.memberEpoch || currentRoom?.memberEpoch
@@ -1171,17 +1498,17 @@ export const useV2AiclawStore = defineStore(
         clearRoomState(payload.roomId, { nextMemberEpoch: payload.memberEpoch })
       }
 
-      const key = makeTaskKey(payload.messageId, payload.targetAiclawId)
+      const key = makeTaskKey(payload.messageId, payload.targetBotId)
       if (payload.state === 'DONE') {
         removeBusyEntry(payload.roomId, key, payload.version || '1')
         return
       }
       if (payload.state === 'BUSY') {
         const existingTask = tasksByRoom.value[payload.roomId]?.[key]
-        if (existingTask && isAiclawTerminalState(existingTask.state)) {
+        if (existingTask && isBotTerminalState(existingTask.state)) {
           return
         }
-        upsertBusyEntry(payload.roomId, frameEpoch!, payload.messageId, payload.targetAiclawId, payload.version || '0')
+        upsertBusyEntry(payload.roomId, frameEpoch!, payload.messageId, payload.targetBotId, payload.version || '0')
       }
     }
 
@@ -1194,25 +1521,23 @@ export const useV2AiclawStore = defineStore(
         memberEpoch: string
         capturedFence: number
       }
-    ): Promise<{ entries: V2AiclawTaskEntry[]; validResponse: boolean }> => {
+    ): Promise<{ entries: V2BotTaskEntry[]; validResponse: boolean }> => {
       const ctx = getV2CoreContext()
       const chatStore = useV2ChatStore()
       const batchIdSet = new Set(batchIds)
       const myReqSeq = ++statusRequestSeq
 
-      // 发起前快照本批涉及的既有非终态条目及其 localUpdateSeq，仅核对这批发起前已知且在途未更新的项
       const preExistingNonTerminal = new Map<string, number>()
       const roomTasksBefore = tasksByRoom.value[roomId] ?? {}
       for (const [key, entry] of Object.entries(roomTasksBefore)) {
-        if (batchIdSet.has(entry.messageId) && !isAiclawTerminalState(entry.state)) {
+        if (batchIdSet.has(entry.messageId) && !isBotTerminalState(entry.state)) {
           preExistingNonTerminal.set(key, entry.localUpdateSeq)
         }
       }
 
-      const resp = await ctx.api.queryRoomAiclawTaskStatuses(roomId, batchIds, scope.epoch)
-      ctx.platform.sessionEpoch.assertCurrent(scope.epoch, 'v2Aiclaw.syncRoomTaskStatuses')
+      const resp = await ctx.api.queryRoomBotTaskStatuses(roomId, batchIds, scope.epoch)
+      ctx.platform.sessionEpoch.assertCurrent(scope.epoch, 'v2Bot.syncRoomTaskStatuses')
 
-      // 回写前严格校验 sessionEpoch、accountId、roomFenceGen、当前房权威 memberEpoch 与请求序号
       if (
         getCurrentAccountId() !== scope.accountId ||
         getRoomFenceGen(roomId) !== scope.capturedFence ||
@@ -1222,7 +1547,6 @@ export const useV2AiclawStore = defineStore(
         return { entries: [], validResponse: false }
       }
 
-      // 坏包校验：必须是合法 200 且 items 为完整合法数组；坏包严禁执行省略清理
       if (
         resp.status !== 200 ||
         !resp.data ||
@@ -1250,10 +1574,10 @@ export const useV2AiclawStore = defineStore(
       }
 
       const returnedKeys = new Set<string>()
-      const merged: V2AiclawTaskEntry[] = []
+      const merged: V2BotTaskEntry[] = []
       for (const item of resp.data.items) {
         if (!freshBatchIds.has(item.messageId)) continue
-        const key = makeTaskKey(item.messageId, item.targetAiclawId)
+        const key = makeTaskKey(item.messageId, item.targetBotId)
         returnedKeys.add(key)
         const entry = mergeTaskEntry(roomId, scope.memberEpoch, item, { source: 'status' })
         if (entry) {
@@ -1261,12 +1585,10 @@ export const useV2AiclawStore = defineStore(
         }
       }
 
-      // 精准省略收敛：仅对本批实际发出、未过序、发起前已知非终态且在途未被更新的缺失项移除私有非终态与条目忙碌标
-      // 严禁伪造 REJECTED_PERMISSION / DONE，也不触碰未发出的第 51+ 条或已终态条目
       for (const [key, snapshotSeq] of preExistingNonTerminal.entries()) {
         if (returnedKeys.has(key)) continue
         const current = tasksByRoom.value[roomId]?.[key]
-        if (!current || !freshBatchIds.has(current.messageId) || isAiclawTerminalState(current.state)) continue
+        if (!current || !freshBatchIds.has(current.messageId) || isBotTerminalState(current.state)) continue
         if (current.localUpdateSeq !== snapshotSeq) continue
         removePrivateNonTerminalTask(roomId, key)
       }
@@ -1275,7 +1597,7 @@ export const useV2AiclawStore = defineStore(
         if (entry.state === 'COMPLETED' && entry.replyMessageId) {
           void ensureCompletedReplyLoaded({
             roomId,
-            taskKey: makeTaskKey(entry.messageId, entry.targetAiclawId),
+            taskKey: makeTaskKey(entry.messageId, entry.targetBotId),
             memberEpoch: scope.memberEpoch,
             replyMessageId: entry.replyMessageId,
             epoch: scope.epoch,
@@ -1293,13 +1615,12 @@ export const useV2AiclawStore = defineStore(
       roomId: string,
       messageIds: string[],
       expectedEpoch?: number
-    ): Promise<V2AiclawTaskEntry[]> => {
+    ): Promise<V2BotTaskEntry[]> => {
       const ctx = getV2CoreContext()
       const epoch = expectedEpoch ?? ctx.platform.sessionEpoch.current
       const accountId = getCurrentAccountId()
       if (!ctx.platform.sessionEpoch.isCurrent(epoch) || !accountId) return []
 
-      // 前提校验：房间与实际权威 memberEpoch 必须已就绪，严禁用默认 '1' 推断或清理
       const chatStore = useV2ChatStore()
       const room = chatStore.roomsById[roomId]
       if (!room || !isValidMemberEpoch(room.memberEpoch)) return []
@@ -1310,10 +1631,10 @@ export const useV2AiclawStore = defineStore(
       if (uniqueIds.length === 0) return []
 
       const capturedFence = getRoomFenceGen(roomId)
-      const allMerged: V2AiclawTaskEntry[] = []
+      const allMerged: V2BotTaskEntry[] = []
 
       try {
-        for (let offset = 0; offset < uniqueIds.length; offset += AICLAW_STATUS_BATCH_LIMIT) {
+        for (let offset = 0; offset < uniqueIds.length; offset += BOT_STATUS_BATCH_LIMIT) {
           if (
             !ctx.platform.sessionEpoch.isCurrent(epoch) ||
             getCurrentAccountId() !== accountId ||
@@ -1322,7 +1643,7 @@ export const useV2AiclawStore = defineStore(
           ) {
             break
           }
-          const batch = uniqueIds.slice(offset, offset + AICLAW_STATUS_BATCH_LIMIT)
+          const batch = uniqueIds.slice(offset, offset + BOT_STATUS_BATCH_LIMIT)
           const { entries } = await syncStatusBatch(roomId, batch, {
             epoch,
             accountId,
@@ -1344,7 +1665,7 @@ export const useV2AiclawStore = defineStore(
       }
     }
 
-    const calibrateRoomPendingTasks = async (roomId: string, expectedEpoch?: number): Promise<V2AiclawTaskEntry[]> => {
+    const calibrateRoomPendingTasks = async (roomId: string, expectedEpoch?: number): Promise<V2BotTaskEntry[]> => {
       const ctx = getV2CoreContext()
       const epoch = expectedEpoch ?? ctx.platform.sessionEpoch.current
       if (!ctx.platform.sessionEpoch.isCurrent(epoch) || !getCurrentAccountId()) return []
@@ -1354,13 +1675,12 @@ export const useV2AiclawStore = defineStore(
       const pendingMessageIds = Array.from(
         new Set(
           Object.values(roomTasks)
-            .filter((t) => !isAiclawTerminalState(t.state))
+            .filter((t) => !isBotTerminalState(t.state))
             .map((t) => t.messageId)
         )
       )
       if (pendingMessageIds.length === 0) return []
 
-      // 单飞：同房间正在轮询补查时复用在途 Promise
       const existing = inFlightPollByRoom.get(roomId)
       if (existing) {
         return await existing
@@ -1388,7 +1708,7 @@ export const useV2AiclawStore = defineStore(
       pollingTimer = setInterval(() => {
         if (pollingRoomId !== roomId) return
         void calibrateRoomPendingTasks(roomId).catch(() => {})
-      }, AICLAW_STATUS_POLL_INTERVAL_MS)
+      }, BOT_STATUS_POLL_INTERVAL_MS)
     }
 
     const calibrateActiveRoomTasks = async (expectedEpoch?: number): Promise<void> => {
@@ -1401,8 +1721,8 @@ export const useV2AiclawStore = defineStore(
     const refreshTaskRun = async (
       roomId: string,
       runId: string,
-      meta?: { messageId?: string; targetAiclawId?: string }
-    ): Promise<AiclawRunRefreshResponseDto | null> => {
+      meta?: { messageId?: string; targetBotId?: string }
+    ): Promise<BotRunRefreshResponseDto | null> => {
       const ctx = getV2CoreContext()
       const epoch = ctx.platform.sessionEpoch.current
       const accountId = getCurrentAccountId()
@@ -1417,8 +1737,8 @@ export const useV2AiclawStore = defineStore(
       const capturedFence = getRoomFenceGen(roomId)
       const findTaskKey = (): string | null => {
         const roomTasks = tasksByRoom.value[roomId] ?? {}
-        if (meta?.messageId && meta?.targetAiclawId) {
-          const directKey = makeTaskKey(meta.messageId, meta.targetAiclawId)
+        if (meta?.messageId && meta?.targetBotId) {
+          const directKey = makeTaskKey(meta.messageId, meta.targetBotId)
           if (roomTasks[directKey]) return directKey
         }
         for (const [key, entry] of Object.entries(roomTasks)) {
@@ -1439,8 +1759,8 @@ export const useV2AiclawStore = defineStore(
       patchTaskUi(roomId, initialKey, { refreshing: true, refreshNotice: null })
 
       try {
-        const resp = await ctx.api.refreshRoomAiclawRun(roomId, runId, epoch)
-        ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Aiclaw.refreshTaskRun')
+        const resp = await ctx.api.refreshRoomBotRun(roomId, runId, epoch)
+        ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Bot.refreshTaskRun')
         if (!isScopeStillValid()) {
           return null
         }
@@ -1450,7 +1770,7 @@ export const useV2AiclawStore = defineStore(
         const existing = resolvedKey ? tasksByRoom.value[roomId]?.[resolvedKey] : undefined
         const targetMessageId = outcome.inReplyTo || existing?.messageId || meta?.messageId || null
 
-        let mergedAfterRefresh: V2AiclawTaskEntry | null = null
+        let mergedAfterRefresh: V2BotTaskEntry | null = null
         if (existing) {
           const merged = mergeTaskEntry(
             roomId,
@@ -1458,14 +1778,13 @@ export const useV2AiclawStore = defineStore(
             {
               deliveryId: existing.deliveryId,
               messageId: outcome.inReplyTo || existing.messageId,
-              targetAiclawId: existing.targetAiclawId,
+              targetBotId: existing.targetBotId,
               state: outcome.state,
               version: existing.version,
               runId: outcome.runId || existing.runId,
               lastHeartbeatAt: existing.lastHeartbeatAt ?? null,
-              // 非终态 refresh 响应绝不强行清除 awaitingConfirmation，留待紧随其后的 status 补查权威覆盖
               awaitingConfirmation:
-                outcome.terminal || isAiclawTerminalState(outcome.state) ? false : existing.awaitingConfirmation,
+                outcome.terminal || isBotTerminalState(outcome.state) ? false : existing.awaitingConfirmation,
               replyMessageId: outcome.replyMessageId ?? existing.replyMessageId ?? null,
               failureCode: outcome.failureCode ?? existing.failureCode ?? null,
               failureSummary: outcome.failureSummary ?? existing.failureSummary ?? null
@@ -1474,7 +1793,6 @@ export const useV2AiclawStore = defineStore(
           )
           mergedAfterRefresh = merged
 
-          // COMPLETED 且回复消息未在本地时间线中时尝试拉一次最新页；若已被服务端软裁出窗，展示 V1 刷新边界提示
           if (resolvedKey && merged?.state === 'COMPLETED' && merged.replyMessageId) {
             await ensureCompletedReplyLoaded({
               roomId,
@@ -1494,11 +1812,10 @@ export const useV2AiclawStore = defineStore(
 
         patchTaskUi(roomId, resolvedKey, { refreshing: false })
 
-        // 阿杰裁定：refresh 返回非终态且本地尚未落终态时，必须立刻补查一次 status 获取权威心跳与 awaitingConfirmation
         const stillNonTerminal =
           !outcome.terminal &&
-          !isAiclawTerminalState(outcome.state) &&
-          (!mergedAfterRefresh || !isAiclawTerminalState(mergedAfterRefresh.state))
+          !isBotTerminalState(outcome.state) &&
+          (!mergedAfterRefresh || !isBotTerminalState(mergedAfterRefresh.state))
         if (stillNonTerminal && targetMessageId && isScopeStillValid()) {
           try {
             const { validResponse } = await syncStatusBatch(roomId, [targetMessageId], {
@@ -1544,10 +1861,8 @@ export const useV2AiclawStore = defineStore(
         const resolvedKey = findTaskKey()
         const isRunNotFound = error instanceof V2HttpError && error.status === 404 && error.code === 'RUN_NOT_FOUND'
         if (isRunNotFound) {
-          // 第一步：先暂停旧运行态提示、对应条目忙碌标与手动刷新按钮（不删整房、不落终态、不合成 REJECTED_PERMISSION）
           const targetKey =
-            resolvedKey ??
-            (meta?.messageId && meta?.targetAiclawId ? makeTaskKey(meta.messageId, meta.targetAiclawId) : null)
+            resolvedKey ?? (meta?.messageId && meta?.targetBotId ? makeTaskKey(meta.messageId, meta.targetBotId) : null)
           if (targetKey) {
             removeBusyEntry(roomId, targetKey)
           }
@@ -1557,7 +1872,6 @@ export const useV2AiclawStore = defineStore(
             refreshNotice: null
           })
 
-          // 第二步：立即发起一次定向 status 补查
           const targetMessageId =
             (resolvedKey ? tasksByRoom.value[roomId]?.[resolvedKey]?.messageId : null) ??
             initialTask?.messageId ??
@@ -1586,7 +1900,6 @@ export const useV2AiclawStore = defineStore(
                 await chatStore.evictRoomLocalState(roomId, epoch)
                 return null
               }
-              // 定向 status 临时失败：展示「状态暂无法确认」并恢复可重试入口，禁止永久卡死
               patchTaskUi(roomId, findTaskKey(), {
                 temporarilyPaused: false,
                 statusUnconfirmed: true,
@@ -1603,29 +1916,28 @@ export const useV2AiclawStore = defineStore(
           throw error
         }
 
-        // 未知 404 或其他临时错误：绝不推定撤权，保留可重试入口
         const isOther404 = error instanceof V2HttpError && error.status === 404
         patchTaskUi(roomId, resolvedKey, {
           refreshing: false,
           ...(isOther404 ? { statusUnconfirmed: true } : {}),
-          refreshNotice: isOther404 ? '状态暂无法确认，可重试刷新' : formatAiclawRefreshError(error)
+          refreshNotice: isOther404 ? '状态暂无法确认，可重试刷新' : formatBotRefreshError(error)
         })
         throw error
       }
     }
 
-    const getTasksByMessageForRoom = (roomId: string | null): Record<string, V2AiclawTaskEntry[]> => {
+    const getTasksByMessageForRoom = (roomId: string | null): Record<string, V2BotTaskEntry[]> => {
       if (!roomId) return {}
       const roomTasks = tasksByRoom.value[roomId]
       if (!roomTasks) return {}
-      const grouped: Record<string, V2AiclawTaskEntry[]> = {}
+      const grouped: Record<string, V2BotTaskEntry[]> = {}
       for (const task of Object.values(roomTasks)) {
         const list = grouped[task.messageId] ?? []
         list.push(task)
         grouped[task.messageId] = list
       }
       for (const list of Object.values(grouped)) {
-        list.sort((a, b) => a.targetAiclawId.localeCompare(b.targetAiclawId))
+        list.sort((a, b) => a.targetBotId.localeCompare(b.targetBotId))
       }
       return grouped
     }
@@ -1634,17 +1946,17 @@ export const useV2AiclawStore = defineStore(
       if (!roomId) return []
       const roomBusy = busyByRoom.value[roomId]
       if (!roomBusy) return []
-      return Object.values(roomBusy).sort((a, b) => a.targetAiclawId.localeCompare(b.targetAiclawId))
+      return Object.values(roomBusy).sort((a, b) => a.targetBotId.localeCompare(b.targetBotId))
     }
-
-    const enabledInstances = computed(() => instances.value.filter((i) => i.enabled))
 
     const reset = () => {
       stopRoomTaskPolling()
-      instancesOpGen += 1
+      hostsOpGen += 1
+      botsOpGen += 1
       historySessionsGen += 1
-      historyRecordsGen += 1
+      historyTurnsGen += 1
       statusRequestSeq += 1
+      modelsReqGenByKey.clear()
       roomFenceGenByRoom.clear()
       minAcceptedMemberEpochByRoom.clear()
       doneVersionByRoom.clear()
@@ -1652,11 +1964,22 @@ export const useV2AiclawStore = defineStore(
       attemptedReplyBackfillByRoom.clear()
       inFlightPollByRoom.clear()
 
-      instances.value = []
-      instancesLoaded.value = false
-      loadingInstances.value = false
-      instancesError.value = null
-      lastIssuedSecret.value = null
+      hosts.value = []
+      hostsLoaded.value = false
+      loadingHosts.value = false
+      hostsError.value = null
+      selectedHostId.value = null
+      scanningHostIds.value = {}
+      lastIssuedHostSecret.value = null
+
+      bots.value = []
+      botsLoaded.value = false
+      loadingBots.value = false
+      botsError.value = null
+
+      modelsCacheByHostFramework.value = {}
+      loadingModelsByKey.value = {}
+      modelsErrorByKey.value = {}
 
       clearHistory()
 
@@ -1667,33 +1990,54 @@ export const useV2AiclawStore = defineStore(
     registerV2EpochResetHandler(reset)
 
     return {
-      instances,
-      instancesLoaded,
-      enabledInstances,
-      loadingInstances,
-      instancesError,
-      lastIssuedSecret,
-      historyAiclawId,
+      hosts,
+      hostsLoaded,
+      loadingHosts,
+      hostsError,
+      selectedHostId,
+      selectedHost,
+      scanningHostIds,
+      lastIssuedHostSecret,
+      bots,
+      botsLoaded,
+      loadingBots,
+      botsError,
+      botsByHostId,
+      selectedHostBots,
+      enabledBots,
+      ownedBotIds,
+      modelsCacheByHostFramework,
+      loadingModelsByKey,
+      modelsErrorByKey,
+      historyBotId,
       historySessions,
       historySessionsNextCursor,
       loadingHistorySessions,
       historySessionsError,
-      selectedHistorySessionRef,
-      historyRecords,
-      historyRecordsNextCursor,
-      loadingHistoryRecords,
-      historyRecordsError,
+      selectedHistoryRoomKey,
+      historyTurns,
+      historyTurnsNextCursor,
+      loadingHistoryTurns,
+      historyTurnsError,
       tasksByRoom,
       busyByRoom,
-      loadInstances,
-      createInstance,
-      updateInstance,
-      toggleInstanceEnabled,
-      deleteInstance,
-      rotateSecret,
-      clearIssuedSecret,
+      selectHost,
+      loadHosts,
+      createHost,
+      updateHost,
+      deleteHost,
+      rotateHostSecret,
+      scanHost,
+      loadFrameworkModels,
+      clearIssuedHostSecret,
+      loadBots,
+      loadHostsAndBots,
+      createBot,
+      updateBot,
+      toggleBotEnabled,
+      deleteBot,
       loadHistorySessions,
-      loadHistoryRecords,
+      loadHistoryTurns,
       clearHistory,
       clearRoomState,
       ingestMessageDeliveries,

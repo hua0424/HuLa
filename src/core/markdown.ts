@@ -1,6 +1,6 @@
 import DOMPurify from 'dompurify'
 
-export const AICLAW_MAX_INLINE_TEXT_BYTES = 262_144
+export const BOT_MAX_INLINE_TEXT_BYTES = 262_144
 
 const MAX_LINK_URL_CHARS = 2048
 const MAX_TABLE_COLUMNS = 64
@@ -745,7 +745,7 @@ function isParagraphInterruptor(lines: string[], idx: number): boolean {
 }
 
 function markdownToUnsafeHtml(markdown: string): string {
-  const normalized = clampUtf8Text(markdown, AICLAW_MAX_INLINE_TEXT_BYTES).replace(/\r\n?/g, '\n')
+  const normalized = clampUtf8Text(markdown, BOT_MAX_INLINE_TEXT_BYTES).replace(/\r\n?/g, '\n')
   const lines = normalized.split('\n')
   const out: string[] = []
   let i = 0
@@ -870,13 +870,13 @@ function markdownToUnsafeHtml(markdown: string): string {
 }
 
 /**
- * 将 AICLAW 最终 INLINE 回复（<=256 KiB）安全渲染为净化后的 HTML：
+ * 将 Bot 最终 INLINE 回复（<=256 KiB）安全渲染为净化后的 HTML：
  * 1) 块级与行内循环严格单调前进且 O(n) 线性复杂度；
  * 2) 先分词保护行内代码与行内链接（白名单 http/https/mailto），避免强调规则损坏标签与 URL；
  * 3) 所有纯文本先转义 HTML 实体，禁止执行原生 HTML；
  * 4) 最终结果强制经 DOMPurify 严格净化。
  */
-export function renderSafeAiclawMarkdown(text: string): string {
+export function renderSafeBotMarkdown(text: string): string {
   if (typeof text !== 'string' || !text) return ''
   const html = markdownToUnsafeHtml(text)
   return DOMPurify.sanitize(html, {

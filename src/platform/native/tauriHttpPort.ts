@@ -77,7 +77,10 @@ export function createTauriHttpPort(options: CreateTauriHttpPortOptions): HttpPo
             headers,
             body: reqOptions.body ?? undefined,
             requireAuth,
-            sessionEpoch: capturedEpoch
+            sessionEpoch: capturedEpoch,
+            ...(typeof reqOptions.timeoutMs === 'number' && reqOptions.timeoutMs > 0
+              ? { timeoutMs: Math.trunc(reqOptions.timeoutMs) }
+              : {})
           }
         })
       } catch (error) {

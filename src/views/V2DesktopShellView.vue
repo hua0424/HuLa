@@ -60,11 +60,11 @@
         <button
           type="button"
           class="w-48px h-40px rounded-8px border-0 text-12px cursor-pointer"
-          :class="activeTab === 'aiclaw' ? 'bg-#2563eb text-#ffffff' : 'bg-transparent text-#cbd5e1'"
-          data-testid="v2-nav-aiclaw"
-          aria-label="Aiclaw 实例管理"
-          @click="activeTab = 'aiclaw'">
-          Aiclaw
+          :class="activeTab === 'bot' ? 'bg-#2563eb text-#ffffff' : 'bg-transparent text-#cbd5e1'"
+          data-testid="v2-nav-bot"
+          aria-label="Host 与 Bot 管理"
+          @click="activeTab = 'bot'">
+          Bot
         </button>
         <button
           type="button"
@@ -77,84 +77,107 @@
         </button>
       </nav>
 
-      <aside class="w-300px border-r border-solid border-#e5e7eb h-full min-h-0 flex flex-col shrink-0">
+      <div v-if="activeTab === 'bot'" class="flex-1 min-w-0 h-full flex flex-col overflow-hidden">
         <div
           v-if="sessionStore.notice"
-          class="px-10px py-8px bg-#fef3c7 text-#92400e text-12px border-b border-solid border-#fcd34d"
+          class="px-10px py-8px bg-#fef3c7 text-#92400e text-12px border-b border-solid border-#fcd34d shrink-0"
           data-testid="v2-shell-notice">
           {{ sessionStore.notice.message }}
         </div>
         <div
           v-if="quotaWarning"
-          class="px-10px py-8px bg-#fee2e2 text-#991b1b text-12px border-b border-solid border-#fca5a5"
+          class="px-10px py-8px bg-#fee2e2 text-#991b1b text-12px border-b border-solid border-#fca5a5 shrink-0"
           data-testid="v2-shell-quota-warning">
           {{ quotaWarning }}
         </div>
         <div
           v-if="incomingToast"
-          class="px-10px py-6px bg-#dbeafe text-#1e40af text-12px border-b border-solid border-#93c5fd"
+          class="px-10px py-6px bg-#dbeafe text-#1e40af text-12px border-b border-solid border-#93c5fd shrink-0"
           data-testid="v2-shell-incoming-toast">
           新消息提醒：{{ incomingToast }}
         </div>
-        <V2RoomList
-          v-if="activeTab === 'chat' || activeTab === 'groups'"
-          :rooms="chatStore.sortedRooms"
-          :mode="activeTab === 'groups' ? 'groups' : 'all'"
-          :active-room-id="chatStore.activeRoomId"
-          :loading="chatStore.loadingRooms"
-          :creating-group="creatingGroup"
-          :create-group-error="createGroupError"
-          @select="handleSelectRoom"
-          @refresh="chatStore.syncRooms()"
-          @toggle-pin="handleTogglePin"
-          @toggle-mute="handleToggleMute"
-          @create-group="handleCreateGroup" />
-        <V2ContactsPane v-else-if="activeTab === 'contacts'" @start-direct="handleStartDirect" />
-        <V2NotificationsPane v-else-if="activeTab === 'notifications'" />
-        <V2AiclawPanel v-else-if="activeTab === 'aiclaw'" />
-        <V2ProfilePane v-else @logout="handleLogout" @password-changed="handlePasswordChanged" />
-      </aside>
+        <V2BotManagementPanel class="flex-1 min-h-0" @start-direct="handleStartDirect" />
+      </div>
 
-      <main class="flex-1 h-full min-w-0 min-h-0 flex">
-        <div class="flex-1 min-w-0 h-full flex flex-col">
-          <V2ChatPane
+      <template v-else>
+        <aside class="w-300px border-r border-solid border-#e5e7eb h-full min-h-0 flex flex-col shrink-0">
+          <div
+            v-if="sessionStore.notice"
+            class="px-10px py-8px bg-#fef3c7 text-#92400e text-12px border-b border-solid border-#fcd34d"
+            data-testid="v2-shell-notice">
+            {{ sessionStore.notice.message }}
+          </div>
+          <div
+            v-if="quotaWarning"
+            class="px-10px py-8px bg-#fee2e2 text-#991b1b text-12px border-b border-solid border-#fca5a5"
+            data-testid="v2-shell-quota-warning">
+            {{ quotaWarning }}
+          </div>
+          <div
+            v-if="incomingToast"
+            class="px-10px py-6px bg-#dbeafe text-#1e40af text-12px border-b border-solid border-#93c5fd"
+            data-testid="v2-shell-incoming-toast">
+            新消息提醒：{{ incomingToast }}
+          </div>
+          <V2RoomList
+            v-if="activeTab === 'chat' || activeTab === 'groups'"
+            :rooms="chatStore.sortedRooms"
+            :mode="activeTab === 'groups' ? 'groups' : 'all'"
+            :active-room-id="chatStore.activeRoomId"
+            :loading="chatStore.loadingRooms"
+            :creating-group="creatingGroup"
+            :create-group-error="createGroupError"
+            @select="handleSelectRoom"
+            @refresh="chatStore.syncRooms()"
+            @toggle-pin="handleTogglePin"
+            @toggle-mute="handleToggleMute"
+            @create-group="handleCreateGroup" />
+          <V2ContactsPane v-else-if="activeTab === 'contacts'" @start-direct="handleStartDirect" />
+          <V2NotificationsPane v-else-if="activeTab === 'notifications'" />
+          <V2ProfilePane v-else @logout="handleLogout" @password-changed="handlePasswordChanged" />
+        </aside>
+
+        <main class="flex-1 h-full min-w-0 min-h-0 flex">
+          <div class="flex-1 min-w-0 h-full flex flex-col">
+            <V2ChatPane
+              :room="chatStore.activeRoom"
+              :timeline="chatStore.activeTimeline"
+              :has-more="activeRoomHasMore"
+              :loading-history="activeRoomLoadingHistory"
+              :send-error="sendError"
+              :members="activeRoomMembers"
+              :users-by-id="usersByIdWithSelf"
+              :current-user-id="sessionStore.currentAccount?.id"
+              :blocked-user-ids="activeRoomBlockedUserIds"
+              :in-flight-uploads="allInFlightUploads"
+              :tasks-by-message-id="activeRoomTasksByMessage"
+              :busy-runs="activeRoomBusyRuns"
+              :bot-mode="chatStore.botMode"
+              :bot-ids="ownedBotIds"
+              @send="handleSend"
+              @upload-file="handleUploadFile"
+              @cancel-upload="chatStore.cancelUpload"
+              @toggle-settings="settingsOpen = !settingsOpen"
+              @retry="handleRetry"
+              @discard="handleDiscard"
+              @load-earlier="handleLoadEarlier"
+              @mark-read="handleMarkRead"
+              @refresh-task="handleRefreshTask" />
+          </div>
+          <V2RoomSettingsPanel
+            v-if="settingsOpen && chatStore.activeRoom"
             :room="chatStore.activeRoom"
-            :timeline="chatStore.activeTimeline"
-            :has-more="activeRoomHasMore"
-            :loading-history="activeRoomLoadingHistory"
-            :send-error="sendError"
-            :members="activeRoomMembers"
-            :users-by-id="usersByIdWithSelf"
-            :current-user-id="sessionStore.currentAccount?.id"
-            :blocked-user-ids="activeRoomBlockedUserIds"
-            :in-flight-uploads="allInFlightUploads"
-            :tasks-by-message-id="activeRoomTasksByMessage"
-            :busy-runs="activeRoomBusyRuns"
-            :aiclaw-mode="chatStore.aiclawMode"
-            :aiclaw-instance-ids="ownedAiclawIds"
-            @send="handleSend"
-            @upload-file="handleUploadFile"
-            @cancel-upload="chatStore.cancelUpload"
-            @toggle-settings="settingsOpen = !settingsOpen"
-            @retry="handleRetry"
-            @discard="handleDiscard"
-            @load-earlier="handleLoadEarlier"
-            @mark-read="handleMarkRead"
-            @refresh-task="handleRefreshTask" />
-        </div>
-        <V2RoomSettingsPanel
-          v-if="settingsOpen && chatStore.activeRoom"
-          :room="chatStore.activeRoom"
-          :aiclaw-mode="chatStore.aiclawMode"
-          @close="settingsOpen = false"
-          @left-room="settingsOpen = false" />
-      </main>
+            :bot-mode="chatStore.botMode"
+            @close="settingsOpen = false"
+            @left-room="settingsOpen = false" />
+        </main>
+      </template>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import V2AiclawPanel from '@/components/V2AiclawPanel.vue'
+import V2BotManagementPanel from '@/components/V2BotManagementPanel.vue'
 import V2ChatPane from '@/components/V2ChatPane.vue'
 import V2ContactsPane from '@/components/V2ContactsPane.vue'
 import V2NotificationsPane from '@/components/V2NotificationsPane.vue'
@@ -184,7 +207,7 @@ const {
   activeRoomBlockedUserIds,
   activeRoomTasksByMessage,
   activeRoomBusyRuns,
-  ownedAiclawIds,
+  ownedBotIds,
   usersByIdWithSelf,
   handleSelectRoom,
   handleStartDirect,

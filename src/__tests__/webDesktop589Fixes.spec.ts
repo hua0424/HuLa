@@ -4,15 +4,15 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { beforeEach, describe, expect, it } from 'vitest'
-import V2AiclawPanel from '@/components/V2AiclawPanel.vue'
+import V2BotManagementPanel from '@/components/V2BotManagementPanel.vue'
 import V2ChatPane from '@/components/V2ChatPane.vue'
 import V2ContactsPane from '@/components/V2ContactsPane.vue'
 import { resetV2CoreContextForTest } from '@/core/context'
-import { useV2AiclawStore } from '@/core/stores/aiclaw'
+import { useV2BotStore } from '@/core/stores/bot'
 import { useV2ChatStore } from '@/core/stores/chat'
 import { useV2ContactsStore } from '@/core/stores/contacts'
 import { useV2SessionStore } from '@/core/stores/session'
-import type { AiclawInstanceDto, ContactItemDto, RoomSummaryDto, V2RoomView, V2TimelineItem } from '@/core/types'
+import type { BotDetail, ContactItemDto, HostSummary, RoomSummaryDto, V2RoomView, V2TimelineItem } from '@/core/types'
 import { createPlatformContainer } from '@/platform'
 import { V2HttpError } from '@/platform/contracts/http'
 import V2DesktopShellView from '@/views/V2DesktopShellView.vue'
@@ -29,11 +29,11 @@ function deferred<T>() {
 
 function makeDirectRoomView(overrides: Partial<V2RoomView> = {}): V2RoomView {
   return {
-    roomId: 'dir_ac_1',
+    roomId: 'dir_bot_1',
     roomType: 'DIRECT',
-    name: 'AIClaw Bot',
+    name: 'Code Bot',
     avatarUrl: null,
-    peerUserId: 'ac_bot_1',
+    peerUserId: 'bot_1',
     ownerId: null,
     memberEpoch: '1',
     membershipVersion: '1',
@@ -46,13 +46,13 @@ function makeDirectRoomView(overrides: Partial<V2RoomView> = {}): V2RoomView {
     readSeq: '2',
     remark: null,
     peerUser: {
-      id: 'ac_bot_1',
-      username: 'aiclaw_bot',
-      displayName: 'AIClaw Bot',
+      id: 'bot_1',
+      username: 'bot_1',
+      displayName: 'Code Bot',
       avatarUrl: null,
-      accountType: 'AICLAW'
+      accountType: 'BOT'
     },
-    displayName: 'AIClaw Bot',
+    displayName: 'Code Bot',
     displayAvatarUrl: null,
     previewText: '',
     unreadCount: 0,
@@ -63,7 +63,7 @@ function makeDirectRoomView(overrides: Partial<V2RoomView> = {}): V2RoomView {
 function makeTimelineItem(overrides: Partial<V2TimelineItem> = {}): V2TimelineItem {
   return {
     key: 'msg:m_1',
-    roomId: 'dir_ac_1',
+    roomId: 'dir_bot_1',
     messageId: 'm_1',
     clientMessageId: null,
     seq: '1',
@@ -95,7 +95,7 @@ describe('v2 #589 web desktop fixes', () => {
     }
   })
 
-  describe('Fix 1: AIClaw reply typography, CSS reset order, and quote sender label', () => {
+  describe('Fix 1: Bot reply typography, CSS reset order, and quote sender label', () => {
     it('loads @unocss/reset/eric-meyer.css before uno.css in src/main.ts', () => {
       const mainSource = readFileSync(resolve(process.cwd(), 'src/main.ts'), 'utf8')
       const resetIdx = mainSource.indexOf("import '@unocss/reset/eric-meyer.css'")
@@ -104,7 +104,7 @@ describe('v2 #589 web desktop fixes', () => {
       expect(unoIdx).toBeGreaterThan(resetIdx)
     })
 
-    it('uses normal bubble line-height and restores .v2-aiclaw-markdown base rules in V2ChatPane.vue', () => {
+    it('uses normal bubble line-height and restores .v2-bot-markdown base rules in V2ChatPane.vue', () => {
       const chatPaneSource = readFileSync(resolve(process.cwd(), 'src/components/V2ChatPane.vue'), 'utf8')
       expect(chatPaneSource).not.toContain('leading-1.5')
       expect(chatPaneSource).toMatch(/leading-normal|leading-\[1\.5\]/)
@@ -112,7 +112,7 @@ describe('v2 #589 web desktop fixes', () => {
       const styleMatch = chatPaneSource.match(/<style scoped>([\s\S]*?)<\/style>/)
       expect(styleMatch).not.toBeNull()
       const styleBlock = styleMatch![1]
-      expect(styleBlock).toMatch(/\.v2-aiclaw-markdown\s*\{[^}]*line-height:\s*1\.6/)
+      expect(styleBlock).toMatch(/\.v2-bot-markdown\s*\{[^}]*line-height:\s*1\.6/)
       expect(styleBlock).toMatch(/:deep\(ul\)\s*\{[^}]*list-style-type:\s*disc/)
       expect(styleBlock).toMatch(/:deep\(ol\)\s*\{[^}]*list-style-type:\s*decimal/)
       expect(styleBlock).toMatch(/:deep\(strong\)\s*\{[^}]*font-weight:\s*600/)
@@ -141,8 +141,8 @@ describe('v2 #589 web desktop fixes', () => {
           key: 'msg:m_2',
           messageId: 'm_2',
           seq: '2',
-          senderId: 'ac_bot_1',
-          senderType: 'AICLAW',
+          senderId: 'bot_1',
+          senderType: 'BOT',
           text: '在线，请讲。',
           inReplyTo: 'm_1',
           isSelf: false
@@ -200,9 +200,9 @@ describe('v2 #589 web desktop fixes', () => {
           return {
             items: [
               {
-                roomId: 'dir_ac_1',
+                roomId: 'dir_bot_1',
                 roomType: 'DIRECT',
-                peerUserId: 'ac_bot_1',
+                peerUserId: 'bot_1',
                 name: '',
                 avatarUrl: null,
                 ownerId: null,
@@ -226,11 +226,11 @@ describe('v2 #589 web desktop fixes', () => {
             items: [
               {
                 user: {
-                  id: 'ac_bot_1',
-                  username: 'aiclaw_bot',
-                  displayName: 'AIClaw Bot',
+                  id: 'bot_1',
+                  username: 'bot_1',
+                  displayName: 'Code Bot',
                   avatarUrl: null,
-                  accountType: 'AICLAW'
+                  accountType: 'BOT'
                 },
                 remark: null
               } satisfies ContactItemDto
@@ -240,10 +240,11 @@ describe('v2 #589 web desktop fixes', () => {
         }
         if (req.method === 'GET' && req.path === '/api/v2/notifications') return { items: [], nextCursor: null }
         if (req.method === 'GET' && req.path === '/api/v2/blocks') return { items: [] }
-        if (req.method === 'GET' && req.path === '/api/v2/aiclaw/instances') return { items: [] }
-        if (req.method === 'GET' && req.path === '/api/v2/rooms/dir_ac_1/messages') {
+        if (req.method === 'GET' && req.path === '/api/v2/hosts') return { items: [] }
+        if (req.method === 'GET' && req.path === '/api/v2/bots') return { items: [] }
+        if (req.method === 'GET' && req.path === '/api/v2/rooms/dir_bot_1/messages') {
           return {
-            roomId: 'dir_ac_1',
+            roomId: 'dir_bot_1',
             memberEpoch: '1',
             membershipVersion: '1',
             roomLastSeq: '2',
@@ -251,7 +252,7 @@ describe('v2 #589 web desktop fixes', () => {
             messages: [
               {
                 messageId: 'm_1',
-                roomId: 'dir_ac_1',
+                roomId: 'dir_bot_1',
                 seq: '1',
                 senderId: selfIdRef.value,
                 senderType: 'HUMAN',
@@ -264,10 +265,10 @@ describe('v2 #589 web desktop fixes', () => {
               },
               {
                 messageId: 'm_2',
-                roomId: 'dir_ac_1',
+                roomId: 'dir_bot_1',
                 seq: '2',
-                senderId: 'ac_bot_1',
-                senderType: 'AICLAW',
+                senderId: 'bot_1',
+                senderType: 'BOT',
                 clientMessageId: '22222222-2222-4222-8222-222222222222',
                 kind: 'TEXT',
                 body: { text: '你好！' },
@@ -280,11 +281,11 @@ describe('v2 #589 web desktop fixes', () => {
             hasMore: false
           }
         }
-        if (req.method === 'GET' && req.path === '/api/v2/rooms/dir_ac_1/members') {
-          return { roomId: 'dir_ac_1', membershipVersion: '1', items: [], nextCursor: null }
+        if (req.method === 'GET' && req.path === '/api/v2/rooms/dir_bot_1/members') {
+          return { roomId: 'dir_bot_1', membershipVersion: '1', items: [], nextCursor: null }
         }
-        if (req.method === 'PUT' && req.path === '/api/v2/rooms/dir_ac_1/read-position') {
-          return { roomId: 'dir_ac_1', readSeq: '2' }
+        if (req.method === 'PUT' && req.path === '/api/v2/rooms/dir_bot_1/read-position') {
+          return { roomId: 'dir_bot_1', readSeq: '2' }
         }
         return {}
       })
@@ -292,7 +293,7 @@ describe('v2 #589 web desktop fixes', () => {
       await sessionStore.login({ username: 'alice', password: 'password123' })
       const selfAccount = sessionStore.currentAccount!
       selfIdRef.value = selfAccount.id
-      await chatStore.selectRoom('dir_ac_1')
+      await chatStore.selectRoom('dir_bot_1')
 
       const router = createRouter({
         history: createMemoryHistory(),
@@ -318,7 +319,7 @@ describe('v2 #589 web desktop fixes', () => {
       const chatStore = useV2ChatStore()
       sessionStore.bindPlatform(platform)
 
-      const peerId = 'ac_peer_1'
+      const peerId = 'bot_peer_1'
       let remarkGate: ReturnType<typeof deferred<{ peerUserId: string; remark: string }>> | null = null
       let mode: 'pending-fail' | 'succeed-set' | 'succeed-clear' = 'pending-fail'
 
@@ -354,10 +355,10 @@ describe('v2 #589 web desktop fixes', () => {
               {
                 user: {
                   id: peerId,
-                  username: 'peer_ai',
+                  username: 'peer_bot',
                   displayName: '原始助手名',
                   avatarUrl: null,
-                  accountType: 'AICLAW'
+                  accountType: 'BOT'
                 },
                 remark: '旧缓存备注'
               } satisfies ContactItemDto
@@ -367,7 +368,8 @@ describe('v2 #589 web desktop fixes', () => {
         }
         if (req.method === 'GET' && req.path === '/api/v2/notifications') return { items: [], nextCursor: null }
         if (req.method === 'GET' && req.path === '/api/v2/blocks') return { items: [] }
-        if (req.method === 'GET' && req.path === '/api/v2/aiclaw/instances') return { items: [] }
+        if (req.method === 'GET' && req.path === '/api/v2/hosts') return { items: [] }
+        if (req.method === 'GET' && req.path === '/api/v2/bots') return { items: [] }
         if (req.method === 'PATCH' && req.path === `/api/v2/contacts/${peerId}/remark`) {
           const body = req.body as { remark: string }
           if (mode === 'pending-fail') {
@@ -433,20 +435,44 @@ describe('v2 #589 web desktop fixes', () => {
     })
   })
 
-  describe('Fix 3: AIClaw edit form omits unchanged persona in PATCH payload', () => {
+  describe('Fix 3: Bot edit form omits unchanged persona in PATCH payload', () => {
     it('omits persona when original persona is null and only displayName changes, and includes persona when edited', async () => {
       const platform = createPlatformContainer({ mode: 'mock', runtimePlatform: 'web' })
       const sessionStore = useV2SessionStore()
-      const aiclawStore = useV2AiclawStore()
+      const botStore = useV2BotStore()
       sessionStore.bindPlatform(platform)
 
-      let instanceState: AiclawInstanceDto = {
-        aiclawId: 'ac_edit_1',
+      const hostState: HostSummary = {
+        hostId: 'h_edit_1',
+        ownerId: 'usr_alice_01',
+        displayName: '开发机',
+        secretVersion: 1,
+        online: true,
+        osPlatform: 'win32',
+        osArch: 'x64',
+        frameworks: [],
+        catalogVersion: '1',
+        botCount: 1,
+        enabled: true,
+        lastSeenAt: '2026-12-23T08:00:00.000Z',
+        createdAt: '2026-12-23T08:00:00.000Z',
+        updatedAt: '2026-12-23T08:00:00.000Z'
+      }
+      let botState: BotDetail = {
+        botId: 'bot_edit_1',
+        hostId: 'h_edit_1',
+        ownerId: 'usr_alice_01',
         displayName: '初始名称',
         avatarUrl: null,
         persona: null,
+        frameworkId: null,
+        modelId: null,
+        reasoningEffort: null,
         configVersion: '1',
-        enabled: true
+        contextGeneration: '1',
+        enabled: true,
+        createdAt: '2026-12-23T08:00:00.000Z',
+        updatedAt: '2026-12-23T08:00:00.000Z'
       }
       const patchPayloads: Array<Record<string, unknown>> = []
 
@@ -455,34 +481,33 @@ describe('v2 #589 web desktop fixes', () => {
         if (req.method === 'GET' && req.path === '/api/v2/contacts') return { items: [], nextCursor: null }
         if (req.method === 'GET' && req.path === '/api/v2/notifications') return { items: [], nextCursor: null }
         if (req.method === 'GET' && req.path === '/api/v2/blocks') return { items: [] }
-        if (req.method === 'GET' && req.path === '/api/v2/aiclaw/instances') {
-          return { items: [instanceState] }
-        }
-        if (req.method === 'PATCH' && req.path === '/api/v2/aiclaw/instances/ac_edit_1') {
+        if (req.method === 'GET' && req.path === '/api/v2/hosts') return { items: [hostState] }
+        if (req.method === 'GET' && req.path === '/api/v2/bots') return { items: [botState] }
+        if (req.method === 'PATCH' && req.path === '/api/v2/bots/bot_edit_1') {
           const body = (req.body ?? {}) as Record<string, unknown>
           patchPayloads.push(body)
-          instanceState = {
-            ...instanceState,
-            displayName: typeof body.displayName === 'string' ? body.displayName : instanceState.displayName,
-            persona: 'persona' in body ? (body.persona as string) : instanceState.persona,
-            enabled: typeof body.enabled === 'boolean' ? body.enabled : instanceState.enabled,
-            configVersion: String(Number(instanceState.configVersion) + 1)
+          botState = {
+            ...botState,
+            displayName: typeof body.displayName === 'string' ? body.displayName : botState.displayName,
+            persona: 'persona' in body ? (body.persona as string) : botState.persona,
+            enabled: typeof body.enabled === 'boolean' ? body.enabled : botState.enabled,
+            configVersion: String(Number(botState.configVersion) + 1)
           }
-          return instanceState
+          return { bot: botState }
         }
         return {}
       })
 
       await sessionStore.login({ username: 'alice', password: 'password123' })
-      await aiclawStore.loadInstances()
+      await botStore.loadHostsAndBots()
 
-      const wrapper = mount(V2AiclawPanel)
+      const wrapper = mount(V2BotManagementPanel)
       await flushPromises()
 
       // 1) persona 为 null 时仅修改 displayName -> PATCH 省略 persona 字段
-      await wrapper.get('[data-testid="v2-aiclaw-edit-ac_edit_1"]').trigger('click')
-      await wrapper.get('[data-testid="v2-aiclaw-form-name"]').setValue('更新后名称')
-      await wrapper.get('[data-testid="v2-aiclaw-form"]').trigger('submit')
+      await wrapper.get('[data-testid="v2-bot-edit-bot_edit_1"]').trigger('click')
+      await wrapper.get('[data-testid="v2-bot-form-name"]').setValue('更新后名称')
+      await wrapper.get('[data-testid="v2-bot-form"]').trigger('submit')
       await flushPromises()
 
       expect(patchPayloads).toHaveLength(1)
@@ -493,9 +518,9 @@ describe('v2 #589 web desktop fixes', () => {
       expect('persona' in patchPayloads[0]).toBe(false)
 
       // 2) 用户实际修改 persona -> PATCH 携带新 persona
-      await wrapper.get('[data-testid="v2-aiclaw-edit-ac_edit_1"]').trigger('click')
-      await wrapper.get('[data-testid="v2-aiclaw-form-persona"]').setValue('专业严谨的助手')
-      await wrapper.get('[data-testid="v2-aiclaw-form"]').trigger('submit')
+      await wrapper.get('[data-testid="v2-bot-edit-bot_edit_1"]').trigger('click')
+      await wrapper.get('[data-testid="v2-bot-form-persona"]').setValue('专业严谨的助手')
+      await wrapper.get('[data-testid="v2-bot-form"]').trigger('submit')
       await flushPromises()
 
       expect(patchPayloads).toHaveLength(2)

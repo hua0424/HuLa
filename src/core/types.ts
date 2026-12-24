@@ -66,7 +66,7 @@ export interface ServerMessageDto {
   clientMessageId?: string
 }
 
-export type AiclawTaskState =
+export type BotTaskState =
   | 'OFFLINE'
   | 'ROUTE_UNCERTAIN'
   | 'PENDING_HANDOVER'
@@ -81,11 +81,11 @@ export type AiclawTaskState =
   | 'REJECTED_PERMISSION'
   | (string & {})
 
-export interface AiclawTaskViewDto {
+export interface BotTaskViewDto {
   deliveryId: string
   messageId: string
-  targetAiclawId: string
-  state: AiclawTaskState
+  targetBotId: string
+  state: BotTaskState
   version: string
   runId?: string | null
   lastHeartbeatAt?: string | null
@@ -100,12 +100,12 @@ export interface SendMessageResponseDto {
   receipt: SendMessageReceiptDto
   /** 24h 重试且原消息已被服务端裁剪出窗时可为 null */
   message: ServerMessageDto | null
-  deliveries: AiclawTaskViewDto[]
+  deliveries: BotTaskViewDto[]
 }
 
 export interface ActiveRunSummaryDto {
   messageId: string
-  targetAiclawId: string
+  targetBotId: string
   state: 'BUSY' | string
 }
 
@@ -129,26 +129,26 @@ export interface RoomSummaryDto {
   visibleUnreadCount: number
 }
 
-export type AiclawMode = 'DIRECT_ONLY' | 'OFF' | 'ALL'
+export type BotMode = 'DIRECT_ONLY' | 'OFF' | 'ALL'
 
-export function normalizeAiclawMode(raw: unknown): AiclawMode {
+export function normalizeBotMode(raw: unknown): BotMode {
   return raw === 'DIRECT_ONLY' || raw === 'OFF' || raw === 'ALL' ? raw : 'DIRECT_ONLY'
 }
 
-export const AICLAW_POLICY_DENIED_FALLBACK = '当前策略已限制该 AIClaw 操作（AICLAW_POLICY_DENIED）'
+export const BOT_POLICY_DENIED_FALLBACK = '当前策略已限制该 Bot 操作（BOT_POLICY_DENIED）'
 
-export function formatAiclawPolicyDeniedError(serverMessage?: string | null): string {
+export function formatBotPolicyDeniedError(serverMessage?: string | null): string {
   const trimmed = typeof serverMessage === 'string' ? serverMessage.trim() : ''
   if (!trimmed || trimmed === 'HTTP 403') {
-    return AICLAW_POLICY_DENIED_FALLBACK
+    return BOT_POLICY_DENIED_FALLBACK
   }
-  return trimmed.includes('AICLAW_POLICY_DENIED') ? trimmed : `${trimmed}（AICLAW_POLICY_DENIED）`
+  return trimmed.includes('BOT_POLICY_DENIED') ? trimmed : `${trimmed}（BOT_POLICY_DENIED）`
 }
 
 export interface RoomListPageDto {
   items: RoomSummaryDto[]
   nextCursor: string | null
-  aiclawMode?: string
+  botMode?: string
 }
 
 export type RoomListResponseDto = RoomListPageDto
@@ -188,7 +188,7 @@ export interface UpdateRoomResponseDto {
   membershipVersion: string
 }
 
-export type RoomMemberRole = 'OWNER' | 'MEMBER' | (string & {})
+export type RoomMemberRole = 'OWNER' | 'MEMBER' | 'BOT' | (string & {})
 
 export interface RoomMemberDto {
   userId: string
@@ -419,56 +419,155 @@ export interface ChatTaskUpdatedFramePayload {
   roomId: string
   memberEpoch: string
   messageId: string
-  task: AiclawTaskViewDto
+  task: BotTaskViewDto
 }
 
 export interface ChatRunStatusFramePayload {
   roomId: string
   memberEpoch: string
   messageId: string
-  targetAiclawId: string
+  targetBotId: string
   state: 'BUSY' | 'DONE'
   version: string
 }
 
-export interface AiclawInstanceDto {
-  aiclawId: string
+export type HostFrameworkAuthStatus = 'logged_in' | 'logged_out' | 'unknown'
+
+export interface HostFrameworkDto {
+  id: string
+  displayName: string
+  installed: boolean
+  version?: string | null
+  authStatus: HostFrameworkAuthStatus
+  authDetail?: string | null
+  supportsEffort: boolean
+}
+
+export interface HostSummary {
+  hostId: string
+  displayName: string
+  enabled: boolean
+  online: boolean
+  osPlatform: string | null
+  osArch: string | null
+  frameworks: HostFrameworkDto[]
+  catalogVersion: string
+  botCount: number
+  ownerId?: string
+  secretVersion?: number | string
+  lastSeenAt?: string | null
+  createdAt?: string
+  updatedAt?: string
+}
+
+export interface HostCreatePayload {
+  displayName: string
+}
+
+export interface HostCreateResponseDto {
+  host: HostSummary
+  hostSecret: string
+}
+
+export interface HostListResponseDto {
+  items: HostSummary[]
+}
+
+export interface HostPatchPayload {
+  displayName?: string
+  enabled?: boolean
+}
+
+export interface HostPatchResponseDto {
+  host: HostSummary
+}
+
+export interface HostRotateSecretResponseDto {
+  hostId: string
+  secretVersion: number | string
+  hostSecret: string
+}
+
+export interface HostScanResponseDto {
+  hostId: string
+  osPlatform: string | null
+  osArch: string | null
+  frameworks: HostFrameworkDto[]
+  catalogVersion: string
+  scannedAt: string
+}
+
+export interface FrameworkModelDto {
+  id: string
+  label: string
+  provider?: string | null
+  effortLevels?: string[]
+  defaultEffort?: string | null
+  disabledReason?: string | null
+}
+
+export interface HostFrameworkModelsResponseDto {
+  hostId: string
+  frameworkId: string
+  models: FrameworkModelDto[]
+  cached: boolean
+  fetchedAt: string | null
+}
+
+export interface BotDetail {
+  botId: string
+  hostId: string
   displayName: string
   avatarUrl: string | null
   persona: string | null
-  configVersion: string
   enabled: boolean
+  frameworkId: string | null
+  modelId: string | null
+  reasoningEffort: string | null
+  contextGeneration: string
+  configVersion: string
+  ownerId?: string
+  createdAt?: string
+  updatedAt?: string
+  online?: boolean
 }
 
-export interface AiclawInstanceCreatePayload {
+export interface BotCreatePayload {
+  hostId: string
   displayName: string
   avatarUrl?: string | null
-  persona?: string
+  persona?: string | null
+  frameworkId?: string | null
+  modelId?: string | null
+  reasoningEffort?: string | null
   enabled?: boolean
 }
 
-export interface AiclawInstanceCreateResponseDto extends AiclawInstanceDto {
-  instanceSecret: string
+export interface BotCreateResponseDto {
+  bot: BotDetail
 }
 
-export interface AiclawInstanceListResponseDto {
-  items: AiclawInstanceDto[]
+export interface BotListResponseDto {
+  items: BotDetail[]
 }
 
-export interface AiclawInstancePatchPayload {
+export interface BotPatchPayload {
   displayName?: string
   avatarUrl?: string | null
-  persona?: string
+  persona?: string | null
+  frameworkId?: string | null
+  modelId?: string | null
+  reasoningEffort?: string | null
   enabled?: boolean
 }
 
-export interface AiclawRotateSecretResponseDto {
-  aiclawId: string
-  instanceSecret: string
+export interface BotPatchResponseDto {
+  bot: BotDetail
 }
 
-export interface AiclawHistorySessionDto {
-  sessionRef: string
+export interface BotHistorySessionDto {
+  roomKey?: string
+  sessionRef?: string
   roomId?: string | null
   title?: string | null
   updatedAt?: string | null
@@ -476,14 +575,16 @@ export interface AiclawHistorySessionDto {
   [key: string]: unknown
 }
 
-export interface AiclawHistorySessionsPageDto {
-  items: AiclawHistorySessionDto[]
+export interface BotHistorySessionsPageDto {
+  items: BotHistorySessionDto[]
   nextCursor: string | null
 }
 
-export interface AiclawHistoryRecordDto {
+export interface BotHistoryTurnDto {
+  turnId?: string
   runId?: string
   at?: string
+  createdAt?: string
   state?: string
   inChatWindow?: boolean
   text?: string | null
@@ -492,18 +593,18 @@ export interface AiclawHistoryRecordDto {
   [key: string]: unknown
 }
 
-export interface AiclawHistoryRecordsPageDto {
-  items: AiclawHistoryRecordDto[]
+export interface BotHistoryTurnsPageDto {
+  items: BotHistoryTurnDto[]
   nextCursor: string | null
 }
 
-export interface AiclawTasksStatusResponseDto {
-  items: AiclawTaskViewDto[]
+export interface BotTasksStatusResponseDto {
+  items: BotTaskViewDto[]
 }
 
-export interface AiclawRunRefreshResponseDto {
+export interface BotRunRefreshResponseDto {
   runId: string
-  state: AiclawTaskState
+  state: BotTaskState
   roomId: string
   inReplyTo: string
   terminal: boolean
@@ -724,10 +825,8 @@ export function resolveRoomDisplayName(nicknameInRoom: string | null | undefined
   return nick ? nick : displayName
 }
 
-export function isAiclawAccount(
-  account: { id?: string | null; accountType?: string | null } | null | undefined
-): boolean {
-  return account?.accountType === 'AICLAW' || Boolean(account?.id?.startsWith('ac_'))
+export function isBotAccount(account: { id?: string | null; accountType?: string | null } | null | undefined): boolean {
+  return account?.accountType === 'BOT' || Boolean(account?.id?.startsWith('bot_'))
 }
 
 /**
@@ -880,7 +979,7 @@ export function outboxToCommittedRecord(
   }
 }
 
-export const AICLAW_TERMINAL_STATES = new Set<string>([
+export const BOT_TERMINAL_STATES = new Set<string>([
   'OFFLINE',
   'ROUTE_UNCERTAIN',
   'DELIVERY_EXPIRED',
@@ -891,56 +990,122 @@ export const AICLAW_TERMINAL_STATES = new Set<string>([
   'REJECTED_PERMISSION'
 ])
 
-export const AICLAW_RUNNING_STATES = new Set<string>(['QUEUED', 'RUNNING', 'UNKNOWN_AFTER_RESTART'])
+export const BOT_RUNNING_STATES = new Set<string>(['QUEUED', 'RUNNING', 'UNKNOWN_AFTER_RESTART'])
 
-export const AICLAW_ZERO_BUBBLE_TERMINAL_STATES = new Set<string>(['NO_REPLY', 'FAILED', 'CANCELLED'])
+export const BOT_ZERO_BUBBLE_TERMINAL_STATES = new Set<string>(['NO_REPLY', 'FAILED', 'CANCELLED'])
 
-export function isAiclawTerminalState(state: string): boolean {
-  return AICLAW_TERMINAL_STATES.has(state)
+export function isBotTerminalState(state: string): boolean {
+  return BOT_TERMINAL_STATES.has(state)
 }
 
-export function isAiclawRunningState(state: string): boolean {
-  return AICLAW_RUNNING_STATES.has(state)
+export function isBotRunningState(state: string): boolean {
+  return BOT_RUNNING_STATES.has(state)
 }
 
-export function isAiclawZeroBubbleTerminalState(state: string): boolean {
-  return AICLAW_ZERO_BUBBLE_TERMINAL_STATES.has(state)
+export function isBotZeroBubbleTerminalState(state: string): boolean {
+  return BOT_ZERO_BUBBLE_TERMINAL_STATES.has(state)
 }
 
-export function isAiclawRefreshableTask(task: {
+export function isBotRefreshableTask(task: {
   state: string
   runId?: string | null
   refreshBlocked?: boolean
   temporarilyPaused?: boolean
 }): boolean {
-  return Boolean(task.runId && !isAiclawTerminalState(task.state) && !task.refreshBlocked && !task.temporarilyPaused)
+  return Boolean(task.runId && !isBotTerminalState(task.state) && !task.refreshBlocked && !task.temporarilyPaused)
 }
 
-export function buildCreateAiclawInstancePayload(input: {
-  displayName: string
-  avatarUrl?: string | null
-  persona?: string | null
-  enabled?: boolean
-}): AiclawInstanceCreatePayload {
+export function buildCreateHostPayload(input: { displayName: string }): HostCreatePayload {
   if (typeof input.displayName !== 'string' || !input.displayName.trim()) {
-    throw new Error('Aiclaw 名称不能为空')
+    throw new Error('Host 名称不能为空')
   }
   const displayName = input.displayName.trim()
   if (Array.from(displayName).length > 100) {
-    throw new Error('Aiclaw 名称长度不能超过 100 个字符')
+    throw new Error('Host 名称长度不能超过 100 个字符')
+  }
+  return { displayName }
+}
+
+export function buildPatchHostPayload(input: { displayName?: string; enabled?: boolean }): HostPatchPayload {
+  const payload: HostPatchPayload = {}
+  if (input.displayName !== undefined) {
+    if (typeof input.displayName !== 'string' || !input.displayName.trim()) {
+      throw new Error('Host 名称不能为空')
+    }
+    const trimmed = input.displayName.trim()
+    if (Array.from(trimmed).length > 100) {
+      throw new Error('Host 名称长度不能超过 100 个字符')
+    }
+    payload.displayName = trimmed
+  }
+  if (input.enabled !== undefined) {
+    if (typeof input.enabled !== 'boolean') {
+      throw new Error('enabled 必须为布尔值')
+    }
+    payload.enabled = input.enabled
+  }
+  if (payload.displayName === undefined && payload.enabled === undefined) {
+    throw new Error('至少需要更新一项 Host 配置')
+  }
+  return payload
+}
+
+function normalizeOptionalNullableString(value: string | null | undefined): string | null | undefined {
+  if (value === undefined) return undefined
+  if (value === null) return null
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+export function buildCreateBotPayload(input: {
+  hostId: string
+  displayName: string
+  avatarUrl?: string | null
+  persona?: string | null
+  frameworkId?: string | null
+  modelId?: string | null
+  reasoningEffort?: string | null
+  enabled?: boolean
+}): BotCreatePayload {
+  if (typeof input.hostId !== 'string' || !input.hostId.trim()) {
+    throw new Error('所属 Host 不能为空')
+  }
+  if (typeof input.displayName !== 'string' || !input.displayName.trim()) {
+    throw new Error('Bot 名称不能为空')
+  }
+  const displayName = input.displayName.trim()
+  if (Array.from(displayName).length > 100) {
+    throw new Error('Bot 名称长度不能超过 100 个字符')
   }
 
-  const payload: AiclawInstanceCreatePayload = { displayName }
+  const payload: BotCreatePayload = {
+    hostId: input.hostId.trim(),
+    displayName
+  }
   if (input.avatarUrl !== undefined && input.avatarUrl !== null) {
     payload.avatarUrl = assertValidPersistentAvatarUrl(input.avatarUrl)
   }
-  if (typeof input.persona === 'string') {
+  if (input.persona === null) {
+    payload.persona = null
+  } else if (typeof input.persona === 'string') {
     if (Array.from(input.persona).length > 16_000) {
       throw new Error('人设内容不能超过 16000 个字符')
     }
-    if (input.persona.length > 0) {
+    if (input.persona.trim().length > 0) {
       payload.persona = input.persona
     }
+  }
+  const frameworkId = normalizeOptionalNullableString(input.frameworkId)
+  if (frameworkId !== undefined) {
+    payload.frameworkId = frameworkId
+  }
+  const modelId = normalizeOptionalNullableString(input.modelId)
+  if (modelId !== undefined) {
+    payload.modelId = modelId
+  }
+  const reasoningEffort = normalizeOptionalNullableString(input.reasoningEffort)
+  if (reasoningEffort !== undefined) {
+    payload.reasoningEffort = reasoningEffort
   }
   if (typeof input.enabled === 'boolean') {
     payload.enabled = input.enabled
@@ -948,20 +1113,23 @@ export function buildCreateAiclawInstancePayload(input: {
   return payload
 }
 
-export function buildPatchAiclawInstancePayload(input: {
+export function buildPatchBotPayload(input: {
   displayName?: string
   avatarUrl?: string | null
-  persona?: string
+  persona?: string | null
+  frameworkId?: string | null
+  modelId?: string | null
+  reasoningEffort?: string | null
   enabled?: boolean
-}): AiclawInstancePatchPayload {
-  const payload: AiclawInstancePatchPayload = {}
+}): BotPatchPayload {
+  const payload: BotPatchPayload = {}
   if (input.displayName !== undefined) {
     if (typeof input.displayName !== 'string' || !input.displayName.trim()) {
-      throw new Error('Aiclaw 名称不能为空')
+      throw new Error('Bot 名称不能为空')
     }
     const trimmed = input.displayName.trim()
     if (Array.from(trimmed).length > 100) {
-      throw new Error('Aiclaw 名称长度不能超过 100 个字符')
+      throw new Error('Bot 名称长度不能超过 100 个字符')
     }
     payload.displayName = trimmed
   }
@@ -975,13 +1143,28 @@ export function buildPatchAiclawInstancePayload(input: {
     }
   }
   if (input.persona !== undefined) {
-    if (typeof input.persona !== 'string') {
-      throw new Error('persona 必须为字符串')
+    if (input.persona === null) {
+      payload.persona = null
+    } else if (typeof input.persona === 'string') {
+      if (Array.from(input.persona).length > 16_000) {
+        throw new Error('人设内容不能超过 16000 个字符')
+      }
+      payload.persona = input.persona.trim().length > 0 ? input.persona : null
+    } else {
+      throw new Error('persona 必须为字符串或 null')
     }
-    if (Array.from(input.persona).length > 16_000) {
-      throw new Error('人设内容不能超过 16000 个字符')
-    }
-    payload.persona = input.persona
+  }
+  const frameworkId = normalizeOptionalNullableString(input.frameworkId)
+  if (frameworkId !== undefined) {
+    payload.frameworkId = frameworkId
+  }
+  const modelId = normalizeOptionalNullableString(input.modelId)
+  if (modelId !== undefined) {
+    payload.modelId = modelId
+  }
+  const reasoningEffort = normalizeOptionalNullableString(input.reasoningEffort)
+  if (reasoningEffort !== undefined) {
+    payload.reasoningEffort = reasoningEffort
   }
   if (input.enabled !== undefined) {
     if (typeof input.enabled !== 'boolean') {
@@ -993,9 +1176,12 @@ export function buildPatchAiclawInstancePayload(input: {
     payload.displayName === undefined &&
     payload.avatarUrl === undefined &&
     payload.persona === undefined &&
+    payload.frameworkId === undefined &&
+    payload.modelId === undefined &&
+    payload.reasoningEffort === undefined &&
     payload.enabled === undefined
   ) {
-    throw new Error('至少需要更新一项实例配置')
+    throw new Error('至少需要更新一项 Bot 配置')
   }
   return payload
 }

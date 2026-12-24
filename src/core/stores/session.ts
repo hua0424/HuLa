@@ -5,7 +5,7 @@ import { resolveAvatarDisplayUrl } from '@/core/api'
 import { bindV2CoreContext, getV2CoreContext, runV2EpochResetHandlersSync } from '@/core/context'
 import type { M1EvidenceRecorder } from '@/core/m1Evidence'
 import { V2_STORE_OPTIONS } from '@/core/storeOptions'
-import { useV2AiclawStore } from '@/core/stores/aiclaw'
+import { useV2BotStore } from '@/core/stores/bot'
 import { useV2ChatStore } from '@/core/stores/chat'
 import { useV2ContactsStore } from '@/core/stores/contacts'
 import type {
@@ -56,7 +56,7 @@ export const useV2SessionStore = defineStore(
       ctx.evidence.clear()
       useV2ChatStore().reset()
       useV2ContactsStore().reset()
-      useV2AiclawStore().reset()
+      useV2BotStore().reset()
       runV2EpochResetHandlersSync()
     }
 
@@ -121,7 +121,7 @@ export const useV2SessionStore = defineStore(
           void Promise.allSettled([
             useV2ChatStore().resyncAfterReconnect(epoch),
             useV2ContactsStore().refreshNotifications(epoch),
-            useV2AiclawStore().calibrateActiveRoomTasks(epoch)
+            useV2BotStore().calibrateActiveRoomTasks(epoch)
           ])
         }
         return
@@ -165,16 +165,16 @@ export const useV2SessionStore = defineStore(
 
       if (frame.type === 'chat.task.updated') {
         const payload = frame.payload as ChatTaskUpdatedFramePayload
-        if (payload?.roomId && payload?.task?.targetAiclawId) {
-          useV2AiclawStore().handleTaskUpdatedFrame(payload, epoch)
+        if (payload?.roomId && payload?.task?.targetBotId) {
+          useV2BotStore().handleTaskUpdatedFrame(payload, epoch)
         }
         return
       }
 
       if (frame.type === 'chat.run.status') {
         const payload = frame.payload as ChatRunStatusFramePayload
-        if (payload?.roomId && payload?.messageId && payload?.targetAiclawId) {
-          useV2AiclawStore().handleRunStatusFrame(payload, epoch)
+        if (payload?.roomId && payload?.messageId && payload?.targetBotId) {
+          useV2BotStore().handleRunStatusFrame(payload, epoch)
         }
         return
       }

@@ -47,6 +47,8 @@ export interface HttpRequestOptions {
   body?: unknown
   headers?: Record<string, string>
   signal?: AbortSignal
+  /** 可选显式请求超时（毫秒）；用于 Host 扫描 / 模型拉取等长 RPC 覆盖默认超时 */
+  timeoutMs?: number
   /** 默认为 true（绑定当前 sessionEpoch 与鉴权材料）；匿名接口如 login/register 显式传 false */
   requireAuth?: boolean
   /** 可选显式绑定代次；省略时在发起前自动捕获当前 sessionEpoch */

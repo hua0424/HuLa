@@ -113,7 +113,7 @@ describe('v2 #541 M2 Group Chat, Preferences, Notifications, Attachments & Soft-
     expect('inReplyTo' in emptyMentions).toBe(false)
   })
 
-  it('handles full group lifecycle: create, rename/clear avatar, invite (PENDING/ALREADY_MEMBER/JOINED aiclaw), nickname, remove (no retry), leave & rejoin reset', async () => {
+  it('handles full group lifecycle: create, rename/clear avatar, invite (PENDING/ALREADY_MEMBER/JOINED bot), nickname, remove (no retry), leave & rejoin reset', async () => {
     const platform = createPlatformContainer({ mode: 'mock', runtimePlatform: 'web' })
     const sessionStore = useV2SessionStore()
     const chatStore = useV2ChatStore()
@@ -134,7 +134,7 @@ describe('v2 #541 M2 Group Chat, Preferences, Notifications, Attachments & Soft-
     platform.mockControls!.setHttpHandler((req) => {
       recordedBodies.push({ method: req.method, path: req.path, body: req.body })
       if (req.method === 'GET' && req.path === '/api/v2/rooms') {
-        return { items: currentRooms, nextCursor: null, aiclawMode: 'ALL' }
+        return { items: currentRooms, nextCursor: null, botMode: 'ALL' }
       }
       if (req.method === 'POST' && req.path === '/api/v2/rooms/groups') {
         const body = req.body as { name: string; avatarUrl?: string }
@@ -186,19 +186,19 @@ describe('v2 #541 M2 Group Chat, Preferences, Notifications, Attachments & Soft-
         if (targetUserId === 'usr_alice_01') {
           return { roomId: 'grp_new', targetUserId, status: 'ALREADY_MEMBER' }
         }
-        if (targetUserId === 'aiclaw_bot_1') {
+        if (targetUserId === 'bot_1') {
           currentMembers = [
             ...currentMembers,
             makeMember({
-              userId: 'aiclaw_bot_1',
-              role: 'MEMBER',
+              userId: 'bot_1',
+              role: 'BOT',
               nicknameInRoom: null,
               user: {
-                id: 'aiclaw_bot_1',
-                username: 'claw1',
-                displayName: 'Claw Assistant',
+                id: 'bot_1',
+                username: 'bot_1',
+                displayName: 'Bot Assistant',
                 avatarUrl: null,
-                accountType: 'AICLAW'
+                accountType: 'BOT'
               }
             })
           ]
@@ -219,10 +219,10 @@ describe('v2 #541 M2 Group Chat, Preferences, Notifications, Attachments & Soft-
         )
         return { roomId: 'grp_new', memberEpoch: body.memberEpoch, nicknameInRoom: normalized }
       }
-      if (req.method === 'DELETE' && req.path === '/api/v2/rooms/grp_new/members/aiclaw_bot_1') {
+      if (req.method === 'DELETE' && req.path === '/api/v2/rooms/grp_new/members/bot_1') {
         deleteMemberCalls += 1
-        currentMembers = currentMembers.filter((m) => m.userId !== 'aiclaw_bot_1')
-        return { roomId: 'grp_new', removedUserId: 'aiclaw_bot_1', membershipVersion: '4' }
+        currentMembers = currentMembers.filter((m) => m.userId !== 'bot_1')
+        return { roomId: 'grp_new', removedUserId: 'bot_1', membershipVersion: '4' }
       }
       if (req.method === 'DELETE' && req.path === '/api/v2/rooms/grp_new/members/usr_unknown') {
         deleteMemberCalls += 1
@@ -263,14 +263,14 @@ describe('v2 #541 M2 Group Chat, Preferences, Notifications, Attachments & Soft-
     expect(chatStore.roomsById.grp_new.name).toBe('M2 改名群')
     expect(chatStore.roomsById.grp_new.avatarUrl).toBeNull()
 
-    // 3) 邀请真人 PENDING / 已在群 ALREADY_MEMBER / 合法 aiclaw 直接 JOINED
+    // 3) 邀请真人 PENDING / 已在群 ALREADY_MEMBER / 合法 Bot 直接 JOINED
     const invHuman = await chatStore.inviteMember('grp_new', 'usr_bob_02')
     expect(invHuman.status).toBe('PENDING')
     const invAlready = await chatStore.inviteMember('grp_new', 'usr_alice_01')
     expect(invAlready.status).toBe('ALREADY_MEMBER')
-    const invAiclaw = await chatStore.inviteMember('grp_new', 'aiclaw_bot_1')
-    expect(invAiclaw.status).toBe('JOINED')
-    expect(chatStore.membersByRoom.grp_new.some((m) => m.userId === 'aiclaw_bot_1')).toBe(true)
+    const invBot = await chatStore.inviteMember('grp_new', 'bot_1')
+    expect(invBot.status).toBe('JOINED')
+    expect(chatStore.membersByRoom.grp_new.some((m) => m.userId === 'bot_1')).toBe(true)
 
     // 4) 群昵称设置与空串 "" 清空
     await chatStore.updateMyRoomNickname('grp_new', '群主小艾')
@@ -281,8 +281,8 @@ describe('v2 #541 M2 Group Chat, Preferences, Notifications, Attachments & Soft-
     expect(chatStore.membersByRoom.grp_new.find((m) => m.userId === 'usr_alice_01')?.nicknameInRoom).toBeNull()
 
     // 5) 踢人：成功 200；未知成员 404 不自动重试
-    await chatStore.removeMember('grp_new', 'aiclaw_bot_1')
-    expect(chatStore.membersByRoom.grp_new.some((m) => m.userId === 'aiclaw_bot_1')).toBe(false)
+    await chatStore.removeMember('grp_new', 'bot_1')
+    expect(chatStore.membersByRoom.grp_new.some((m) => m.userId === 'bot_1')).toBe(false)
     const callsBefore404 = deleteMemberCalls
     await expect(chatStore.removeMember('grp_new', 'usr_unknown')).rejects.toMatchObject({
       status: 404,

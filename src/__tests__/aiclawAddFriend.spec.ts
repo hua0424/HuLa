@@ -2,38 +2,66 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { beforeEach, describe, expect, it } from 'vitest'
-import V2AiclawPanel from '@/components/V2AiclawPanel.vue'
+import V2BotManagementPanel from '@/components/V2BotManagementPanel.vue'
 import V2ContactsPane from '@/components/V2ContactsPane.vue'
 import { resetV2CoreContextForTest } from '@/core/context'
-import { useV2AiclawStore } from '@/core/stores/aiclaw'
+import { useV2BotStore } from '@/core/stores/bot'
 import { useV2ChatStore } from '@/core/stores/chat'
 import { useV2ContactsStore } from '@/core/stores/contacts'
 import { useV2SessionStore } from '@/core/stores/session'
-import type { AiclawInstanceDto, ContactItemDto, RoomSummaryDto } from '@/core/types'
+import type { BotDetail, ContactItemDto, HostSummary, RoomSummaryDto } from '@/core/types'
 import { createPlatformContainer } from '@/platform'
 import { V2HttpError } from '@/platform/contracts/http'
-import V2ShellView from '@/views/V2ShellView.vue'
+import V2DesktopShellView from '@/views/V2DesktopShellView.vue'
 
-function makeInstance(overrides: Partial<AiclawInstanceDto> = {}): AiclawInstanceDto {
+function makeHost(overrides: Partial<HostSummary> = {}): HostSummary {
   return {
-    aiclawId: 'ac_owner_1',
-    displayName: '我的代码助手',
-    avatarUrl: null,
-    persona: '严谨简洁',
-    configVersion: '1',
+    hostId: 'h_owner_1',
+    ownerId: 'usr_alice_01',
+    displayName: '我的开发机',
+    secretVersion: 1,
+    online: true,
+    osPlatform: 'win32',
+    osArch: 'x64',
+    frameworks: [],
+    catalogVersion: '1',
+    botCount: 0,
     enabled: true,
+    lastSeenAt: '2026-12-20T12:00:00.000Z',
+    createdAt: '2026-12-20T12:00:00.000Z',
+    updatedAt: '2026-12-20T12:00:00.000Z',
     ...overrides
   }
 }
 
-function makeAiclawContact(inst: AiclawInstanceDto): ContactItemDto {
+function makeBot(overrides: Partial<BotDetail> = {}): BotDetail {
+  return {
+    botId: 'bot_owner_1',
+    hostId: 'h_owner_1',
+    ownerId: 'usr_alice_01',
+    displayName: '我的代码助手',
+    avatarUrl: null,
+    persona: '严谨简洁',
+    frameworkId: null,
+    modelId: null,
+    reasoningEffort: null,
+    configVersion: '1',
+    contextGeneration: '1',
+    enabled: true,
+    createdAt: '2026-12-20T12:00:00.000Z',
+    updatedAt: '2026-12-20T12:00:00.000Z',
+    ...overrides
+  }
+}
+
+function makeBotContact(bot: BotDetail): ContactItemDto {
   return {
     user: {
-      id: inst.aiclawId,
-      username: `aiclaw_${inst.aiclawId}`,
-      displayName: inst.displayName,
-      avatarUrl: inst.avatarUrl,
-      accountType: 'AICLAW'
+      id: bot.botId,
+      username: `bot_${bot.botId}`,
+      displayName: bot.displayName,
+      avatarUrl: bot.avatarUrl,
+      accountType: 'BOT'
     },
     remark: null
   }
@@ -49,7 +77,7 @@ function deferred<T>() {
   return { promise, resolve, reject }
 }
 
-describe('v2 #575 owner enabled AIClaw row add-friend flow', () => {
+describe('v2 #575/#602 owner enabled Bot row add-friend flow', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     resetV2CoreContextForTest()
@@ -61,13 +89,14 @@ describe('v2 #575 owner enabled AIClaw row add-friend flow', () => {
     }
   })
 
-  it('completes full H5 V2ShellView flow: create enabled AIClaw -> dismiss secret -> add friend -> badge -> Contacts chat -> empty DIRECT room', async () => {
+  it('completes full Desktop V2DesktopShellView flow: create enabled Bot -> add friend -> badge -> Contacts chat -> empty DIRECT room', async () => {
     const platform = createPlatformContainer({ mode: 'mock', runtimePlatform: 'web' })
     const sessionStore = useV2SessionStore()
     const chatStore = useV2ChatStore()
     sessionStore.bindPlatform(platform)
 
-    const instancesDb = new Map<string, AiclawInstanceDto>()
+    const host = makeHost()
+    const botsDb = new Map<string, BotDetail>()
     const contactsDb = new Map<string, ContactItemDto>()
     const roomsDb = new Map<string, RoomSummaryDto>()
     const recorded: Array<{ method: string; path: string; body: unknown; query: unknown }> = []
@@ -87,24 +116,28 @@ describe('v2 #575 owner enabled AIClaw row add-friend flow', () => {
       if (req.method === 'GET' && req.path === '/api/v2/blocks') {
         return { items: [] }
       }
-      if (req.method === 'GET' && req.path === '/api/v2/aiclaw/instances') {
-        return { items: Array.from(instancesDb.values()) }
+      if (req.method === 'GET' && req.path === '/api/v2/hosts') {
+        return { items: [host] }
       }
-      if (req.method === 'POST' && req.path === '/api/v2/aiclaw/instances') {
-        const body = req.body as { displayName: string; persona?: string; enabled?: boolean }
-        const created = makeInstance({
-          aiclawId: 'ac_owner_1',
+      if (req.method === 'GET' && req.path === '/api/v2/bots') {
+        return { items: Array.from(botsDb.values()) }
+      }
+      if (req.method === 'POST' && req.path === '/api/v2/bots') {
+        const body = req.body as { hostId: string; displayName: string; persona?: string; enabled?: boolean }
+        const created = makeBot({
+          botId: 'bot_owner_1',
+          hostId: body.hostId,
           displayName: body.displayName,
           persona: body.persona ?? null,
           enabled: body.enabled ?? true
         })
-        instancesDb.set(created.aiclawId, created)
-        return { ...created, instanceSecret: 'mock_once_placeholder_secret' }
+        botsDb.set(created.botId, created)
+        return { bot: created }
       }
       if (req.method === 'POST' && req.path === '/api/v2/contact-requests') {
         const body = req.body as { targetUserId: string }
-        const inst = instancesDb.get(body.targetUserId)!
-        const contact = makeAiclawContact(inst)
+        const bot = botsDb.get(body.targetUserId)!
+        const contact = makeBotContact(bot)
         contactsDb.set(contact.user.id, contact)
         return { autoAccepted: true, contact }
       }
@@ -138,9 +171,9 @@ describe('v2 #575 owner enabled AIClaw row add-friend flow', () => {
           membershipVersion: '1'
         }
       }
-      if (req.method === 'GET' && req.path === '/api/v2/rooms/dir_ac_owner_1/messages') {
+      if (req.method === 'GET' && req.path === '/api/v2/rooms/dir_bot_owner_1/messages') {
         return {
-          roomId: 'dir_ac_owner_1',
+          roomId: 'dir_bot_owner_1',
           memberEpoch: '1',
           membershipVersion: '1',
           roomLastSeq: '0',
@@ -150,16 +183,16 @@ describe('v2 #575 owner enabled AIClaw row add-friend flow', () => {
           hasMore: false
         }
       }
-      if (req.method === 'GET' && req.path === '/api/v2/rooms/dir_ac_owner_1/members') {
+      if (req.method === 'GET' && req.path === '/api/v2/rooms/dir_bot_owner_1/members') {
         return {
-          roomId: 'dir_ac_owner_1',
+          roomId: 'dir_bot_owner_1',
           membershipVersion: '1',
           items: [],
           nextCursor: null
         }
       }
-      if (req.method === 'PUT' && req.path === '/api/v2/rooms/dir_ac_owner_1/read-position') {
-        return { roomId: 'dir_ac_owner_1', readSeq: '0' }
+      if (req.method === 'PUT' && req.path === '/api/v2/rooms/dir_bot_owner_1/read-position') {
+        return { roomId: 'dir_bot_owner_1', readSeq: '0' }
       }
       return {}
     })
@@ -169,65 +202,60 @@ describe('v2 #575 owner enabled AIClaw row add-friend flow', () => {
     const router = createRouter({
       history: createMemoryHistory(),
       routes: [
-        { path: '/v2/login', component: { template: '<div />' } },
-        { path: '/v2/home', component: V2ShellView }
+        { path: '/v2/desktop/login', component: { template: '<div />' } },
+        { path: '/v2/desktop/chat', meta: { layoutMode: 'desktop' }, component: V2DesktopShellView }
       ]
     })
-    await router.push('/v2/home')
+    await router.push('/v2/desktop/chat')
     await router.isReady()
 
-    const wrapper = mount(V2ShellView, { global: { plugins: [router] } })
+    const wrapper = mount(V2DesktopShellView, { global: { plugins: [router] } })
     await flushPromises()
 
-    // 1) Switch to Aiclaw tab and create an enabled instance
-    await wrapper.get('[data-testid="v2-tab-aiclaw"]').trigger('click')
+    // 1) Switch to Bot tab and create an enabled Bot under the online Host (no per-bot secret!)
+    await wrapper.get('[data-testid="v2-nav-bot"]').trigger('click')
     await flushPromises()
 
-    await wrapper.get('[data-testid="v2-aiclaw-open-create"]').trigger('click')
-    await wrapper.get('[data-testid="v2-aiclaw-form-name"]').setValue('我的代码助手')
-    await wrapper.get('[data-testid="v2-aiclaw-form"]').trigger('submit')
+    await wrapper.get('[data-testid="v2-bot-open-create"]').trigger('click')
+    await wrapper.get('[data-testid="v2-bot-form-name"]').setValue('我的代码助手')
+    await wrapper.get('[data-testid="v2-bot-form"]').trigger('submit')
     await flushPromises()
 
-    // 2) Dismiss one-time secret banner
-    expect(wrapper.find('[data-testid="v2-aiclaw-secret-banner"]').exists()).toBe(true)
-    await wrapper.get('[data-testid="v2-aiclaw-secret-dismiss"]').trigger('click')
-    await flushPromises()
-    expect(wrapper.find('[data-testid="v2-aiclaw-secret-banner"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="v2-host-secret-banner"]').exists()).toBe(false)
 
-    // 3) Verify add-friend button exists (and no direct message button inside V2AiclawPanel)
-    const addBtn = wrapper.get('[data-testid="v2-aiclaw-add-friend-ac_owner_1"]')
+    // 2) Verify add-friend button exists
+    const addBtn = wrapper.get('[data-testid="v2-bot-add-friend-bot_owner_1"]')
     expect(addBtn.text()).toBe('加好友')
     expect(addBtn.attributes('aria-label')).toBe('添加为好友')
-    expect(wrapper.find('[data-testid="v2-aiclaw-friend-badge-ac_owner_1"]').exists()).toBe(false)
-    expect(wrapper.get('[data-testid="v2-aiclaw-panel"]').text()).not.toContain('发消息')
+    expect(wrapper.find('[data-testid="v2-bot-friend-badge-bot_owner_1"]').exists()).toBe(false)
 
-    // 4) Click add-friend -> POST /api/v2/contact-requests { targetUserId: 'ac_owner_1' } -> autoAccepted syncs contacts
+    // 3) Click add-friend -> POST /api/v2/contact-requests { targetUserId: 'bot_owner_1' } -> autoAccepted syncs contacts
     await addBtn.trigger('click')
     await flushPromises()
 
     const contactReqs = recorded.filter((r) => r.method === 'POST' && r.path === '/api/v2/contact-requests')
     expect(contactReqs).toHaveLength(1)
-    expect(contactReqs[0].body).toEqual({ targetUserId: 'ac_owner_1' })
+    expect(contactReqs[0].body).toEqual({ targetUserId: 'bot_owner_1' })
 
-    expect(wrapper.get('[data-testid="v2-aiclaw-feedback"]').text()).toBe(
-      '已将「我的代码助手」添加为好友，可在好友列表发起私聊'
+    expect(wrapper.get('[data-testid="v2-bot-feedback"]').text()).toBe(
+      '已将「我的代码助手」添加为好友，可在好友列表或此处发起私聊'
     )
-    expect(wrapper.find('[data-testid="v2-aiclaw-add-friend-ac_owner_1"]').exists()).toBe(false)
-    expect(wrapper.get('[data-testid="v2-aiclaw-friend-badge-ac_owner_1"]').text()).toBe('已是好友')
+    expect(wrapper.find('[data-testid="v2-bot-add-friend-bot_owner_1"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="v2-bot-friend-badge-bot_owner_1"]').text()).toBe('已是好友')
 
-    // 5) Switch to Contacts tab -> click v2-contact-chat-ac_owner_1 -> enter unique DIRECT room with 0 messages sent
-    await wrapper.get('[data-testid="v2-tab-contacts"]').trigger('click')
+    // 4) Switch to Contacts tab -> click v2-contact-chat-bot_owner_1 -> enter unique DIRECT room with 0 messages sent
+    await wrapper.get('[data-testid="v2-nav-contacts"]').trigger('click')
     await flushPromises()
 
-    const chatBtn = wrapper.get('[data-testid="v2-contact-chat-ac_owner_1"]')
+    const chatBtn = wrapper.get('[data-testid="v2-contact-chat-bot_owner_1"]')
     await chatBtn.trigger('click')
     await flushPromises()
 
-    expect(chatStore.activeRoomId).toBe('dir_ac_owner_1')
+    expect(chatStore.activeRoomId).toBe('dir_bot_owner_1')
     expect(chatStore.activeRoom?.roomType).toBe('DIRECT')
-    expect(chatStore.activeRoom?.peerUserId).toBe('ac_owner_1')
+    expect(chatStore.activeRoom?.peerUserId).toBe('bot_owner_1')
     const directRoomsForBot = Object.values(chatStore.roomsById).filter(
-      (r) => r.roomType === 'DIRECT' && r.peerUserId === 'ac_owner_1'
+      (r) => r.roomType === 'DIRECT' && r.peerUserId === 'bot_owner_1'
     )
     expect(directRoomsForBot).toHaveLength(1)
     expect(chatStore.activeTimeline).toHaveLength(0)
@@ -236,52 +264,54 @@ describe('v2 #575 owner enabled AIClaw row add-friend flow', () => {
     wrapper.unmount()
   })
 
-  it('hides the add-friend button when an instance is disabled and not a friend', async () => {
+  it('hides the add-friend button when a Bot is disabled and not a friend', async () => {
     const platform = createPlatformContainer({ mode: 'mock', runtimePlatform: 'web' })
     const sessionStore = useV2SessionStore()
     sessionStore.bindPlatform(platform)
 
-    const disabledInst = makeInstance({ aiclawId: 'ac_disabled', displayName: '停用助手', enabled: false })
+    const disabledBot = makeBot({ botId: 'bot_disabled', displayName: '停用助手', enabled: false })
     platform.mockControls!.setHttpHandler((req) => {
       if (req.path === '/api/v2/rooms') return { items: [], nextCursor: null }
       if (req.path === '/api/v2/contacts') return { items: [], nextCursor: null }
       if (req.path === '/api/v2/notifications') return { items: [], nextCursor: null }
       if (req.path === '/api/v2/blocks') return { items: [] }
-      if (req.path === '/api/v2/aiclaw/instances') return { items: [disabledInst] }
+      if (req.path === '/api/v2/hosts') return { items: [makeHost()] }
+      if (req.path === '/api/v2/bots') return { items: [disabledBot] }
       return {}
     })
 
     await sessionStore.login({ username: 'alice', password: 'password123' })
-    const wrapper = mount(V2AiclawPanel)
+    const wrapper = mount(V2BotManagementPanel)
     await flushPromises()
 
-    expect(wrapper.find('[data-testid="v2-aiclaw-item-ac_disabled"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="v2-aiclaw-add-friend-ac_disabled"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="v2-aiclaw-friend-badge-ac_disabled"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="v2-bot-item-bot_disabled"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="v2-bot-add-friend-bot_disabled"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="v2-bot-friend-badge-bot_disabled"]').exists()).toBe(false)
     wrapper.unmount()
   })
 
-  it('hides the add-friend button and renders the already-friend badge when the instance is already in contacts', async () => {
+  it('hides the add-friend button and renders the already-friend badge when the Bot is already in contacts', async () => {
     const platform = createPlatformContainer({ mode: 'mock', runtimePlatform: 'web' })
     const sessionStore = useV2SessionStore()
     sessionStore.bindPlatform(platform)
 
-    const friendInst = makeInstance({ aiclawId: 'ac_friend', displayName: '已是好友助手', enabled: true })
+    const friendBot = makeBot({ botId: 'bot_friend', displayName: '已是好友助手', enabled: true })
     platform.mockControls!.setHttpHandler((req) => {
       if (req.path === '/api/v2/rooms') return { items: [], nextCursor: null }
-      if (req.path === '/api/v2/contacts') return { items: [makeAiclawContact(friendInst)], nextCursor: null }
+      if (req.path === '/api/v2/contacts') return { items: [makeBotContact(friendBot)], nextCursor: null }
       if (req.path === '/api/v2/notifications') return { items: [], nextCursor: null }
       if (req.path === '/api/v2/blocks') return { items: [] }
-      if (req.path === '/api/v2/aiclaw/instances') return { items: [friendInst] }
+      if (req.path === '/api/v2/hosts') return { items: [makeHost()] }
+      if (req.path === '/api/v2/bots') return { items: [friendBot] }
       return {}
     })
 
     await sessionStore.login({ username: 'alice', password: 'password123' })
-    const wrapper = mount(V2AiclawPanel)
+    const wrapper = mount(V2BotManagementPanel)
     await flushPromises()
 
-    expect(wrapper.find('[data-testid="v2-aiclaw-add-friend-ac_friend"]').exists()).toBe(false)
-    expect(wrapper.get('[data-testid="v2-aiclaw-friend-badge-ac_friend"]').text()).toBe('已是好友')
+    expect(wrapper.find('[data-testid="v2-bot-add-friend-bot_friend"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="v2-bot-friend-badge-bot_friend"]').text()).toBe('已是好友')
     wrapper.unmount()
   })
 
@@ -290,7 +320,7 @@ describe('v2 #575 owner enabled AIClaw row add-friend flow', () => {
     const sessionStore = useV2SessionStore()
     sessionStore.bindPlatform(platform)
 
-    const inst = makeInstance({ aiclawId: 'ac_flight', displayName: '防重入助手', enabled: true })
+    const bot = makeBot({ botId: 'bot_flight', displayName: '防重入助手', enabled: true })
     const contactsDb: ContactItemDto[] = []
     const inFlight = deferred<{ autoAccepted: boolean; contact: ContactItemDto }>()
     let postCount = 0
@@ -300,7 +330,8 @@ describe('v2 #575 owner enabled AIClaw row add-friend flow', () => {
       if (req.path === '/api/v2/contacts') return { items: contactsDb, nextCursor: null }
       if (req.path === '/api/v2/notifications') return { items: [], nextCursor: null }
       if (req.path === '/api/v2/blocks') return { items: [] }
-      if (req.path === '/api/v2/aiclaw/instances') return { items: [inst] }
+      if (req.path === '/api/v2/hosts') return { items: [makeHost()] }
+      if (req.path === '/api/v2/bots') return { items: [bot] }
       if (req.method === 'POST' && req.path === '/api/v2/contact-requests') {
         postCount += 1
         return inFlight.promise
@@ -309,10 +340,10 @@ describe('v2 #575 owner enabled AIClaw row add-friend flow', () => {
     })
 
     await sessionStore.login({ username: 'alice', password: 'password123' })
-    const wrapper = mount(V2AiclawPanel)
+    const wrapper = mount(V2BotManagementPanel)
     await flushPromises()
 
-    const btn = wrapper.get('[data-testid="v2-aiclaw-add-friend-ac_flight"]')
+    const btn = wrapper.get('[data-testid="v2-bot-add-friend-bot_flight"]')
     await btn.trigger('click')
     await btn.trigger('click')
 
@@ -320,29 +351,30 @@ describe('v2 #575 owner enabled AIClaw row add-friend flow', () => {
     expect(btn.text()).toBe('添加中...')
     expect((btn.element as HTMLButtonElement).disabled).toBe(true)
 
-    const contact = makeAiclawContact(inst)
+    const contact = makeBotContact(bot)
     contactsDb.push(contact)
     inFlight.resolve({ autoAccepted: true, contact })
     await flushPromises()
 
     expect(postCount).toBe(1)
-    expect(wrapper.find('[data-testid="v2-aiclaw-add-friend-ac_flight"]').exists()).toBe(false)
-    expect(wrapper.get('[data-testid="v2-aiclaw-friend-badge-ac_flight"]').text()).toBe('已是好友')
+    expect(wrapper.find('[data-testid="v2-bot-add-friend-bot_flight"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="v2-bot-friend-badge-bot_flight"]').text()).toBe('已是好友')
     wrapper.unmount()
   })
 
-  it('renders visible v2-aiclaw-error preserving server restriction message on 403 USER_BLOCKED', async () => {
+  it('renders visible v2-bot-error preserving server restriction message on 403 USER_BLOCKED', async () => {
     const platform = createPlatformContainer({ mode: 'mock', runtimePlatform: 'web' })
     const sessionStore = useV2SessionStore()
     sessionStore.bindPlatform(platform)
 
-    const inst = makeInstance({ aiclawId: 'ac_blocked', displayName: '受限助手', enabled: true })
+    const bot = makeBot({ botId: 'bot_blocked', displayName: '受限助手', enabled: true })
     platform.mockControls!.setHttpHandler((req) => {
       if (req.path === '/api/v2/rooms') return { items: [], nextCursor: null }
       if (req.path === '/api/v2/contacts') return { items: [], nextCursor: null }
       if (req.path === '/api/v2/notifications') return { items: [], nextCursor: null }
       if (req.path === '/api/v2/blocks') return { items: [] }
-      if (req.path === '/api/v2/aiclaw/instances') return { items: [inst] }
+      if (req.path === '/api/v2/hosts') return { items: [makeHost()] }
+      if (req.path === '/api/v2/bots') return { items: [bot] }
       if (req.method === 'POST' && req.path === '/api/v2/contact-requests') {
         throw new V2HttpError(403, 'USER_BLOCKED', '目标用户已存在拉黑限制 (USER_BLOCKED)', 'req_blocked_403')
       }
@@ -350,31 +382,31 @@ describe('v2 #575 owner enabled AIClaw row add-friend flow', () => {
     })
 
     await sessionStore.login({ username: 'alice', password: 'password123' })
-    const wrapper = mount(V2AiclawPanel)
+    const wrapper = mount(V2BotManagementPanel)
     await flushPromises()
 
-    await wrapper.get('[data-testid="v2-aiclaw-add-friend-ac_blocked"]').trigger('click')
+    await wrapper.get('[data-testid="v2-bot-add-friend-bot_blocked"]').trigger('click')
     await flushPromises()
 
-    expect(wrapper.get('[data-testid="v2-aiclaw-error"]').text()).toContain('目标用户已存在拉黑限制 (USER_BLOCKED)')
-    expect(wrapper.find('[data-testid="v2-aiclaw-feedback"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="v2-aiclaw-friend-badge-ac_blocked"]').exists()).toBe(false)
-    const btn = wrapper.get('[data-testid="v2-aiclaw-add-friend-ac_blocked"]')
+    expect(wrapper.get('[data-testid="v2-bot-error"]').text()).toContain('目标用户已存在拉黑限制 (USER_BLOCKED)')
+    expect(wrapper.find('[data-testid="v2-bot-feedback"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="v2-bot-friend-badge-bot_blocked"]').exists()).toBe(false)
+    const btn = wrapper.get('[data-testid="v2-bot-add-friend-bot_blocked"]')
     expect(btn.text()).toBe('加好友')
     expect((btn.element as HTMLButtonElement).disabled).toBe(false)
     wrapper.unmount()
   })
 
   it('discards stale success feedback and stale error without mutating new session state when sessionEpoch switches mid-flight', async () => {
-    // 6a) Stale success (POST succeeded, subsequent contacts sync stalls across session switch so sendFriendRequest resolves after epoch change)
+    // 6a) Stale success
     {
       const platform = createPlatformContainer({ mode: 'mock', runtimePlatform: 'web' })
       const sessionStore = useV2SessionStore()
-      const aiclawStore = useV2AiclawStore()
+      const botStore = useV2BotStore()
       sessionStore.bindPlatform(platform)
 
-      const aliceInst = makeInstance({ aiclawId: 'ac_alice', displayName: 'Alice 助手', enabled: true })
-      const bobInst = makeInstance({ aiclawId: 'ac_bob', displayName: 'Bob 助手', enabled: true })
+      const aliceBot = makeBot({ botId: 'bot_alice', displayName: 'Alice 助手', enabled: true })
+      const bobBot = makeBot({ botId: 'bot_bob', displayName: 'Bob 助手', enabled: true })
       const staleContactsSync = deferred<{ items: ContactItemDto[]; nextCursor: null }>()
       const bobAddFlight = deferred<{ autoAccepted: boolean; contact: ContactItemDto }>()
       let currentUser: 'alice' | 'bob' = 'alice'
@@ -385,8 +417,9 @@ describe('v2 #575 owner enabled AIClaw row add-friend flow', () => {
         if (req.path === '/api/v2/rooms') return { items: [], nextCursor: null }
         if (req.path === '/api/v2/notifications') return { items: [], nextCursor: null }
         if (req.path === '/api/v2/blocks') return { items: [] }
-        if (req.path === '/api/v2/aiclaw/instances') {
-          return { items: [currentUser === 'alice' ? aliceInst : bobInst] }
+        if (req.path === '/api/v2/hosts') return { items: [makeHost()] }
+        if (req.path === '/api/v2/bots') {
+          return { items: [currentUser === 'alice' ? aliceBot : bobBot] }
         }
         if (req.path === '/api/v2/contacts') {
           if (currentUser === 'alice' && alicePosted) {
@@ -397,9 +430,9 @@ describe('v2 #575 owner enabled AIClaw row add-friend flow', () => {
         }
         if (req.method === 'POST' && req.path === '/api/v2/contact-requests') {
           const body = req.body as { targetUserId: string }
-          if (body.targetUserId === 'ac_alice') {
+          if (body.targetUserId === 'bot_alice') {
             alicePosted = true
-            return { autoAccepted: true, contact: makeAiclawContact(aliceInst) }
+            return { autoAccepted: true, contact: makeBotContact(aliceBot) }
           }
           return bobAddFlight.promise
         }
@@ -407,38 +440,33 @@ describe('v2 #575 owner enabled AIClaw row add-friend flow', () => {
       })
 
       await sessionStore.login({ username: 'alice', password: 'password123' })
-      const wrapper = mount(V2AiclawPanel)
+      const wrapper = mount(V2BotManagementPanel)
       await flushPromises()
 
-      // Start Alice's add-friend request; POST resolves, syncContacts stalls
-      await wrapper.get('[data-testid="v2-aiclaw-add-friend-ac_alice"]').trigger('click')
+      await wrapper.get('[data-testid="v2-bot-add-friend-bot_alice"]').trigger('click')
       await flushPromises()
 
-      // Switch session to Bob -> sessionEpoch increments
       currentUser = 'bob'
       await sessionStore.login({ username: 'bob', password: 'password123' })
-      await aiclawStore.loadInstances()
+      await botStore.loadHostsAndBots()
       await flushPromises()
 
-      // Bob starts his own in-flight add-friend request
-      const bobBtn = wrapper.get('[data-testid="v2-aiclaw-add-friend-ac_bob"]')
+      const bobBtn = wrapper.get('[data-testid="v2-bot-add-friend-bot_bob"]')
       await bobBtn.trigger('click')
       expect(bobBtn.text()).toBe('添加中...')
       expect((bobBtn.element as HTMLButtonElement).disabled).toBe(true)
 
-      // Now Alice's stale contacts sync resolves -> sendFriendRequest returns stale autoAccepted result
-      staleContactsSync.resolve({ items: [makeAiclawContact(aliceInst)], nextCursor: null })
+      staleContactsSync.resolve({ items: [makeBotContact(aliceBot)], nextCursor: null })
       await flushPromises()
 
-      // Must discard Alice's stale feedback and NOT clobber Bob's in-flight busy state
-      expect(wrapper.find('[data-testid="v2-aiclaw-feedback"]').exists()).toBe(false)
-      expect(wrapper.find('[data-testid="v2-aiclaw-error"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="v2-bot-feedback"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="v2-bot-error"]').exists()).toBe(false)
       expect(bobBtn.text()).toBe('添加中...')
       expect((bobBtn.element as HTMLButtonElement).disabled).toBe(true)
 
-      bobAddFlight.resolve({ autoAccepted: false, contact: makeAiclawContact(bobInst) })
+      bobAddFlight.resolve({ autoAccepted: false, contact: makeBotContact(bobBot) })
       await flushPromises()
-      expect(wrapper.get('[data-testid="v2-aiclaw-feedback"]').text()).toBe('已向「Bob 助手」发送好友申请')
+      expect(wrapper.get('[data-testid="v2-bot-feedback"]').text()).toBe('已向「Bob 助手」发送好友申请')
       wrapper.unmount()
     }
 
@@ -449,11 +477,11 @@ describe('v2 #575 owner enabled AIClaw row add-friend flow', () => {
 
       const platform = createPlatformContainer({ mode: 'mock', runtimePlatform: 'web' })
       const sessionStore = useV2SessionStore()
-      const aiclawStore = useV2AiclawStore()
+      const botStore = useV2BotStore()
       sessionStore.bindPlatform(platform)
 
-      const aliceInst = makeInstance({ aiclawId: 'ac_alice_err', displayName: 'Alice 异常助手', enabled: true })
-      const bobInst = makeInstance({ aiclawId: 'ac_bob_ok', displayName: 'Bob 正常助手', enabled: true })
+      const aliceBot = makeBot({ botId: 'bot_alice_err', displayName: 'Alice 异常助手', enabled: true })
+      const bobBot = makeBot({ botId: 'bot_bob_ok', displayName: 'Bob 正常助手', enabled: true })
       const staleErrFlight = deferred<never>()
       let currentUser: 'alice' | 'bob' = 'alice'
 
@@ -462,8 +490,9 @@ describe('v2 #575 owner enabled AIClaw row add-friend flow', () => {
         if (req.path === '/api/v2/contacts') return { items: [], nextCursor: null }
         if (req.path === '/api/v2/notifications') return { items: [], nextCursor: null }
         if (req.path === '/api/v2/blocks') return { items: [] }
-        if (req.path === '/api/v2/aiclaw/instances') {
-          return { items: [currentUser === 'alice' ? aliceInst : bobInst] }
+        if (req.path === '/api/v2/hosts') return { items: [makeHost()] }
+        if (req.path === '/api/v2/bots') {
+          return { items: [currentUser === 'alice' ? aliceBot : bobBot] }
         }
         if (req.method === 'POST' && req.path === '/api/v2/contact-requests') {
           return staleErrFlight.promise
@@ -472,22 +501,22 @@ describe('v2 #575 owner enabled AIClaw row add-friend flow', () => {
       })
 
       await sessionStore.login({ username: 'alice', password: 'password123' })
-      const wrapper = mount(V2AiclawPanel)
+      const wrapper = mount(V2BotManagementPanel)
       await flushPromises()
 
-      await wrapper.get('[data-testid="v2-aiclaw-add-friend-ac_alice_err"]').trigger('click')
+      await wrapper.get('[data-testid="v2-bot-add-friend-bot_alice_err"]').trigger('click')
 
       currentUser = 'bob'
       await sessionStore.login({ username: 'bob', password: 'password123' })
-      await aiclawStore.loadInstances()
+      await botStore.loadHostsAndBots()
       await flushPromises()
 
       staleErrFlight.reject(new V2HttpError(403, 'USER_BLOCKED', '旧会话拉黑报错', 'req_stale_403'))
       await flushPromises()
 
-      expect(wrapper.find('[data-testid="v2-aiclaw-error"]').exists()).toBe(false)
-      expect(wrapper.find('[data-testid="v2-aiclaw-feedback"]').exists()).toBe(false)
-      const bobBtn = wrapper.get('[data-testid="v2-aiclaw-add-friend-ac_bob_ok"]')
+      expect(wrapper.find('[data-testid="v2-bot-error"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="v2-bot-feedback"]').exists()).toBe(false)
+      const bobBtn = wrapper.get('[data-testid="v2-bot-add-friend-bot_bob_ok"]')
       expect(bobBtn.text()).toBe('加好友')
       expect((bobBtn.element as HTMLButtonElement).disabled).toBe(false)
       wrapper.unmount()
@@ -543,7 +572,7 @@ describe('v2 #575 owner enabled AIClaw row add-friend flow', () => {
     expect(contactsStore.searchResults).toHaveLength(1)
     expect(contactsStore.searchResults[0].accountType).toBe('HUMAN')
     expect(wrapper.find('[data-testid="v2-send-request-usr_bob_01"]').exists()).toBe(true)
-    expect(wrapper.get('[data-testid="v2-user-search-results"]').text()).not.toContain('AI')
+    expect(wrapper.find('[data-testid="v2-search-bot-badge-usr_bob_01"]').exists()).toBe(false)
     wrapper.unmount()
   })
 })

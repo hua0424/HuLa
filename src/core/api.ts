@@ -1,21 +1,22 @@
 import { resolveV2ApiUrl } from '@/config/deployment'
 import { type M1EvidenceRecorder, sharedM1EvidenceRecorder } from '@/core/m1Evidence'
 import {
-  type AiclawHistoryRecordsPageDto,
-  type AiclawHistorySessionsPageDto,
-  type AiclawInstanceCreateResponseDto,
-  type AiclawInstanceDto,
-  type AiclawInstanceListResponseDto,
-  type AiclawRotateSecretResponseDto,
-  type AiclawRunRefreshResponseDto,
-  type AiclawTasksStatusResponseDto,
   type BatchUsersResponseDto,
   type BlockItemDto,
   type BlockListResponseDto,
-  buildCreateAiclawInstancePayload,
+  type BotCreateResponseDto,
+  type BotHistorySessionsPageDto,
+  type BotHistoryTurnsPageDto,
+  type BotListResponseDto,
+  type BotPatchResponseDto,
+  type BotRunRefreshResponseDto,
+  type BotTasksStatusResponseDto,
+  buildCreateBotPayload,
   buildCreateGroupPayload,
+  buildCreateHostPayload,
   buildNicknameInRoomPatchPayload,
-  buildPatchAiclawInstancePayload,
+  buildPatchBotPayload,
+  buildPatchHostPayload,
   buildProfilePatchPayload,
   buildRemarkPatchPayload,
   buildRoomPreferencesPayload,
@@ -27,6 +28,12 @@ import {
   type ContactRequestDto,
   type CreateGroupResponseDto,
   type DirectRoomResponseDto,
+  type HostCreateResponseDto,
+  type HostFrameworkModelsResponseDto,
+  type HostListResponseDto,
+  type HostPatchResponseDto,
+  type HostRotateSecretResponseDto,
+  type HostScanResponseDto,
   type LeaveRoomResponseDto,
   type NicknameInRoomResponseDto,
   type NotificationListPageDto,
@@ -49,6 +56,9 @@ import {
 } from '@/core/types'
 import type { HttpPort, HttpRequestOptions, HttpResponse } from '@/platform/contracts/http'
 import type { MessageKind } from '@/platform/contracts/storage'
+
+/** Host 扫描与模型拉取前端 HTTP 超时（覆盖服务端 45s RPC 超时预算） */
+export const HOST_RPC_TIMEOUT_MS = 55_000
 
 export interface V2ApiClientOptions {
   http: HttpPort
@@ -509,69 +519,158 @@ export function createV2ApiClient(options: V2ApiClientOptions) {
       })
     },
 
-    async createAiclawInstance(
-      input: { displayName: string; avatarUrl?: string | null; persona?: string | null; enabled?: boolean },
+    // === Host 管理 ===
+
+    async createHost(
+      input: { displayName: string },
       sessionEpoch?: number
-    ): Promise<HttpResponse<AiclawInstanceCreateResponseDto>> {
-      const body = buildCreateAiclawInstancePayload(input)
-      return await request<AiclawInstanceCreateResponseDto>({
+    ): Promise<HttpResponse<HostCreateResponseDto>> {
+      const body = buildCreateHostPayload(input)
+      return await request<HostCreateResponseDto>({
         method: 'POST',
-        path: '/api/v2/aiclaw/instances',
+        path: '/api/v2/hosts',
         body,
         sessionEpoch
       })
     },
 
-    async listAiclawInstances(sessionEpoch?: number): Promise<HttpResponse<AiclawInstanceListResponseDto>> {
-      return await request<AiclawInstanceListResponseDto>({
+    async listHosts(sessionEpoch?: number): Promise<HttpResponse<HostListResponseDto>> {
+      return await request<HostListResponseDto>({
         method: 'GET',
-        path: '/api/v2/aiclaw/instances',
+        path: '/api/v2/hosts',
         sessionEpoch
       })
     },
 
-    async updateAiclawInstance(
-      aiclawId: string,
-      patch: { displayName?: string; avatarUrl?: string | null; persona?: string; enabled?: boolean },
+    async updateHost(
+      hostId: string,
+      patch: { displayName?: string; enabled?: boolean },
       sessionEpoch?: number
-    ): Promise<HttpResponse<AiclawInstanceDto>> {
-      const body = buildPatchAiclawInstancePayload(patch)
-      return await request<AiclawInstanceDto>({
+    ): Promise<HttpResponse<HostPatchResponseDto>> {
+      const body = buildPatchHostPayload(patch)
+      return await request<HostPatchResponseDto>({
         method: 'PATCH',
-        path: `/api/v2/aiclaw/instances/${encodeURIComponent(aiclawId)}`,
+        path: `/api/v2/hosts/${encodeURIComponent(hostId)}`,
         body,
         sessionEpoch
       })
     },
 
-    async deleteAiclawInstance(aiclawId: string, sessionEpoch?: number): Promise<HttpResponse<void>> {
+    async deleteHost(hostId: string, sessionEpoch?: number): Promise<HttpResponse<void>> {
       return await request<void>({
         method: 'DELETE',
-        path: `/api/v2/aiclaw/instances/${encodeURIComponent(aiclawId)}`,
+        path: `/api/v2/hosts/${encodeURIComponent(hostId)}`,
         sessionEpoch
       })
     },
 
-    async rotateAiclawSecret(
-      aiclawId: string,
-      sessionEpoch?: number
-    ): Promise<HttpResponse<AiclawRotateSecretResponseDto>> {
-      return await request<AiclawRotateSecretResponseDto>({
+    async rotateHostSecret(hostId: string, sessionEpoch?: number): Promise<HttpResponse<HostRotateSecretResponseDto>> {
+      return await request<HostRotateSecretResponseDto>({
         method: 'POST',
-        path: `/api/v2/aiclaw/instances/${encodeURIComponent(aiclawId)}/rotate-secret`,
+        path: `/api/v2/hosts/${encodeURIComponent(hostId)}/secret/rotate`,
         body: {},
         sessionEpoch
       })
     },
 
-    async listAiclawHistorySessions(
-      aiclawId: string,
+    async scanHost(hostId: string, sessionEpoch?: number): Promise<HttpResponse<HostScanResponseDto>> {
+      return await request<HostScanResponseDto>({
+        method: 'POST',
+        path: `/api/v2/hosts/${encodeURIComponent(hostId)}/scan`,
+        body: {},
+        timeoutMs: HOST_RPC_TIMEOUT_MS,
+        sessionEpoch
+      })
+    },
+
+    async listFrameworkModels(
+      hostId: string,
+      frameworkId: string,
+      params: { refresh?: boolean } = {},
+      sessionEpoch?: number
+    ): Promise<HttpResponse<HostFrameworkModelsResponseDto>> {
+      return await request<HostFrameworkModelsResponseDto>({
+        method: 'GET',
+        path: `/api/v2/hosts/${encodeURIComponent(hostId)}/frameworks/${encodeURIComponent(frameworkId)}/models`,
+        query: {
+          refresh: Boolean(params.refresh)
+        },
+        timeoutMs: HOST_RPC_TIMEOUT_MS,
+        sessionEpoch
+      })
+    },
+
+    // === Bot 管理 ===
+
+    async createBot(
+      input: {
+        hostId: string
+        displayName: string
+        avatarUrl?: string | null
+        persona?: string | null
+        frameworkId?: string | null
+        modelId?: string | null
+        reasoningEffort?: string | null
+        enabled?: boolean
+      },
+      sessionEpoch?: number
+    ): Promise<HttpResponse<BotCreateResponseDto>> {
+      const body = buildCreateBotPayload(input)
+      return await request<BotCreateResponseDto>({
+        method: 'POST',
+        path: '/api/v2/bots',
+        body,
+        sessionEpoch
+      })
+    },
+
+    async listBots(params: { hostId?: string } = {}, sessionEpoch?: number): Promise<HttpResponse<BotListResponseDto>> {
+      return await request<BotListResponseDto>({
+        method: 'GET',
+        path: '/api/v2/bots',
+        query: params.hostId ? { hostId: params.hostId } : undefined,
+        sessionEpoch
+      })
+    },
+
+    async updateBot(
+      botId: string,
+      patch: {
+        displayName?: string
+        avatarUrl?: string | null
+        persona?: string | null
+        frameworkId?: string | null
+        modelId?: string | null
+        reasoningEffort?: string | null
+        enabled?: boolean
+      },
+      sessionEpoch?: number
+    ): Promise<HttpResponse<BotPatchResponseDto>> {
+      const body = buildPatchBotPayload(patch)
+      return await request<BotPatchResponseDto>({
+        method: 'PATCH',
+        path: `/api/v2/bots/${encodeURIComponent(botId)}`,
+        body,
+        sessionEpoch
+      })
+    },
+
+    async deleteBot(botId: string, sessionEpoch?: number): Promise<HttpResponse<void>> {
+      return await request<void>({
+        method: 'DELETE',
+        path: `/api/v2/bots/${encodeURIComponent(botId)}`,
+        sessionEpoch
+      })
+    },
+
+    async listBotHistorySessions(
+      botId: string,
       params: { cursor?: string; limit?: number } = {},
       sessionEpoch?: number
-    ): Promise<HttpResponse<AiclawHistorySessionsPageDto>> {
-      return await request<AiclawHistorySessionsPageDto>({
+    ): Promise<HttpResponse<BotHistorySessionsPageDto>> {
+      return await request<BotHistorySessionsPageDto>({
         method: 'GET',
-        path: `/api/v2/aiclaw/${encodeURIComponent(aiclawId)}/history/sessions`,
+        path: `/api/v2/bots/${encodeURIComponent(botId)}/history/sessions`,
         query: {
           ...(params.cursor ? { cursor: params.cursor } : {}),
           limit: Math.min(100, Math.max(1, params.limit ?? 20))
@@ -580,50 +679,50 @@ export function createV2ApiClient(options: V2ApiClientOptions) {
       })
     },
 
-    async listAiclawHistoryRecords(
-      aiclawId: string,
-      sessionRef: string,
-      params: { cursor?: string; limit?: number } = {},
+    async listBotHistoryTurns(
+      botId: string,
+      params: { roomKey?: string; cursor?: string; limit?: number } = {},
       sessionEpoch?: number
-    ): Promise<HttpResponse<AiclawHistoryRecordsPageDto>> {
-      const ref = sessionRef.trim()
-      if (!ref || ref.length > 512) {
-        throw new Error('无效的 sessionRef')
+    ): Promise<HttpResponse<BotHistoryTurnsPageDto>> {
+      const roomKey = params.roomKey?.trim()
+      if (params.roomKey !== undefined && (!roomKey || roomKey.length > 512)) {
+        throw new Error('无效的 roomKey')
       }
-      return await request<AiclawHistoryRecordsPageDto>({
+      return await request<BotHistoryTurnsPageDto>({
         method: 'GET',
-        path: `/api/v2/aiclaw/${encodeURIComponent(aiclawId)}/history/sessions/${encodeURIComponent(ref)}/records`,
+        path: `/api/v2/bots/${encodeURIComponent(botId)}/history/turns`,
         query: {
+          ...(roomKey ? { roomKey } : {}),
           ...(params.cursor ? { cursor: params.cursor } : {}),
-          limit: Math.min(100, Math.max(1, params.limit ?? 20))
+          limit: Math.min(100, Math.max(1, params.limit ?? 30))
         },
         sessionEpoch
       })
     },
 
-    async queryRoomAiclawTaskStatuses(
+    async queryRoomBotTaskStatuses(
       roomId: string,
       messageIds: string[],
       sessionEpoch?: number
-    ): Promise<HttpResponse<AiclawTasksStatusResponseDto>> {
+    ): Promise<HttpResponse<BotTasksStatusResponseDto>> {
       const unique = Array.from(new Set(messageIds.map((id) => id.trim()).filter(Boolean))).slice(0, 50)
       if (unique.length === 0) {
         return { data: { items: [] }, requestId: 'local-empty', status: 200 }
       }
-      return await request<AiclawTasksStatusResponseDto>({
+      return await request<BotTasksStatusResponseDto>({
         method: 'POST',
-        path: `/api/v2/rooms/${encodeURIComponent(roomId)}/aiclaw-tasks/status`,
+        path: `/api/v2/rooms/${encodeURIComponent(roomId)}/bot-tasks/status`,
         body: { messageIds: unique },
         sessionEpoch
       })
     },
 
-    async refreshRoomAiclawRun(
+    async refreshRoomBotRun(
       roomId: string,
       runId: string,
       sessionEpoch?: number
-    ): Promise<HttpResponse<AiclawRunRefreshResponseDto>> {
-      return await request<AiclawRunRefreshResponseDto>({
+    ): Promise<HttpResponse<BotRunRefreshResponseDto>> {
+      return await request<BotRunRefreshResponseDto>({
         method: 'POST',
         path: `/api/v2/rooms/${encodeURIComponent(roomId)}/runs/${encodeURIComponent(runId)}/refresh`,
         body: {},

@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 use std::collections::HashMap;
 use std::str::FromStr;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tauri::State;
 
 #[derive(Debug, Deserialize)]
@@ -16,6 +16,8 @@ pub struct V2HttpRequestInput {
     pub body: Option<JsonValue>,
     pub require_auth: bool,
     pub session_epoch: u64,
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -83,6 +85,9 @@ pub async fn v2_http_request(
     }
     if let Some(body) = &input.body {
         req = req.json(body);
+    }
+    if let Some(timeout_ms) = input.timeout_ms.filter(|ms| *ms > 0) {
+        req = req.timeout(Duration::from_millis(timeout_ms));
     }
 
     let started = Instant::now();

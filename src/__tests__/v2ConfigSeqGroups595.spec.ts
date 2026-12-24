@@ -74,7 +74,8 @@ async function mountDesktopShellWithRooms(rooms: RoomSummaryDto[]) {
     if (req.method === 'GET' && req.path === '/api/v2/contacts') return { items: [], nextCursor: null }
     if (req.method === 'GET' && req.path === '/api/v2/notifications') return { items: [], nextCursor: null }
     if (req.method === 'GET' && req.path === '/api/v2/blocks') return { items: [] }
-    if (req.method === 'GET' && req.path === '/api/v2/aiclaw/instances') return { items: [] }
+    if (req.method === 'GET' && req.path === '/api/v2/hosts') return { items: [] }
+    if (req.method === 'GET' && req.path === '/api/v2/bots') return { items: [] }
     if (req.method === 'POST' && req.path === '/api/v2/rooms/groups') {
       const body = req.body as { name: string }
       const created: RoomSummaryDto = {
@@ -235,13 +236,13 @@ describe('v2 #595 runtime config seq gate & groups nav tab', () => {
 
     const navButtons = wrapper.findAll('nav[aria-label="主导航"] > button')
     expect(navButtons).toHaveLength(6)
-    expect(navButtons.map((btn) => btn.text().trim())).toEqual(['消息', '群', '联系人', '通知', 'Aiclaw', '我'])
+    expect(navButtons.map((btn) => btn.text().trim())).toEqual(['消息', '群', '联系人', '通知', 'Bot', '我'])
     expect(navButtons.map((btn) => btn.attributes('data-testid'))).toEqual([
       'v2-nav-chat',
       'v2-nav-groups',
       'v2-nav-contacts',
       'v2-nav-notifications',
-      'v2-nav-aiclaw',
+      'v2-nav-bot',
       'v2-nav-profile'
     ])
     // Neither 消息 nor 群 adds any total unread red dot/badge
