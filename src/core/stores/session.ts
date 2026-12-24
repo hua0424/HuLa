@@ -276,7 +276,7 @@ export const useV2SessionStore = defineStore(
           if (nextState === 'RECONNECTING' || (nextState === 'DISCONNECTED' && prevState !== 'DISCONNECTED')) {
             needsResyncOnNextReady = true
             useV2BotStore().clearAllRunProgress()
-            useV2ChatStore().clearAuthoritativeHistoryTails()
+            useV2ChatStore().clearAuthoritativeHistoryCoverage()
           }
         }
         if (isCurrentEpoch || nextState === 'DISCONNECTED') {

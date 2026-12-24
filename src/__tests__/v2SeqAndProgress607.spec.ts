@@ -6,6 +6,7 @@ import { resetV2CoreContextForTest } from '@/core/context'
 import { computeRoomUnreadCount, mergeRoomMessages } from '@/core/seq'
 import { useV2BotStore, type V2RunProgressEntry } from '@/core/stores/bot'
 import { useV2ChatStore } from '@/core/stores/chat'
+import { useV2ContactsStore } from '@/core/stores/contacts'
 import { useV2SessionStore } from '@/core/stores/session'
 import type { RoomMessagesPageDto, RoomSummaryDto, ServerMessageDto, V2RoomView, V2TimelineItem } from '@/core/types'
 import { V2HttpError } from '@/platform/contracts/http'
@@ -559,7 +560,7 @@ describe('v2 #607 seq gap compatibility, chat.run.progress temporary bubble & HT
         currentUserId: 'usr_alice_01',
         serverUnreadCount: 3,
         hasMoreHistory: true,
-        authoritativeTailSeq: '1013'
+        authoritativeCoverage: { startSeq: '10', tailSeq: '1013' }
       })
     ).toBe(2)
 
@@ -578,11 +579,11 @@ describe('v2 #607 seq gap compatibility, chat.run.progress temporary bubble & HT
         currentUserId: 'usr_alice_01',
         serverUnreadCount: 4,
         hasMoreHistory: false,
-        authoritativeTailSeq: '55'
+        authoritativeCoverage: { startSeq: '0', tailSeq: '55' }
       })
     ).toBe(2)
 
-    // Unopened room (hasMoreHistory: undefined) MUST NOT treat read boundary as covered unless minLocalSeq <= read
+    // Unopened room / coverage starting after readSeq MUST NOT treat read boundary as covered
     expect(
       computeRoomUnreadCount({
         messages: rollbackHoleMessages,
@@ -591,11 +592,11 @@ describe('v2 #607 seq gap compatibility, chat.run.progress temporary bubble & HT
         currentUserId: 'usr_alice_01',
         serverUnreadCount: 4,
         hasMoreHistory: undefined,
-        authoritativeTailSeq: '55'
+        authoritativeCoverage: { startSeq: '51', tailSeq: '55' }
       })
     ).toBe(4)
 
-    // 4c) Combined +1000 jump + single-slot rollback hole + blocked sender (authoritative tail + minLocalSeq <= read)
+    // 4c) Combined +1000 jump + single-slot rollback hole + blocked sender (authoritative coverage spans read..last)
     const combinedMessages = [
       makeLocalMessage('rm_gap', 10, 'usr_alice_01', 'm10'),
       makeLocalMessage('rm_gap', 1011, 'usr_bob_02', 'm1011'),
@@ -610,7 +611,7 @@ describe('v2 #607 seq gap compatibility, chat.run.progress temporary bubble & HT
         currentUserId: 'usr_alice_01',
         serverUnreadCount: 3,
         blockedUserIds: ['usr_charlie_03'],
-        authoritativeTailSeq: '1014'
+        authoritativeCoverage: { startSeq: '10', tailSeq: '1014' }
       })
     ).toBe(1)
 
@@ -707,6 +708,7 @@ describe('v2 #607 seq gap compatibility, chat.run.progress temporary bubble & HT
       return {}
     })
 
+    await useV2ContactsStore().syncBlocks()
     await chatStore.syncRooms()
     await chatStore.selectRoom('rm_fallback')
 
@@ -716,13 +718,171 @@ describe('v2 #607 seq gap compatibility, chat.run.progress temporary bubble & HT
     expect(await platform.storage.listRoomMessages({ roomId: 'rm_fallback', limit: 50 }, epoch)).toHaveLength(5)
     // Authoritative GET /messages covered roomLastSeq=1013 with read boundary covered -> exact unread (1011, 1012, 1013 = 3)
     expect(chatStore.sortedRooms.find((r) => r.roomId === 'rm_fallback')?.unreadCount).toBe(3)
-    // Disconnect clears authoritative tail so unopened/stale rooms fall back conservatively
+    // Disconnect clears authoritative coverage so unopened/stale rooms fall back conservatively
     await platform.ws.disconnect('network_drop')
     chatStore.roomsById.rm_fallback = {
       ...chatStore.roomsById.rm_fallback,
       serverUnreadCount: 5
     }
     expect(chatStore.sortedRooms.find((r) => r.roomId === 'rm_fallback')?.unreadCount).toBe(5)
+  })
+
+  it('4f) does not underestimate or zero out unread count when >1 page accumulates offline in a previously visited room', async () => {
+    // Unit level: visited room has [1..10] (readSeq=10), latest page returned [21..70] (hasMore=true -> startSeq=21, tailSeq=70)
+    const visitedLocal = Array.from({ length: 10 }, (_, idx) =>
+      makeLocalMessage('rm_multi_page', idx + 1, 'usr_bob_02', `old-${idx + 1}`)
+    )
+    const latestPageAllUnread = Array.from({ length: 50 }, (_, idx) =>
+      makeLocalMessage('rm_multi_page', idx + 21, 'usr_bob_02', `new-${idx + 21}`)
+    )
+    expect(
+      computeRoomUnreadCount({
+        messages: [...visitedLocal, ...latestPageAllUnread],
+        readSeq: '10',
+        roomLastSeq: '70',
+        currentUserId: 'usr_alice_01',
+        serverUnreadCount: 60,
+        hasMoreHistory: false,
+        authoritativeCoverage: { startSeq: '21', tailSeq: '70' }
+      })
+    ).toBe(60)
+
+    const latestPageSelfOrBlocked = Array.from({ length: 50 }, (_, idx) =>
+      makeLocalMessage(
+        'rm_multi_page',
+        idx + 21,
+        idx % 2 === 0 ? 'usr_alice_01' : 'usr_charlie_03',
+        `self-or-blocked-${idx + 21}`
+      )
+    )
+    expect(
+      computeRoomUnreadCount({
+        messages: [...visitedLocal, ...latestPageSelfOrBlocked],
+        readSeq: '10',
+        roomLastSeq: '70',
+        currentUserId: 'usr_alice_01',
+        serverUnreadCount: 10,
+        hasMoreHistory: false,
+        authoritativeCoverage: { startSeq: '21', tailSeq: '70' },
+        blockedUserIds: ['usr_charlie_03']
+      })
+    ).toBe(10)
+
+    // Store level via chatStore.loadRoomMessagesPage (without markRoomRead):
+    // Step 1: initial visit loads [1..10] with hasMore: false (sets reachedHistoryStartByRoom=true, coverage=[0, 10])
+    const roomA = 'rm_visited_60'
+    const roomB = 'rm_visited_10'
+    const { platform, chatStore } = await setupLoggedInAlice({ roomId: roomA, roomLastSeq: '10', readSeq: '10' })
+    let phase: 'initial' | 'offline_accumulated' = 'initial'
+
+    const initial10 = (rid: string) =>
+      Array.from({ length: 10 }, (_, idx) => makeServerMessage(rid, idx + 1, 'usr_bob_02', `m-${idx + 1}`))
+
+    platform.controls.setHttpHandler(async (req) => {
+      if (req.method === 'GET' && req.path === '/api/v2/rooms') {
+        if (phase === 'initial') {
+          return {
+            items: [
+              makeRoomSummary({ roomId: roomA, roomLastSeq: '10', readSeq: '10', visibleUnreadCount: 0 }),
+              makeRoomSummary({ roomId: roomB, roomLastSeq: '10', readSeq: '10', visibleUnreadCount: 0 })
+            ],
+            nextCursor: null
+          }
+        }
+        return {
+          items: [
+            makeRoomSummary({ roomId: roomA, roomLastSeq: '70', readSeq: '10', visibleUnreadCount: 60 }),
+            makeRoomSummary({ roomId: roomB, roomLastSeq: '70', readSeq: '10', visibleUnreadCount: 10 })
+          ],
+          nextCursor: null
+        }
+      }
+      if (req.method === 'GET' && req.path === `/api/v2/rooms/${roomA}/messages`) {
+        if (phase === 'initial') {
+          return {
+            roomId: roomA,
+            memberEpoch: '1',
+            membershipVersion: '1',
+            joinAfterSeq: '0',
+            roomLastSeq: '10',
+            readSeq: '10',
+            messages: initial10(roomA),
+            activeRuns: [],
+            hasMore: false,
+            historyStartSeq: '1'
+          } satisfies RoomMessagesPageDto
+        }
+        return {
+          roomId: roomA,
+          memberEpoch: '1',
+          membershipVersion: '1',
+          joinAfterSeq: '0',
+          roomLastSeq: '70',
+          readSeq: '10',
+          messages: Array.from({ length: 50 }, (_, idx) =>
+            makeServerMessage(roomA, idx + 21, 'usr_bob_02', `new-${idx + 21}`)
+          ),
+          activeRuns: [],
+          hasMore: true,
+          historyStartSeq: null
+        } satisfies RoomMessagesPageDto
+      }
+      if (req.method === 'GET' && req.path === `/api/v2/rooms/${roomB}/messages`) {
+        if (phase === 'initial') {
+          return {
+            roomId: roomB,
+            memberEpoch: '1',
+            membershipVersion: '1',
+            joinAfterSeq: '0',
+            roomLastSeq: '10',
+            readSeq: '10',
+            messages: initial10(roomB),
+            activeRuns: [],
+            hasMore: false,
+            historyStartSeq: '1'
+          } satisfies RoomMessagesPageDto
+        }
+        return {
+          roomId: roomB,
+          memberEpoch: '1',
+          membershipVersion: '1',
+          joinAfterSeq: '0',
+          roomLastSeq: '70',
+          readSeq: '10',
+          messages: Array.from({ length: 50 }, (_, idx) =>
+            makeServerMessage(roomB, idx + 21, idx % 2 === 0 ? 'usr_alice_01' : 'usr_charlie_03', `sb-${idx + 21}`)
+          ),
+          activeRuns: [],
+          hasMore: true,
+          historyStartSeq: null
+        } satisfies RoomMessagesPageDto
+      }
+      if (req.path === '/api/v2/blocks') return { items: [{ userId: 'usr_charlie_03', blocked: true }] }
+      if (req.path === '/api/v2/contacts') return { items: [], nextCursor: null }
+      if (req.path === '/api/v2/notifications') return { items: [], nextCursor: null }
+      return {}
+    })
+
+    await useV2ContactsStore().syncBlocks()
+    await chatStore.syncRooms()
+    await chatStore.loadRoomMessagesPage(roomA, { limit: 50 })
+    await chatStore.loadRoomMessagesPage(roomB, { limit: 50 })
+    expect(chatStore.messagesByRoom[roomA]).toHaveLength(10)
+    expect(chatStore.messagesByRoom[roomB]).toHaveLength(10)
+
+    // Step 2: 11..70 accumulate offline; latest-page GET /messages (without markRoomRead) returns [21..70] with hasMore: true
+    phase = 'offline_accumulated'
+    await useV2ContactsStore().syncBlocks()
+    await chatStore.syncRooms()
+    await chatStore.loadRoomMessagesPage(roomA, { limit: 50 })
+    await chatStore.loadRoomMessagesPage(roomB, { limit: 50 })
+
+    // Local now holds [1..10, 21..70] (missing 11..20), coverage replaced with [21, 70] -> MUST NOT underestimate
+    expect(chatStore.messagesByRoom[roomA]).toHaveLength(60)
+    expect(chatStore.sortedRooms.find((r) => r.roomId === roomA)?.unreadCount).toBe(60)
+
+    expect(chatStore.messagesByRoom[roomB]).toHaveLength(60)
+    expect(chatStore.sortedRooms.find((r) => r.roomId === roomB)?.unreadCount).toBe(10)
   })
 
   it('5) surfaces retryable failure prompt when ordinary POST /messages returns HTTP 503 (never swallowed or stuck pending)', async () => {

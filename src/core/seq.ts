@@ -354,8 +354,8 @@ export function resolveVisibleRoomPreviewText(params: {
  * - 若 readSeq >= roomLastSeq，未读数恒为 0
  * - 仅在无离线空洞可被证伪时，才允许以本机去重后的非本人且未屏蔽/隐藏可见消息数覆盖更高的 serverUnreadCount：
  *   1) 本地 (readSeq, roomLastSeq] 区间严格连续覆盖 readSeq+1..roomLastSeq；或
- *   2) 已通过 GET /messages 最新页权威覆盖至 roomLastSeq（authoritativeTailSeq >= roomLastSeq）
- *      且已确认读边界无缺口（hasMoreHistory === false 或 minLocalSeq <= readSeq）
+ *   2) 已通过 GET /messages 最新页记录权威连续覆盖区间 authoritativeCoverage，
+ *      且 authoritativeCoverage.tailSeq >= roomLastSeq 且 authoritativeCoverage.startSeq <= readSeq
  * - 其余场景保守回退 max(localUnreadNonSelf, serverUnreadCount)，绝不低估或归零真实未读
  */
 export function computeRoomUnreadCount(params: {
@@ -365,7 +365,7 @@ export function computeRoomUnreadCount(params: {
   currentUserId: string
   serverUnreadCount: number
   hasMoreHistory?: boolean
-  authoritativeTailSeq?: string | null
+  authoritativeCoverage?: { startSeq: string; tailSeq: string } | null
   blockedUserIds?: ReadonlySet<string> | readonly string[]
   hiddenMessageIds?: ReadonlySet<string> | readonly string[]
   directPeerUserId?: string | null
@@ -394,16 +394,12 @@ export function computeRoomUnreadCount(params: {
   const seenMessageIds = new Set<string>()
   const windowSeqSet = new Set<bigint>()
   let localUnreadNonSelf = 0
-  let minLocalSeq: bigint | null = null
   for (const msg of boundedMessages) {
     if (seenMessageIds.has(msg.messageId)) {
       continue
     }
     seenMessageIds.add(msg.messageId)
     const seq = parseSeqBigInt(msg.seq)
-    if (minLocalSeq === null || seq < minLocalSeq) {
-      minLocalSeq = seq
-    }
     if (seq > read) {
       if (seq <= last) {
         windowSeqSet.add(seq)
@@ -415,14 +411,20 @@ export function computeRoomUnreadCount(params: {
   }
 
   const isStrictlyContiguous = BigInt(windowSeqSet.size) === last - read
-  const authoritativeTail =
-    typeof params.authoritativeTailSeq === 'string' && NUMERIC_SEQ_RE.test(params.authoritativeTailSeq.trim())
-      ? BigInt(params.authoritativeTailSeq.trim())
+  const authoritativeStart =
+    typeof params.authoritativeCoverage?.startSeq === 'string' &&
+    NUMERIC_SEQ_RE.test(params.authoritativeCoverage.startSeq.trim())
+      ? BigInt(params.authoritativeCoverage.startSeq.trim())
       : null
-  const hasAuthoritativeTailCoverage = authoritativeTail !== null && authoritativeTail >= last
-  const hasReadBoundaryCoverage = params.hasMoreHistory === false || (minLocalSeq !== null && minLocalSeq <= read)
+  const authoritativeTail =
+    typeof params.authoritativeCoverage?.tailSeq === 'string' &&
+    NUMERIC_SEQ_RE.test(params.authoritativeCoverage.tailSeq.trim())
+      ? BigInt(params.authoritativeCoverage.tailSeq.trim())
+      : null
+  const hasAuthoritativeCoverage =
+    authoritativeStart !== null && authoritativeTail !== null && authoritativeTail >= last && authoritativeStart <= read
 
-  if (isStrictlyContiguous || (hasAuthoritativeTailCoverage && hasReadBoundaryCoverage)) {
+  if (isStrictlyContiguous || hasAuthoritativeCoverage) {
     return localUnreadNonSelf
   }
 
