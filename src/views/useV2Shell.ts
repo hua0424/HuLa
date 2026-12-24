@@ -51,13 +51,24 @@ export function useV2Shell() {
   const activeRoomBlockedUserIds = computed(() => chatStore.getEffectiveBlockedUserIds(chatStore.activeRoomId))
   const activeRoomTasksByMessage = computed(() => botStore.getTasksByMessageForRoom(chatStore.activeRoomId))
   const activeRoomBusyRuns = computed(() => botStore.getBusyRunsForRoom(chatStore.activeRoomId))
+  const activeRoomRunProgress = computed(() => botStore.getRunProgressForRoom(chatStore.activeRoomId))
   const ownedBotIds = computed(() => botStore.ownedBotIds)
   const usersByIdWithSelf = computed<Record<string, PublicUser>>(() => {
+    const merged: Record<string, PublicUser> = { ...contactsStore.usersById }
+    for (const bot of botStore.bots) {
+      if (!merged[bot.botId]) {
+        merged[bot.botId] = {
+          id: bot.botId,
+          username: bot.botId,
+          displayName: bot.displayName,
+          avatarUrl: bot.avatarUrl,
+          accountType: 'BOT'
+        }
+      }
+    }
     const account = sessionStore.currentAccount
-    if (!account) return contactsStore.usersById
-    return {
-      ...contactsStore.usersById,
-      [account.id]: {
+    if (account) {
+      merged[account.id] = {
         id: account.id,
         username: account.username,
         displayName: account.displayName,
@@ -65,6 +76,7 @@ export function useV2Shell() {
         accountType: account.accountType ?? 'HUMAN'
       }
     }
+    return merged
   })
 
   // 401 失效 / SESSION_REVOKED 自动回退到登录页（Windows 桌面端由 tauriAuthPort 统一单飞切窗，不在 home 窗内路由跳转）
@@ -222,6 +234,9 @@ export function useV2Shell() {
     if (error instanceof V2HttpError && error.status === 404 && error.code === 'USER_NOT_FOUND') {
       return '该 Bot 已停用或已删除，无法发送消息 (404 USER_NOT_FOUND)'
     }
+    if (error instanceof V2HttpError && error.status === 503) {
+      return `消息发送暂不可用，请点击重试 (503 ${error.code || 'SERVICE_UNAVAILABLE'})`
+    }
     return error instanceof Error ? error.message : String(error)
   }
 
@@ -336,6 +351,7 @@ export function useV2Shell() {
     activeRoomBlockedUserIds,
     activeRoomTasksByMessage,
     activeRoomBusyRuns,
+    activeRoomRunProgress,
     ownedBotIds,
     usersByIdWithSelf,
     handleSelectRoom,

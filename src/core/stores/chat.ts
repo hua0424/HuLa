@@ -1104,6 +1104,7 @@ export const useV2ChatStore = defineStore(
           if (!ctx.platform.sessionEpoch.isCurrent(epoch) || getRoomLifecycleGen(roomId) !== capturedLifecycleGen) {
             return { messages: [], hasMore: false }
           }
+          useV2BotStore().clearRunProgressForMessages(roomId, incoming)
           if (!options.beforeSeq) {
             const botStore = useV2BotStore()
             botStore.hydrateRoomActiveRuns(roomId, resp.data.memberEpoch, resp.data.activeRuns ?? [], epoch)
@@ -2013,6 +2014,7 @@ export const useV2ChatStore = defineStore(
       )
       if (!ctx.platform.sessionEpoch.isCurrent(epoch) || getRoomLifecycleGen(payload.roomId) !== capturedLifecycleGen)
         return
+      useV2BotStore().clearRunProgressForMessages(payload.roomId, [localMsg])
 
       const existingRoom = roomsById.value[payload.roomId]
       if (!existingRoom) {

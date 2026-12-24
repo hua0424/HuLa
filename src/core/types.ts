@@ -431,6 +431,40 @@ export interface ChatRunStatusFramePayload {
   version: string
 }
 
+export interface ChatRunProgressFramePayload {
+  roomId: string
+  triggerMessageId: string
+  botId: string
+  chunkSeq: number
+  text: string
+}
+
+export function parseChatRunProgressPayload(raw: unknown): ChatRunProgressFramePayload | null {
+  if (!raw || typeof raw !== 'object') return null
+  const rec = raw as Record<string, unknown>
+  if (
+    typeof rec.roomId !== 'string' ||
+    rec.roomId.trim().length === 0 ||
+    typeof rec.triggerMessageId !== 'string' ||
+    rec.triggerMessageId.trim().length === 0 ||
+    typeof rec.botId !== 'string' ||
+    rec.botId.trim().length === 0 ||
+    typeof rec.chunkSeq !== 'number' ||
+    !Number.isInteger(rec.chunkSeq) ||
+    rec.chunkSeq <= 0 ||
+    typeof rec.text !== 'string'
+  ) {
+    return null
+  }
+  return {
+    roomId: rec.roomId.trim(),
+    triggerMessageId: rec.triggerMessageId.trim(),
+    botId: rec.botId.trim(),
+    chunkSeq: rec.chunkSeq,
+    text: rec.text
+  }
+}
+
 export type HostFrameworkAuthStatus = 'logged_in' | 'logged_out' | 'unknown'
 
 export interface HostFrameworkDto {

@@ -61,6 +61,7 @@ export type V2WsHumanFrameType =
   | 'chat.message'
   | 'chat.task.updated'
   | 'chat.run.status'
+  | 'chat.run.progress'
   | 'chat.read.updated'
   | 'rooms.changed'
   | 'notifications.changed'

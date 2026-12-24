@@ -9,7 +9,8 @@
       v-if="isDragOver && room && canUploadAttachment"
       class="absolute inset-0 z-20 bg-v2-accent/10 border-2 border-dashed border-v2-accent flex items-center justify-center pointer-events-none"
       data-testid="v2-chat-drop-overlay">
-      <span class="px-14px py-8px rounded-8px bg-v2-canvas text-v2-ai-ink text-13px font-600 border border-solid border-v2-ai-border">
+      <span
+        class="px-14px py-8px rounded-8px bg-v2-canvas text-v2-ai-ink text-13px font-600 border border-solid border-v2-ai-border">
         松开鼠标上传图片或文件（≤50 MiB）
       </span>
     </div>
@@ -77,7 +78,8 @@
     <div
       v-if="!room"
       class="flex-1 flex flex-col items-center justify-center gap-10px text-13px text-v2-muted p-24px bg-v2-canvas">
-      <div class="w-44px h-44px rounded-12px bg-v2-sidebar border border-solid border-v2-border flex items-center justify-center text-v2-muted">
+      <div
+        class="w-44px h-44px rounded-12px bg-v2-sidebar border border-solid border-v2-border flex items-center justify-center text-v2-muted">
         <MessageSquare :size="20" />
       </div>
       <span>选择左侧会话开始对话</span>
@@ -182,15 +184,13 @@
                           class="inline-flex items-center gap-4px px-8px py-2px rounded-6px bg-v2-canvas border border-solid border-v2-border text-11px text-v2-muted hover:text-v2-accent hover:border-v2-accent cursor-pointer transition-colors"
                           :data-testid="`v2-code-copy-${item.messageId ?? item.clientMessageId}-${segIdx}`"
                           @click="handleCopyText(`code:${item.key}:${segIdx}`, seg.code)">
-                          <Check
-                            v-if="copiedKey === `code:${item.key}:${segIdx}`"
-                            :size="13"
-                            class="text-v2-online" />
+                          <Check v-if="copiedKey === `code:${item.key}:${segIdx}`" :size="13" class="text-v2-online" />
                           <Copy v-else :size="13" />
                           <span>{{ copiedKey === `code:${item.key}:${segIdx}` ? '已复制' : '复制' }}</span>
                         </button>
                       </div>
-                      <pre class="v2-md-pre m-0"><code :class="seg.lang ? `language-${seg.lang}` : undefined">{{ seg.code }}</code></pre>
+                      <pre
+                        class="v2-md-pre m-0"><code :class="seg.lang ? `language-${seg.lang}` : undefined">{{ seg.code }}</code></pre>
                     </div>
                     <div v-else class="max-w-72ch" v-html="seg.html" />
                   </template>
@@ -262,7 +262,9 @@
                   <template v-if="getAttachmentBody(item)">
                     <div class="flex items-center gap-8px min-w-0">
                       <FileText :size="16" class="text-v2-accent shrink-0" />
-                      <span class="text-13px font-600 text-v2-ink break-all">{{ getAttachmentBody(item)!.fileName }}</span>
+                      <span class="text-13px font-600 text-v2-ink break-all">
+                        {{ getAttachmentBody(item)!.fileName }}
+                      </span>
                     </div>
                     <div class="text-11px text-v2-muted font-v2-mono">
                       {{ formatByteSize(getAttachmentBody(item)!.byteSize) }} ·
@@ -506,7 +508,9 @@
                 <template v-if="getAttachmentBody(item)">
                   <div class="flex items-center gap-8px min-w-0">
                     <FileText :size="16" class="text-v2-accent shrink-0" />
-                    <span class="text-13px font-600 text-v2-ink break-all">{{ getAttachmentBody(item)!.fileName }}</span>
+                    <span class="text-13px font-600 text-v2-ink break-all">
+                      {{ getAttachmentBody(item)!.fileName }}
+                    </span>
                   </div>
                   <div class="text-11px text-v2-muted font-v2-mono">
                     {{ formatByteSize(getAttachmentBody(item)!.byteSize) }} ·
@@ -629,6 +633,54 @@
                 class="text-11px opacity-90 break-words"
                 :data-testid="`v2-task-notice-${task.messageId}-${task.targetBotId}`">
                 {{ task.refreshNotice }}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 低频分段临时进展气泡（#607 Q4：纯文本 whitespace-pre-wrap，按 (roomId, triggerMessageId, botId) 独立挂载于时间线末尾） -->
+        <div
+          v-for="progress in visibleRunProgress"
+          :key="progress.key"
+          class="flex flex-col items-stretch"
+          :data-testid="`v2-run-progress-bubble-${progress.triggerMessageId}-${progress.botId}`">
+          <div class="relative rounded-10px bg-v2-ai-bg border border-solid border-v2-ai-border overflow-hidden">
+            <span class="absolute left-0 top-0 bottom-0 w-2.5px bg-v2-ai-bar" aria-hidden="true" />
+            <div class="flex items-start gap-12px pl-18px pr-16px py-14px">
+              <div
+                class="w-36px h-36px rounded-8px bg-v2-canvas border border-solid border-v2-ai-border text-v2-accent flex items-center justify-center shrink-0 mt-2px overflow-hidden">
+                <img
+                  v-if="resolveSenderAvatar(progress.botId)"
+                  :src="resolveSenderAvatar(progress.botId)!"
+                  :alt="resolveSenderLabel(progress.botId)"
+                  class="w-full h-full object-cover" />
+                <Bot v-else :size="18" />
+              </div>
+
+              <div class="flex-1 min-w-0">
+                <div class="flex items-center gap-8px flex-wrap">
+                  <span
+                    class="text-14px font-600 text-v2-ink"
+                    :data-testid="`v2-run-progress-sender-${progress.triggerMessageId}-${progress.botId}`">
+                    {{ resolveSenderLabel(progress.botId) }}
+                  </span>
+                  <span
+                    class="px-6px py-2px rounded-4px bg-v2-active text-v2-ai-ink font-v2-mono text-11px font-600 leading-none">
+                    AI
+                  </span>
+                  <span
+                    class="inline-flex items-center gap-4px px-7px py-2px rounded-full bg-v2-canvas border border-solid border-v2-ai-border text-11px font-500 text-v2-ai-ink leading-none"
+                    :data-testid="`v2-run-progress-badge-${progress.triggerMessageId}-${progress.botId}`">
+                    <span class="w-6px h-6px rounded-full bg-v2-ai-bar animate-pulse" aria-hidden="true" />
+                    <span>生成中…</span>
+                  </span>
+                </div>
+
+                <div
+                  class="mt-8px max-w-72ch text-14px leading-normal text-v2-ink whitespace-pre-wrap break-words"
+                  :data-testid="`v2-run-progress-text-${progress.triggerMessageId}-${progress.botId}`">
+                  {{ progress.text }}
+                </div>
               </div>
             </div>
           </div>
@@ -837,7 +889,12 @@ import { getV2CoreContext } from '@/core/context'
 import { createImeComposerGuard } from '@/core/ime'
 import { renderSafeBotMarkdown } from '@/core/markdown'
 import { isSeqAfterJoinBoundary, resolveQuotedMessagePreview } from '@/core/seq'
-import { describeBotTaskState, type V2BotTaskEntry, type V2RoomBusyEntry } from '@/core/stores/bot'
+import {
+  describeBotTaskState,
+  type V2BotTaskEntry,
+  type V2RoomBusyEntry,
+  type V2RunProgressEntry
+} from '@/core/stores/bot'
 import type { V2InFlightUpload } from '@/core/stores/chat'
 import {
   type AttachmentMessageBody,
@@ -873,6 +930,7 @@ const props = defineProps<{
   inFlightUploads?: V2InFlightUpload[]
   tasksByMessageId?: Record<string, V2BotTaskEntry[]>
   busyRuns?: V2RoomBusyEntry[]
+  runProgress?: V2RunProgressEntry[]
   botMode?: BotMode
   botIds?: string[]
   nowMs?: number
@@ -961,6 +1019,15 @@ const visibleBusyRuns = computed<V2RoomBusyEntry[]>(() => {
     (run) => run.roomId === props.room!.roomId && run.state === 'BUSY' && !blockedSet.value.has(run.targetBotId)
   )
 })
+
+const visibleRunProgress = computed<V2RunProgressEntry[]>(() => {
+  if (!props.room || !props.runProgress) return []
+  return props.runProgress.filter((entry) => entry.roomId === props.room!.roomId && !blockedSet.value.has(entry.botId))
+})
+
+const runProgressSignature = computed(() =>
+  visibleRunProgress.value.map((entry) => `${entry.key}:${entry.chunkSeq}`).join('|')
+)
 
 const busySummaryText = computed(() => {
   const names = Array.from(new Set(visibleBusyRuns.value.map((run) => resolveSenderLabel(run.targetBotId))))
@@ -1120,6 +1187,9 @@ const resolveSenderLabel = (userId: string): string => {
   if (user?.displayName || user?.username) {
     return user.displayName || user.username
   }
+  if (props.room?.peerUser?.id === userId && (props.room.peerUser.displayName || props.room.peerUser.username)) {
+    return props.room.peerUser.displayName || props.room.peerUser.username
+  }
   if (props.currentUserId && userId === props.currentUserId) {
     return '我'
   }
@@ -1137,7 +1207,8 @@ const apiBaseUrl = computed(() => {
 
 const resolveSenderAvatar = (userId: string): string | null => {
   const member = membersByUserId.value[userId]
-  const rawUrl = member?.user?.avatarUrl ?? props.usersById?.[userId]?.avatarUrl ?? null
+  const peerAvatar = props.room?.peerUser?.id === userId ? props.room.peerUser.avatarUrl : null
+  const rawUrl = member?.user?.avatarUrl ?? props.usersById?.[userId]?.avatarUrl ?? peerAvatar ?? null
   return resolveAvatarDisplayUrl(rawUrl, apiBaseUrl.value)
 }
 
@@ -1284,6 +1355,14 @@ const formatOutboxError = (errorCode: string | null): string => {
   if (errorCode === 'SEND_KEY_CONFLICT') return '发送键冲突 (409 SEND_KEY_CONFLICT)'
   if (errorCode === 'SEND_IN_PROGRESS') return '消息正在处理中，请稍后重试 (503 SEND_IN_PROGRESS)'
   if (errorCode === 'MESSAGE_CACHE_UNAVAILABLE') return '消息缓存暂不可用，请稍后重试 (503 MESSAGE_CACHE_UNAVAILABLE)'
+  if (
+    errorCode === 'SERVICE_UNAVAILABLE' ||
+    errorCode === 'MQ_SEND_FAILED' ||
+    errorCode === 'MESSAGE_PUBLISH_FAILED' ||
+    errorCode === 'HTTP_503'
+  ) {
+    return `消息发送暂不可用，请点击重试 (503 ${errorCode})`
+  }
   if (errorCode === 'ATTACHMENT_ALREADY_BOUND') return '附件已被绑定 (409 ATTACHMENT_ALREADY_BOUND)'
   if (errorCode === 'ATTACHMENT_EXPIRED') return '附件已过期，请重新上传 (410 ATTACHMENT_EXPIRED)'
   if (errorCode === 'ATTACHMENT_NOT_FOUND') return '附件不存在或无权绑定 (404 ATTACHMENT_NOT_FOUND)'
@@ -1513,6 +1592,13 @@ watch(blockedSet, (nextBlocked) => {
   }
 })
 
+const NEAR_BOTTOM_THRESHOLD_PX = 80
+
+const isNearBottom = (el: HTMLElement | null): boolean => {
+  if (!el) return true
+  return el.scrollHeight - el.scrollTop - el.clientHeight <= NEAR_BOTTOM_THRESHOLD_PX
+}
+
 const scrollToBottom = async () => {
   await nextTick()
   const el = scrollContainerRef.value
@@ -1520,6 +1606,13 @@ const scrollToBottom = async () => {
     el.scrollTop = el.scrollHeight
   }
 }
+
+watch(runProgressSignature, (nextSig, prevSig) => {
+  if (!nextSig || nextSig === prevSig) return
+  if (isNearBottom(scrollContainerRef.value)) {
+    void scrollToBottom()
+  }
+})
 
 const preserveScrollAnchor = async (prevScrollHeight: number, prevScrollTop: number) => {
   await nextTick()

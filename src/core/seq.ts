@@ -350,11 +350,11 @@ export function resolveVisibleRoomPreviewText(params: {
 }
 
 /**
- * 本地优先未读数计算（01-architecture §4.5 + P1-4 离线空洞兜底）：
+ * 本地优先未读数计算（01-architecture §4.5 + #607 跳号兼容）：
  * - 若 readSeq >= roomLastSeq，未读数恒为 0
- * - 仅当本地已持久化的 (readSeq, roomLastSeq] 区间连续无空洞（从 readSeq+1 连续递增到 roomLastSeq）时，
- *   直接按本机非本人且未被屏蔽的可见消息条数作为精确未读数
- * - 若存在离线空洞（例如本地仅有 [1..10, 51] 而缺失 11..50）或尾部未覆盖，回退 `max(localUnreadNonSelf, serverUnreadCount)`，绝不低估未读
+ * - 不再假设相邻消息 seq 差值恒为 1n，兼容 Redis maxSeq+1000 跳号与发 MQ 失败删槽产生的合法空洞
+ * - 当本地已覆盖尾部水位（maxUnreadSeq >= roomLastSeq）、未遗漏 (readSeq, ...] 边界且本地未读总条数 >= serverUnreadCount 时，
+ *   直接按本机去重后的非本人且未屏蔽/隐藏可见消息数作为精确未读数；否则回退 max(localUnreadNonSelf, serverUnreadCount)
  */
 export function computeRoomUnreadCount(params: {
   messages: LocalMessageRecord[]
@@ -382,18 +382,30 @@ export function computeRoomUnreadCount(params: {
     return 0
   }
 
+  const safeServerUnread = Math.max(0, Math.trunc(params.serverUnreadCount))
   const boundedMessages = filterMessagesAfterJoinBoundary(params.messages, params.joinAfterSeq)
   if (boundedMessages.length === 0) {
-    return Math.max(0, params.serverUnreadCount)
+    return safeServerUnread
   }
 
+  const seenMessageIds = new Set<string>()
   let localUnreadNonSelf = 0
-  const unreadSeqs: bigint[] = []
+  let localUnreadTotal = 0
+  let minLocalSeq: bigint | null = null
+  let maxUnreadSeq: bigint | null = null
   for (const msg of boundedMessages) {
+    if (seenMessageIds.has(msg.messageId)) {
+      continue
+    }
+    seenMessageIds.add(msg.messageId)
     const seq = parseSeqBigInt(msg.seq)
+    if (minLocalSeq === null || seq < minLocalSeq) {
+      minLocalSeq = seq
+    }
     if (seq > read) {
-      if (seq <= last) {
-        unreadSeqs.push(seq)
+      localUnreadTotal += 1
+      if (maxUnreadSeq === null || seq > maxUnreadSeq) {
+        maxUnreadSeq = seq
       }
       if (msg.senderId !== params.currentUserId && !blockedSet.has(msg.senderId) && !hiddenSet.has(msg.messageId)) {
         localUnreadNonSelf += 1
@@ -401,26 +413,13 @@ export function computeRoomUnreadCount(params: {
     }
   }
 
-  if (unreadSeqs.length > 0) {
-    const expectedCount = last - read
-    let isContiguousToLast =
-      unreadSeqs[0] === read + 1n &&
-      unreadSeqs[unreadSeqs.length - 1] === last &&
-      BigInt(unreadSeqs.length) === expectedCount
-    if (isContiguousToLast) {
-      for (let i = 1; i < unreadSeqs.length; i += 1) {
-        if (unreadSeqs[i] !== unreadSeqs[i - 1] + 1n) {
-          isContiguousToLast = false
-          break
-        }
-      }
-    }
-    if (isContiguousToLast) {
-      return localUnreadNonSelf
-    }
+  const hasTailCoverage = maxUnreadSeq !== null && maxUnreadSeq >= last
+  const hasReadBoundaryCoverage = params.hasMoreHistory !== true || (minLocalSeq !== null && minLocalSeq <= read)
+  if (hasTailCoverage && hasReadBoundaryCoverage && localUnreadTotal >= safeServerUnread) {
+    return localUnreadNonSelf
   }
 
-  return Math.max(localUnreadNonSelf, Math.max(0, params.serverUnreadCount))
+  return Math.max(localUnreadNonSelf, safeServerUnread)
 }
 
 /**
