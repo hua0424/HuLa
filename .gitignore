@@ -28,7 +28,6 @@ src-tauri/target
 /coverage
 
 target
-# .claude/ (removed from gitignore)
 .serena/
 *.sqlite
 db.sqlite
@@ -40,3 +39,5 @@ db.sqlite
 src/typings/components.pc.d.ts
 src/typings/components.mobile.d.ts
 .mcp.json
+temp/
+.agents/
