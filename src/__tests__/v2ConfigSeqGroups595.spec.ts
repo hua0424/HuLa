@@ -194,7 +194,7 @@ describe('v2 #595 runtime config seq gate & groups nav tab', () => {
     wrapper.unmount()
   })
 
-  it('renders 6 left navigation items in exact order without adding total unread red dots', async () => {
+  it('renders 5 daylight left navigation items in exact order without adding unread red dots to chat', async () => {
     const wrapper = await mountDesktopShellWithRooms([
       {
         roomId: 'dir_1',
@@ -235,23 +235,29 @@ describe('v2 #595 runtime config seq gate & groups nav tab', () => {
     ])
 
     const navButtons = wrapper.findAll('nav[aria-label="主导航"] > button')
-    expect(navButtons).toHaveLength(6)
-    expect(navButtons.map((btn) => btn.text().trim())).toEqual(['消息', '群', '联系人', '通知', 'Bot', '我'])
+    expect(navButtons).toHaveLength(5)
     expect(navButtons.map((btn) => btn.attributes('data-testid'))).toEqual([
       'v2-nav-chat',
-      'v2-nav-groups',
       'v2-nav-contacts',
       'v2-nav-notifications',
       'v2-nav-bot',
       'v2-nav-profile'
     ])
-    // Neither 消息 nor 群 adds any total unread red dot/badge
+    // 消息 icon never adds any total unread red dot/badge
     expect(wrapper.get('[data-testid="v2-nav-chat"]').find('span').exists()).toBe(false)
-    expect(wrapper.get('[data-testid="v2-nav-groups"]').find('span').exists()).toBe(false)
+    // 4-item quick filter pills exist in sidebar
+    expect(wrapper.findAll('[data-testid^="v2-room-filter-"]').map((el) => el.text().trim())).toEqual([
+      '全部',
+      '群聊',
+      'Bot',
+      '私聊'
+    ])
+    // 0 enabled bots -> pinned AIClaw card stays hidden
+    expect(wrapper.find('[data-testid="v2-pinned-bot-card"]').exists()).toBe(false)
     wrapper.unmount()
   })
 
-  it('filters groups tab to group rooms only, supports local group search, and keeps groups tab active when selecting or creating a group', async () => {
+  it('filters sidebar via 4-item quick pills (全部/群聊/Bot/私聊), supports local search, and keeps 群聊 filter active when selecting or creating a group', async () => {
     const wrapper = await mountDesktopShellWithRooms([
       {
         roomId: 'dir_1',
@@ -309,15 +315,15 @@ describe('v2 #595 runtime config seq gate & groups nav tab', () => {
       }
     ])
 
-    // 消息 tab shows all rooms + 建群 button, no group search box
+    // 全部 filter shows all rooms + search box + + create group button
     expect(wrapper.find('[data-testid="v2-room-item-dir_1"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="v2-room-item-grp_1"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="v2-room-item-grp_2"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="v2-create-group-open"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="v2-groups-search"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="v2-rooms-search"]').exists()).toBe(true)
 
-    // Switch to 群 tab: only GROUP rooms, pinned first, unread badge preserved
-    await wrapper.get('[data-testid="v2-nav-groups"]').trigger('click')
+    // Switch to 群聊 quick filter: only GROUP rooms, pinned first, unread badge preserved
+    await wrapper.get('[data-testid="v2-room-filter-groups"]').trigger('click')
     expect(wrapper.find('[data-testid="v2-room-item-dir_1"]').exists()).toBe(false)
     expect(wrapper.findAll('[data-testid^="v2-room-item-"]').map((el) => el.attributes('data-testid'))).toEqual([
       'v2-room-item-grp_1',
@@ -325,27 +331,78 @@ describe('v2 #595 runtime config seq gate & groups nav tab', () => {
     ])
     expect(wrapper.get('[data-testid="v2-room-unread-grp_2"]').text().trim()).toBe('2')
 
-    // Local group-name search filters groups
-    await wrapper.get('[data-testid="v2-groups-search"]').setValue('产品')
+    // Local search filters groups
+    await wrapper.get('[data-testid="v2-rooms-search"]').setValue('产品')
     expect(wrapper.find('[data-testid="v2-room-item-grp_1"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="v2-room-item-grp_2"]').exists()).toBe(true)
 
-    // Clicking group opens right chat pane and stays on 群 tab
+    // Clicking group opens right chat pane and keeps 群聊 filter active
     await wrapper.get('[data-testid="v2-room-item-grp_2"]').trigger('click')
     await flushPromises()
     expect(wrapper.get('[data-testid="v2-chat-title"]').text()).toContain('产品讨论群')
-    expect(wrapper.get('[data-testid="v2-nav-groups"]').classes()).toContain('bg-#2563eb')
-    expect(wrapper.get('[data-testid="v2-nav-chat"]').classes()).toContain('bg-transparent')
-    expect(wrapper.find('[data-testid="v2-groups-search"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="v2-room-filter-groups"]').attributes('aria-selected')).toBe('true')
+    expect(wrapper.get('[data-testid="v2-room-filter-all"]').attributes('aria-selected')).toBe('false')
 
-    // Creating a group from 群 tab selects it, opens right chat pane, and stays on 群 tab
+    // Creating a group from 群聊 filter selects it, opens right chat pane, and keeps 群聊 filter active
     await wrapper.get('[data-testid="v2-create-group-open"]').trigger('click')
     await wrapper.get('[data-testid="v2-create-group-name"]').setValue('新建测试群')
     await wrapper.get('[data-testid="v2-create-group-submit"]').trigger('click')
     await flushPromises()
     expect(wrapper.get('[data-testid="v2-chat-title"]').text()).toContain('新建测试群')
-    expect(wrapper.get('[data-testid="v2-nav-groups"]').classes()).toContain('bg-#2563eb')
+    expect(wrapper.get('[data-testid="v2-room-filter-groups"]').attributes('aria-selected')).toBe('true')
     expect(wrapper.find('[data-testid="v2-room-item-grp_new"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('renders unified AI card with framed code block copy & continue-followup prefill in V2ChatPane', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true
+    })
+
+    const wrapper = mount(V2ChatPane, {
+      props: {
+        room: makeRoomView({ roomType: 'GROUP' }),
+        timeline: [
+          makeTimelineItem({
+            key: 'msg:m_bot_1',
+            messageId: 'm_bot_1',
+            senderId: 'bot_aiclaw',
+            senderType: 'BOT',
+            isSelf: false,
+            text: '建议如下：\n```typescript\nexport const railWidth = 56\n```'
+          })
+        ],
+        hasMore: false,
+        loadingHistory: false,
+        botMode: 'ALL',
+        members: [
+          {
+            userId: 'bot_aiclaw',
+            role: 'BOT',
+            memberEpoch: '1',
+            nicknameInRoom: null,
+            user: {
+              id: 'bot_aiclaw',
+              username: 'bot_aiclaw',
+              displayName: 'AIClaw',
+              avatarUrl: null,
+              accountType: 'BOT'
+            }
+          }
+        ]
+      }
+    })
+
+    expect(wrapper.find('[data-testid="v2-ai-card-m_bot_1"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="v2-code-copy-m_bot_1-1"]').trigger('click')
+    await flushPromises()
+    expect(writeText).toHaveBeenCalledWith('export const railWidth = 56')
+
+    await wrapper.get('[data-testid="v2-ai-followup-m_bot_1"]').trigger('click')
+    expect(wrapper.find('[data-testid="v2-composer-reply-bar"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="v2-mention-chip-bot_aiclaw"]').exists()).toBe(true)
     wrapper.unmount()
   })
 })

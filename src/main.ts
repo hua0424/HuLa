@@ -1,4 +1,5 @@
 import '@unocss/reset/eric-meyer.css'
+import '@/styles/v2-daylight-tokens.css'
 import 'uno.css'
 import { createApp } from 'vue'
 import App from '@/App.vue'

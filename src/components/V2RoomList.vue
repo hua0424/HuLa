@@ -1,56 +1,75 @@
 <template>
-  <section class="flex flex-col h-full bg-#ffffff" data-testid="v2-room-list">
-    <header class="flex items-center justify-between gap-6px px-12px py-10px border-b border-solid border-#e5e7eb">
-      <h2 class="text-14px font-600 m-0 text-#111827">{{ isGroupsMode ? '群聊' : '消息会话' }}</h2>
-      <div class="flex items-center gap-6px">
-        <button
-          type="button"
-          class="px-8px py-4px rounded-6px bg-#2563eb text-#ffffff border-0 text-12px cursor-pointer"
-          data-testid="v2-create-group-open"
-          aria-label="创建群聊"
-          @click="showCreateGroup = !showCreateGroup">
-          {{ showCreateGroup ? '取消' : '建群' }}
-        </button>
-        <button
-          type="button"
-          class="px-8px py-4px rounded-6px border border-solid border-#d1d5db bg-#ffffff text-12px text-#374151 cursor-pointer"
-          data-testid="v2-rooms-refresh"
-          aria-label="刷新会话列表"
-          :disabled="loading"
-          @click="$emit('refresh')">
-          {{ loading ? '同步中...' : '刷新' }}
-        </button>
+  <section class="flex flex-col h-full bg-v2-sidebar select-none" data-testid="v2-room-list">
+    <!-- 顶部检索与建群条 -->
+    <header class="p-12px border-b border-solid border-v2-border flex items-center gap-8px shrink-0">
+      <div class="relative flex-1 flex items-center min-w-0">
+        <Search :size="15" class="text-v2-muted absolute left-10px pointer-events-none" />
+        <input
+          v-model="searchQuery"
+          type="search"
+          class="v2-search-input w-full h-32px box-border rounded-8px border border-solid border-v2-border bg-v2-canvas text-12px text-v2-ink placeholder:text-v2-muted pl-30px pr-36px outline-none transition-colors"
+          placeholder="搜索人、群或 ID"
+          data-testid="v2-rooms-search"
+          aria-label="搜索会话" />
+        <kbd
+          v-if="showShortcutHint && !searchQuery"
+          class="absolute right-8px px-5px py-1px text-10px font-v2-mono text-v2-muted bg-v2-sidebar border border-solid border-v2-border rounded-4px pointer-events-none">
+          ⌘K
+        </kbd>
       </div>
+      <button
+        type="button"
+        class="w-32px h-32px shrink-0 rounded-8px border border-solid border-v2-border bg-v2-canvas text-v2-muted hover:text-v2-accent hover:border-v2-accent hover:bg-v2-active flex items-center justify-center cursor-pointer transition-colors"
+        data-testid="v2-create-group-open"
+        :aria-label="showCreateGroup ? '取消创建群聊' : '创建群聊'"
+        :title="showCreateGroup ? '取消建群' : '创建群聊'"
+        @click="showCreateGroup = !showCreateGroup">
+        <X v-if="showCreateGroup" :size="16" />
+        <Plus v-else :size="16" />
+      </button>
     </header>
 
-    <!-- 群聊名称本地搜索（仅「群」模式显示） -->
-    <div v-if="isGroupsMode" class="px-10px py-8px border-b border-solid border-#e5e7eb bg-#f8fafc">
-      <input
-        v-model="groupSearchQuery"
-        type="search"
-        class="w-full box-border rounded-6px border border-solid border-#d1d5db px-8px py-5px text-12px bg-#ffffff text-#111827 outline-none"
-        placeholder="搜索群聊名称"
-        data-testid="v2-groups-search"
-        aria-label="搜索群聊名称" />
+    <!-- 4 项快速筛选条（全部 / 群聊 / Bot / 私聊） -->
+    <div
+      class="px-12px py-8px border-b border-solid border-v2-border flex items-center gap-4px shrink-0 bg-v2-sidebar"
+      data-testid="v2-room-filters"
+      role="tablist"
+      aria-label="会话快速筛选">
+      <button
+        v-for="tab in filterOptions"
+        :key="tab.value"
+        type="button"
+        role="tab"
+        :aria-selected="activeFilter === tab.value"
+        class="flex-1 py-4px rounded-6px border-0 text-12px cursor-pointer transition-colors"
+        :class="
+          activeFilter === tab.value
+            ? 'bg-v2-active text-v2-ai-ink font-600'
+            : 'bg-transparent text-v2-muted hover:bg-v2-canvas hover:text-v2-ink'
+        "
+        :data-testid="`v2-room-filter-${tab.value}`"
+        @click="activeFilter = tab.value">
+        {{ tab.label }}
+      </button>
     </div>
 
     <!-- 创建群聊面板 -->
     <div
       v-if="showCreateGroup"
-      class="p-10px border-b border-solid border-#e5e7eb bg-#f8fafc flex flex-col gap-6px"
+      class="p-10px border-b border-solid border-v2-border bg-v2-canvas flex flex-col gap-8px shrink-0"
       data-testid="v2-create-group-form">
       <input
         v-model="groupName"
         type="text"
         maxlength="64"
-        class="rounded-6px border border-solid border-#d1d5db px-8px py-5px text-12px bg-#ffffff"
+        class="v2-search-input rounded-8px border border-solid border-v2-border px-10px py-6px text-12px text-v2-ink bg-v2-canvas outline-none"
         placeholder="输入群名称（必填）"
         data-testid="v2-create-group-name"
         aria-label="新群名称" />
       <div class="flex items-center justify-between gap-6px">
         <button
           type="button"
-          class="px-8px py-4px rounded-6px border border-solid border-#d1d5db bg-#ffffff text-11px text-#374151 cursor-pointer"
+          class="px-8px py-4px rounded-6px border border-solid border-v2-border bg-v2-canvas text-11px text-v2-muted hover:text-v2-ink cursor-pointer truncate"
           data-testid="v2-create-group-avatar"
           aria-label="选择群头像"
           @click="pickGroupAvatar">
@@ -58,7 +77,7 @@
         </button>
         <button
           type="button"
-          class="px-10px py-4px rounded-6px bg-#0f766e text-#ffffff border-0 text-12px cursor-pointer disabled:opacity-50"
+          class="px-10px py-5px rounded-6px bg-v2-accent hover:bg-v2-accent-hover text-white border-0 text-12px font-500 cursor-pointer shrink-0 disabled:opacity-45 disabled:cursor-not-allowed"
           data-testid="v2-create-group-submit"
           aria-label="确认创建群聊"
           :disabled="!groupName.trim() || Boolean(props.creatingGroup)"
@@ -68,85 +87,224 @@
       </div>
       <div
         v-if="createError || props.createGroupError"
-        class="text-11px text-#dc2626"
+        class="text-11px text-v2-danger"
         data-testid="v2-create-group-error">
         {{ createError || props.createGroupError }}
       </div>
     </div>
 
-    <div
-      v-if="displayedRooms.length === 0"
-      class="flex-1 flex items-center justify-center p-16px text-13px text-#6b7280">
-      {{ emptyHintText }}
-    </div>
-
-    <ul v-else class="flex-1 overflow-y-auto m-0 p-0 list-none">
-      <li
-        v-for="room in displayedRooms"
-        :key="room.roomId"
-        class="flex items-center gap-10px px-12px py-10px border-b border-solid border-#f3f4f6 cursor-pointer transition-colors"
-        :class="room.roomId === activeRoomId ? 'bg-#eff6ff' : 'hover:bg-#f9fafb'"
-        :data-testid="`v2-room-item-${room.roomId}`"
-        @click="$emit('select', room.roomId)">
-        <div
-          class="w-38px h-38px rounded-full bg-#dbeafe text-#1d4ed8 flex items-center justify-center shrink-0 overflow-hidden text-14px font-600">
-          <img
-            v-if="room.displayAvatarUrl"
-            :src="room.displayAvatarUrl"
-            :alt="room.displayName"
-            class="w-full h-full object-cover" />
-          <span v-else>{{ room.displayName.slice(0, 1).toUpperCase() }}</span>
-        </div>
-
-        <div class="flex-1 min-w-0">
-          <div class="flex items-center justify-between gap-6px">
-            <span class="text-13px font-600 text-#111827 truncate">
-              <span v-if="room.pinned" class="text-11px text-#2563eb mr-4px">[置顶]</span>
-              <span v-if="room.roomType === 'GROUP'" class="text-11px text-#0f766e mr-4px">[群]</span>
-              {{ room.displayName }}
-            </span>
+    <!-- 侧栏滚动区：顶置「我的 AIClaw」卡 + 会话列表 -->
+    <div class="v2-scroll flex-1 overflow-y-auto px-10px py-10px flex flex-col gap-14px">
+      <!-- 顶置「我的 AIClaw」卡片（仅当存在已启用 Bot 时展示，0 个时完全隐藏） -->
+      <button
+        v-if="pinnedBot"
+        type="button"
+        class="w-full text-left flex items-center justify-between gap-8px p-10px rounded-10px bg-v2-canvas border border-solid border-v2-border hover:border-v2-accent cursor-pointer transition-colors shrink-0"
+        data-testid="v2-pinned-bot-card"
+        :aria-label="`打开 ${pinnedBot.displayName} 私聊`"
+        @click="$emit('start-bot-direct', pinnedBot.botId)">
+        <div class="flex items-center gap-10px min-w-0">
+          <div
+            class="relative w-32px h-32px rounded-8px bg-v2-ai-bg border border-solid border-v2-ai-border flex items-center justify-center text-v2-accent shrink-0 overflow-visible">
+            <img
+              v-if="pinnedBot.avatarUrl"
+              :src="pinnedBot.avatarUrl"
+              :alt="pinnedBot.displayName"
+              class="w-full h-full rounded-7px object-cover" />
+            <Bot v-else :size="17" />
             <span
-              v-if="room.unreadCount > 0"
-              class="px-6px py-1px rounded-full text-11px font-600 shrink-0"
-              :class="room.muted ? 'bg-#d1d5db text-#374151' : 'bg-#ef4444 text-#ffffff'"
-              :data-testid="`v2-room-unread-${room.roomId}`">
-              {{ room.unreadCount }}
-            </span>
+              v-if="pinnedBot.hostOnline"
+              class="absolute -bottom-2px -right-2px w-8px h-8px rounded-full bg-v2-online ring-2 ring-v2-canvas"
+              data-testid="v2-pinned-bot-online" />
           </div>
-          <div class="flex items-center justify-between gap-6px mt-2px">
-            <span class="text-12px text-#6b7280 truncate">{{ room.previewText || '暂无消息' }}</span>
-            <span v-if="room.muted" class="text-10px text-#9ca3af shrink-0">免打扰</span>
+          <div class="min-w-0">
+            <div class="flex items-center gap-6px">
+              <span class="truncate text-13px font-600 text-v2-ink">{{ pinnedBot.displayName }}</span>
+              <span
+                class="px-5px py-1px rounded-4px bg-v2-active text-v2-ai-ink font-v2-mono text-10px font-600 leading-none shrink-0">
+                AI
+              </span>
+            </div>
+            <p class="truncate text-11px text-v2-muted m-0 mt-2px">随时提问 · 纪要 · 代码</p>
           </div>
         </div>
+        <ChevronRight :size="15" class="text-v2-muted shrink-0" />
+      </button>
 
-        <div class="flex flex-col gap-4px shrink-0" @click.stop>
-          <button
-            type="button"
-            class="px-6px py-2px rounded-4px border border-solid border-#e5e7eb bg-#ffffff text-10px text-#4b5563 cursor-pointer"
-            :data-testid="`v2-room-pin-${room.roomId}`"
-            :aria-label="room.pinned ? '取消置顶' : '置顶会话'"
-            @click="$emit('toggle-pin', room.roomId, !room.pinned)">
-            {{ room.pinned ? '取消置顶' : '置顶' }}
-          </button>
-          <button
-            type="button"
-            class="px-6px py-2px rounded-4px border border-solid border-#e5e7eb bg-#ffffff text-10px text-#4b5563 cursor-pointer"
-            :data-testid="`v2-room-mute-${room.roomId}`"
-            :aria-label="room.muted ? '关闭免打扰' : '开启免打扰'"
-            @click="$emit('toggle-mute', room.roomId, !room.muted)">
-            {{ room.muted ? '取消静音' : '免打扰' }}
-          </button>
+      <div
+        v-if="displayedRooms.length === 0"
+        class="flex-1 flex items-center justify-center p-16px text-12px text-v2-muted text-center">
+        {{ emptyHintText }}
+      </div>
+
+      <template v-else-if="groupedSections">
+        <div v-for="section in groupedSections" :key="section.key" class="flex flex-col gap-4px">
+          <div class="px-8px py-2px text-11px font-600 text-v2-muted tracking-wide">
+            {{ section.title }}
+          </div>
+          <ul class="m-0 p-0 list-none flex flex-col gap-2px">
+            <li
+              v-for="room in section.rooms"
+              :key="room.roomId"
+              class="group relative flex items-center gap-10px px-8px py-7px rounded-8px cursor-pointer transition-colors"
+              :class="room.roomId === activeRoomId ? 'bg-v2-active text-v2-ai-ink' : 'text-v2-ink hover:bg-v2-rail'"
+              :data-testid="`v2-room-item-${room.roomId}`"
+              @click="$emit('select', room.roomId)">
+              <div
+                class="w-30px h-30px rounded-8px flex items-center justify-center shrink-0 overflow-hidden text-12px font-600"
+                :class="roomAvatarClass(room)">
+                <img
+                  v-if="room.displayAvatarUrl"
+                  :src="room.displayAvatarUrl"
+                  :alt="room.displayName"
+                  class="w-full h-full object-cover" />
+                <Hash v-else-if="room.roomType === 'GROUP'" :size="15" />
+                <Bot v-else-if="isBotRoom(room)" :size="15" />
+                <span v-else>{{ room.displayName.slice(0, 1).toUpperCase() }}</span>
+              </div>
+
+              <div class="flex-1 min-w-0">
+                <div class="flex items-center justify-between gap-6px">
+                  <span
+                    class="text-13px truncate"
+                    :class="room.roomId === activeRoomId ? 'font-600 text-v2-ai-ink' : 'font-500 text-v2-ink'">
+                    {{ room.displayName }}
+                  </span>
+                  <div class="flex items-center gap-4px shrink-0">
+                    <BellOff v-if="room.muted" :size="12" class="text-v2-muted" />
+                    <span
+                      v-if="room.unreadCount > 0"
+                      class="px-6px py-1px min-w-18px text-center rounded-full font-v2-mono text-11px font-600 leading-tight shrink-0"
+                      :class="room.muted ? 'bg-v2-border text-v2-muted' : 'bg-v2-accent text-white'"
+                      :data-testid="`v2-room-unread-${room.roomId}`">
+                      {{ room.unreadCount }}
+                    </span>
+                  </div>
+                </div>
+                <div v-if="room.previewText" class="text-11px text-v2-muted truncate mt-1px">
+                  {{ room.previewText }}
+                </div>
+              </div>
+
+              <div
+                class="absolute right-6px top-1/2 -translate-y-1/2 flex items-center gap-2px pl-6px rounded-6px opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto focus-within:opacity-100 focus-within:pointer-events-auto transition-opacity"
+                :class="room.roomId === activeRoomId ? 'bg-v2-active' : 'bg-v2-rail'"
+                @click.stop>
+                <button
+                  type="button"
+                  class="w-22px h-22px rounded-6px border border-solid border-v2-border bg-v2-canvas text-v2-muted hover:text-v2-accent flex items-center justify-center cursor-pointer"
+                  :data-testid="`v2-room-pin-${room.roomId}`"
+                  :aria-label="room.pinned ? '取消置顶' : '置顶会话'"
+                  :title="room.pinned ? '取消置顶' : '置顶会话'"
+                  @click="$emit('toggle-pin', room.roomId, !room.pinned)">
+                  <PinOff v-if="room.pinned" :size="12" />
+                  <Pin v-else :size="12" />
+                </button>
+                <button
+                  type="button"
+                  class="w-22px h-22px rounded-6px border border-solid border-v2-border bg-v2-canvas text-v2-muted hover:text-v2-accent flex items-center justify-center cursor-pointer"
+                  :data-testid="`v2-room-mute-${room.roomId}`"
+                  :aria-label="room.muted ? '关闭免打扰' : '开启免打扰'"
+                  :title="room.muted ? '取消静音' : '免打扰'"
+                  @click="$emit('toggle-mute', room.roomId, !room.muted)">
+                  <Bell v-if="room.muted" :size="12" />
+                  <BellOff v-else :size="12" />
+                </button>
+              </div>
+            </li>
+          </ul>
         </div>
-      </li>
-    </ul>
+      </template>
+
+      <ul v-else class="m-0 p-0 list-none flex flex-col gap-2px">
+        <li
+          v-for="room in displayedRooms"
+          :key="room.roomId"
+          class="group relative flex items-center gap-10px px-8px py-7px rounded-8px cursor-pointer transition-colors"
+          :class="room.roomId === activeRoomId ? 'bg-v2-active text-v2-ai-ink' : 'text-v2-ink hover:bg-v2-rail'"
+          :data-testid="`v2-room-item-${room.roomId}`"
+          @click="$emit('select', room.roomId)">
+          <div
+            class="w-30px h-30px rounded-8px flex items-center justify-center shrink-0 overflow-hidden text-12px font-600"
+            :class="roomAvatarClass(room)">
+            <img
+              v-if="room.displayAvatarUrl"
+              :src="room.displayAvatarUrl"
+              :alt="room.displayName"
+              class="w-full h-full object-cover" />
+            <Hash v-else-if="room.roomType === 'GROUP'" :size="15" />
+            <Bot v-else-if="isBotRoom(room)" :size="15" />
+            <span v-else>{{ room.displayName.slice(0, 1).toUpperCase() }}</span>
+          </div>
+
+          <div class="flex-1 min-w-0">
+            <div class="flex items-center justify-between gap-6px">
+              <span
+                class="text-13px truncate"
+                :class="room.roomId === activeRoomId ? 'font-600 text-v2-ai-ink' : 'font-500 text-v2-ink'">
+                {{ room.displayName }}
+              </span>
+              <div class="flex items-center gap-4px shrink-0">
+                <BellOff v-if="room.muted" :size="12" class="text-v2-muted" />
+                <span
+                  v-if="room.unreadCount > 0"
+                  class="px-6px py-1px min-w-18px text-center rounded-full font-v2-mono text-11px font-600 leading-tight shrink-0"
+                  :class="room.muted ? 'bg-v2-border text-v2-muted' : 'bg-v2-accent text-white'"
+                  :data-testid="`v2-room-unread-${room.roomId}`">
+                  {{ room.unreadCount }}
+                </span>
+              </div>
+            </div>
+            <div v-if="room.previewText" class="text-11px text-v2-muted truncate mt-1px">
+              {{ room.previewText }}
+            </div>
+          </div>
+
+          <div
+            class="flex items-center gap-2px shrink-0 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity"
+            @click.stop>
+            <button
+              type="button"
+              class="w-22px h-22px rounded-6px border border-solid border-v2-border bg-v2-canvas text-v2-muted hover:text-v2-accent flex items-center justify-center cursor-pointer"
+              :data-testid="`v2-room-pin-${room.roomId}`"
+              :aria-label="room.pinned ? '取消置顶' : '置顶会话'"
+              :title="room.pinned ? '取消置顶' : '置顶会话'"
+              @click="$emit('toggle-pin', room.roomId, !room.pinned)">
+              <PinOff v-if="room.pinned" :size="12" />
+              <Pin v-else :size="12" />
+            </button>
+            <button
+              type="button"
+              class="w-22px h-22px rounded-6px border border-solid border-v2-border bg-v2-canvas text-v2-muted hover:text-v2-accent flex items-center justify-center cursor-pointer"
+              :data-testid="`v2-room-mute-${room.roomId}`"
+              :aria-label="room.muted ? '关闭免打扰' : '开启免打扰'"
+              :title="room.muted ? '取消静音' : '免打扰'"
+              @click="$emit('toggle-mute', room.roomId, !room.muted)">
+              <Bell v-if="room.muted" :size="12" />
+              <BellOff v-else :size="12" />
+            </button>
+          </div>
+        </li>
+      </ul>
+    </div>
   </section>
 </template>
 
 <script setup lang="ts">
+import { Bell, BellOff, Bot, ChevronRight, Hash, Pin, PinOff, Plus, Search, X } from 'lucide-vue-next'
 import { computed, ref, watch } from 'vue'
 import { getV2CoreContext } from '@/core/context'
-import type { V2RoomView } from '@/core/types'
+import { isBotAccount, type V2RoomView } from '@/core/types'
 import { MAX_AVATAR_BYTES, type PickedFile } from '@/platform/contracts/file'
+
+export interface V2PinnedBotInfo {
+  botId: string
+  displayName: string
+  avatarUrl: string | null
+  hostOnline: boolean
+}
+
+type RoomQuickFilter = 'all' | 'groups' | 'bots' | 'direct'
 
 const props = defineProps<{
   rooms: V2RoomView[]
@@ -155,6 +313,9 @@ const props = defineProps<{
   creatingGroup?: boolean
   createGroupError?: string | null
   mode?: 'all' | 'groups'
+  botIds?: string[]
+  pinnedBot?: V2PinnedBotInfo | null
+  showShortcutHint?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -163,35 +324,103 @@ const emit = defineEmits<{
   (e: 'toggle-pin', roomId: string, pinned: boolean): void
   (e: 'toggle-mute', roomId: string, muted: boolean): void
   (e: 'create-group', input: { name: string; avatarFile?: PickedFile | null; onSuccess?: () => void }): void
+  (e: 'start-bot-direct', botId: string): void
 }>()
+
+const filterOptions: Array<{ value: RoomQuickFilter; label: string }> = [
+  { value: 'all', label: '全部' },
+  { value: 'groups', label: '群聊' },
+  { value: 'bots', label: 'Bot' },
+  { value: 'direct', label: '私聊' }
+]
 
 const showCreateGroup = ref(false)
 const groupName = ref('')
 const selectedAvatar = ref<PickedFile | null>(null)
 const createError = ref<string | null>(null)
-const groupSearchQuery = ref('')
+const searchQuery = ref('')
+const activeFilter = ref<RoomQuickFilter>(props.mode === 'groups' ? 'groups' : 'all')
 
-const isGroupsMode = computed(() => props.mode === 'groups')
-
-watch(isGroupsMode, (next) => {
-  if (!next) {
-    groupSearchQuery.value = ''
+watch(
+  () => props.mode,
+  (nextMode) => {
+    if (nextMode === 'groups') {
+      activeFilter.value = 'groups'
+    } else if (nextMode === 'all' && activeFilter.value === 'groups') {
+      activeFilter.value = 'all'
+    }
   }
-})
+)
+
+const botIdSet = computed(() => new Set(props.botIds ?? []))
+
+const isBotRoom = (room: V2RoomView): boolean => {
+  if (room.roomType !== 'DIRECT' || !room.peerUserId) return false
+  return isBotAccount(room.peerUser) || isBotAccount({ id: room.peerUserId }) || botIdSet.value.has(room.peerUserId)
+}
+
+const roomAvatarClass = (room: V2RoomView): string => {
+  if (room.roomType === 'GROUP') {
+    return room.roomId === props.activeRoomId
+      ? 'bg-v2-canvas text-v2-accent border border-solid border-v2-ai-border'
+      : 'bg-v2-rail text-v2-muted'
+  }
+  if (isBotRoom(room)) {
+    return 'bg-v2-ai-bg text-v2-accent border border-solid border-v2-ai-border'
+  }
+  return 'bg-v2-rail text-v2-ink'
+}
 
 const displayedRooms = computed<V2RoomView[]>(() => {
-  if (!isGroupsMode.value) return props.rooms
-  const keyword = groupSearchQuery.value.trim().toLowerCase()
+  const keyword = searchQuery.value.trim().toLowerCase()
   return props.rooms.filter((room) => {
-    if (room.roomType !== 'GROUP') return false
+    if (activeFilter.value === 'groups' && room.roomType !== 'GROUP') return false
+    if (activeFilter.value === 'bots' && !isBotRoom(room)) return false
+    if (activeFilter.value === 'direct' && (room.roomType !== 'DIRECT' || isBotRoom(room))) return false
     if (!keyword) return true
-    return room.displayName.toLowerCase().includes(keyword) || room.name.toLowerCase().includes(keyword)
+    return (
+      room.displayName.toLowerCase().includes(keyword) ||
+      room.name.toLowerCase().includes(keyword) ||
+      (room.peerUser?.username?.toLowerCase().includes(keyword) ?? false) ||
+      (room.peerUserId?.toLowerCase().includes(keyword) ?? false) ||
+      room.roomId.toLowerCase().includes(keyword)
+    )
   })
 })
 
+const groupedSections = computed<Array<{ key: string; title: string; rooms: V2RoomView[] }> | null>(() => {
+  if (activeFilter.value !== 'all' || searchQuery.value.trim()) return null
+  const pinned: V2RoomView[] = []
+  const groups: V2RoomView[] = []
+  const bots: V2RoomView[] = []
+  const direct: V2RoomView[] = []
+
+  for (const room of displayedRooms.value) {
+    if (room.pinned) {
+      pinned.push(room)
+    } else if (room.roomType === 'GROUP') {
+      groups.push(room)
+    } else if (isBotRoom(room)) {
+      bots.push(room)
+    } else {
+      direct.push(room)
+    }
+  }
+
+  const sections: Array<{ key: string; title: string; rooms: V2RoomView[] }> = []
+  if (pinned.length > 0) sections.push({ key: 'pinned', title: '星标置顶', rooms: pinned })
+  if (groups.length > 0) sections.push({ key: 'groups', title: '群聊', rooms: groups })
+  if (bots.length > 0) sections.push({ key: 'bots', title: 'Bot', rooms: bots })
+  if (direct.length > 0) sections.push({ key: 'direct', title: '私聊', rooms: direct })
+  return sections
+})
+
 const emptyHintText = computed(() => {
-  if (!isGroupsMode.value) return '暂无会话，可在联系人页发起私聊或点击上方“建群”'
-  return groupSearchQuery.value.trim() ? '未找到匹配的群聊' : '暂无群聊，可点击上方“建群”创建群聊'
+  if (searchQuery.value.trim()) return '未找到匹配的会话'
+  if (activeFilter.value === 'groups') return '暂无群聊，可点击右上角 + 创建群聊'
+  if (activeFilter.value === 'bots') return '暂无 Bot 会话'
+  if (activeFilter.value === 'direct') return '暂无私聊会话，可在联系人页发起私聊'
+  return '暂无会话，可在联系人页发起私聊或点击右上角 + 建群'
 })
 
 const pickGroupAvatar = async () => {
@@ -219,7 +448,7 @@ const submitCreateGroup = () => {
     onSuccess: () => {
       groupName.value = ''
       selectedAvatar.value = null
-      groupSearchQuery.value = ''
+      searchQuery.value = ''
       showCreateGroup.value = false
     }
   })

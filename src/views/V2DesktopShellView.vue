@@ -1,98 +1,130 @@
 <template>
   <div
-    class="w-full bg-#e2e8f0 text-#111827 flex justify-center box-border overflow-hidden"
+    class="w-full bg-v2-canvas text-v2-ink flex justify-center box-border overflow-hidden"
     style="height: 100dvh"
     data-testid="v2-shell-page"
     :data-layout-mode="layoutMode"
     :data-runtime-platform="runtimePlatform">
     <div
       v-if="initializing"
-      class="flex-1 flex items-center justify-center text-14px text-#475569"
+      class="flex-1 flex items-center justify-center text-14px text-v2-muted"
       data-testid="v2-shell-loading">
       正在加载会话与本地记录...
     </div>
 
-    <!-- 桌面双轴布局（Windows Desktop / Web Desktop） -->
-    <div v-else class="w-full h-full flex bg-#ffffff overflow-hidden" data-testid="v2-desktop-shell">
+    <!-- 桌面双轴布局（Crisp Daylight Slate：56px 浅灰左轨 + 268px 侧栏 + 1fr 白色画布） -->
+    <div v-else class="w-full h-full flex bg-v2-canvas overflow-hidden" data-testid="v2-desktop-shell">
       <nav
-        class="w-72px bg-#0f172a text-#e2e8f0 flex flex-col items-center py-14px gap-12px shrink-0"
+        class="w-56px box-border bg-v2-rail border-r border-solid border-v2-border flex flex-col items-center py-14px gap-8px shrink-0 select-none"
         aria-label="主导航">
+        <!-- 顶部极简几何品牌标识 -->
+        <div
+          class="w-36px h-36px rounded-10px bg-v2-accent text-white flex items-center justify-center mb-8px shrink-0"
+          title="aichat">
+          <MessageSquare :size="18" />
+        </div>
+
         <button
           type="button"
-          class="w-48px h-40px rounded-8px border-0 text-12px cursor-pointer"
-          :class="activeTab === 'chat' ? 'bg-#2563eb text-#ffffff' : 'bg-transparent text-#cbd5e1'"
+          class="w-40px h-40px rounded-10px flex items-center justify-center cursor-pointer transition-colors"
+          :class="
+            isChatTabActive
+              ? 'bg-v2-canvas text-v2-accent border border-solid border-v2-border shadow-[0_1px_2px_rgba(15,23,42,0.05)]'
+              : 'bg-transparent text-v2-muted border border-solid border-transparent hover:bg-v2-active hover:text-v2-accent'
+          "
           data-testid="v2-nav-chat"
           aria-label="会话消息"
+          title="消息"
           @click="activeTab = 'chat'">
-          消息
+          <MessageSquare :size="19" />
         </button>
+
         <button
           type="button"
-          class="w-48px h-40px rounded-8px border-0 text-12px cursor-pointer"
-          :class="activeTab === 'groups' ? 'bg-#2563eb text-#ffffff' : 'bg-transparent text-#cbd5e1'"
-          data-testid="v2-nav-groups"
-          aria-label="群聊"
-          @click="activeTab = 'groups'">
-          群
-        </button>
-        <button
-          type="button"
-          class="w-48px h-40px rounded-8px border-0 text-12px cursor-pointer"
-          :class="activeTab === 'contacts' ? 'bg-#2563eb text-#ffffff' : 'bg-transparent text-#cbd5e1'"
+          class="w-40px h-40px rounded-10px flex items-center justify-center cursor-pointer transition-colors"
+          :class="
+            activeTab === 'contacts'
+              ? 'bg-v2-canvas text-v2-accent border border-solid border-v2-border shadow-[0_1px_2px_rgba(15,23,42,0.05)]'
+              : 'bg-transparent text-v2-muted border border-solid border-transparent hover:bg-v2-active hover:text-v2-accent'
+          "
           data-testid="v2-nav-contacts"
           aria-label="联系人与黑名单"
+          title="联系人"
           @click="activeTab = 'contacts'">
-          联系人
+          <Users :size="19" />
         </button>
+
         <button
           type="button"
-          class="w-48px h-40px rounded-8px border-0 text-12px cursor-pointer relative"
-          :class="activeTab === 'notifications' ? 'bg-#2563eb text-#ffffff' : 'bg-transparent text-#cbd5e1'"
+          class="w-40px h-40px rounded-10px flex items-center justify-center cursor-pointer relative transition-colors"
+          :class="
+            activeTab === 'notifications'
+              ? 'bg-v2-canvas text-v2-accent border border-solid border-v2-border shadow-[0_1px_2px_rgba(15,23,42,0.05)]'
+              : 'bg-transparent text-v2-muted border border-solid border-transparent hover:bg-v2-active hover:text-v2-accent'
+          "
           data-testid="v2-nav-notifications"
           aria-label="系统通知中心"
+          title="通知"
           @click="activeTab = 'notifications'">
-          通知
+          <Bell :size="19" />
           <span
             v-if="contactsStore.unreadNotificationCount > 0"
-            class="absolute top-2px right-2px w-8px h-8px rounded-full bg-#ef4444"
+            class="absolute top-6px right-6px w-8px h-8px rounded-full bg-v2-danger ring-2 ring-v2-rail"
             data-testid="v2-nav-notifications-badge" />
         </button>
+
         <button
           type="button"
-          class="w-48px h-40px rounded-8px border-0 text-12px cursor-pointer"
-          :class="activeTab === 'bot' ? 'bg-#2563eb text-#ffffff' : 'bg-transparent text-#cbd5e1'"
+          class="w-40px h-40px rounded-10px flex items-center justify-center cursor-pointer transition-colors"
+          :class="
+            activeTab === 'bot'
+              ? 'bg-v2-canvas text-v2-accent border border-solid border-v2-border shadow-[0_1px_2px_rgba(15,23,42,0.05)]'
+              : 'bg-transparent text-v2-muted border border-solid border-transparent hover:bg-v2-active hover:text-v2-accent'
+          "
           data-testid="v2-nav-bot"
           aria-label="Host 与 Bot 管理"
+          title="Bot"
           @click="activeTab = 'bot'">
-          Bot
+          <Bot :size="19" />
         </button>
+
         <button
           type="button"
-          class="w-48px h-40px rounded-8px border-0 text-12px cursor-pointer mt-auto"
-          :class="activeTab === 'profile' ? 'bg-#2563eb text-#ffffff' : 'bg-transparent text-#cbd5e1'"
+          class="w-36px h-36px rounded-10px flex items-center justify-center cursor-pointer mt-auto overflow-hidden text-13px font-600 transition-colors"
+          :class="
+            activeTab === 'profile'
+              ? 'bg-v2-active text-v2-ai-ink border border-solid border-v2-accent'
+              : 'bg-v2-active text-v2-ai-ink border border-solid border-v2-border hover:border-v2-accent'
+          "
           data-testid="v2-nav-profile"
           aria-label="账号设置"
+          :title="profileTitle"
           @click="activeTab = 'profile'">
-          我
+          <img
+            v-if="currentAvatarUrl"
+            :src="currentAvatarUrl"
+            :alt="currentUserName"
+            class="w-full h-full object-cover" />
+          <span v-else>{{ currentUserInitial }}</span>
         </button>
       </nav>
 
-      <div v-if="activeTab === 'bot'" class="flex-1 min-w-0 h-full flex flex-col overflow-hidden">
+      <div v-if="activeTab === 'bot'" class="flex-1 min-w-0 h-full flex flex-col overflow-hidden bg-v2-canvas">
         <div
           v-if="sessionStore.notice"
-          class="px-10px py-8px bg-#fef3c7 text-#92400e text-12px border-b border-solid border-#fcd34d shrink-0"
+          class="px-12px py-8px bg-v2-warn-bg text-v2-warn text-12px border-b border-solid border-v2-warn-border shrink-0"
           data-testid="v2-shell-notice">
           {{ sessionStore.notice.message }}
         </div>
         <div
           v-if="quotaWarning"
-          class="px-10px py-8px bg-#fee2e2 text-#991b1b text-12px border-b border-solid border-#fca5a5 shrink-0"
+          class="px-12px py-8px bg-#fef2f2 text-v2-danger text-12px border-b border-solid border-#fecaca shrink-0"
           data-testid="v2-shell-quota-warning">
           {{ quotaWarning }}
         </div>
         <div
           v-if="incomingToast"
-          class="px-10px py-6px bg-#dbeafe text-#1e40af text-12px border-b border-solid border-#93c5fd shrink-0"
+          class="px-12px py-6px bg-v2-active text-v2-ai-ink text-12px border-b border-solid border-v2-ai-border shrink-0"
           data-testid="v2-shell-incoming-toast">
           新消息提醒：{{ incomingToast }}
         </div>
@@ -100,44 +132,48 @@
       </div>
 
       <template v-else>
-        <aside class="w-300px border-r border-solid border-#e5e7eb h-full min-h-0 flex flex-col shrink-0">
+        <aside class="w-268px box-border bg-v2-sidebar border-r border-solid border-v2-border h-full min-h-0 flex flex-col shrink-0">
           <div
             v-if="sessionStore.notice"
-            class="px-10px py-8px bg-#fef3c7 text-#92400e text-12px border-b border-solid border-#fcd34d"
+            class="px-12px py-8px bg-v2-warn-bg text-v2-warn text-12px border-b border-solid border-v2-warn-border"
             data-testid="v2-shell-notice">
             {{ sessionStore.notice.message }}
           </div>
           <div
             v-if="quotaWarning"
-            class="px-10px py-8px bg-#fee2e2 text-#991b1b text-12px border-b border-solid border-#fca5a5"
+            class="px-12px py-8px bg-#fef2f2 text-v2-danger text-12px border-b border-solid border-#fecaca"
             data-testid="v2-shell-quota-warning">
             {{ quotaWarning }}
           </div>
           <div
             v-if="incomingToast"
-            class="px-10px py-6px bg-#dbeafe text-#1e40af text-12px border-b border-solid border-#93c5fd"
+            class="px-12px py-6px bg-v2-active text-v2-ai-ink text-12px border-b border-solid border-v2-ai-border"
             data-testid="v2-shell-incoming-toast">
             新消息提醒：{{ incomingToast }}
           </div>
           <V2RoomList
-            v-if="activeTab === 'chat' || activeTab === 'groups'"
+            v-if="isChatTabActive"
             :rooms="chatStore.sortedRooms"
             :mode="activeTab === 'groups' ? 'groups' : 'all'"
             :active-room-id="chatStore.activeRoomId"
             :loading="chatStore.loadingRooms"
             :creating-group="creatingGroup"
             :create-group-error="createGroupError"
+            :bot-ids="ownedBotIds"
+            :pinned-bot="pinnedBotInfo"
+            :show-shortcut-hint="true"
             @select="handleSelectRoom"
             @refresh="chatStore.syncRooms()"
             @toggle-pin="handleTogglePin"
             @toggle-mute="handleToggleMute"
-            @create-group="handleCreateGroup" />
+            @create-group="handleCreateGroup"
+            @start-bot-direct="handleStartDirect" />
           <V2ContactsPane v-else-if="activeTab === 'contacts'" @start-direct="handleStartDirect" />
           <V2NotificationsPane v-else-if="activeTab === 'notifications'" />
           <V2ProfilePane v-else @logout="handleLogout" @password-changed="handlePasswordChanged" />
         </aside>
 
-        <main class="flex-1 h-full min-w-0 min-h-0 flex">
+        <main class="flex-1 h-full min-w-0 min-h-0 flex bg-v2-canvas">
           <div class="flex-1 min-w-0 h-full flex flex-col">
             <V2ChatPane
               :room="chatStore.activeRoom"
@@ -177,13 +213,16 @@
 </template>
 
 <script setup lang="ts">
+import { Bell, Bot, MessageSquare, Users } from 'lucide-vue-next'
+import { computed, watch } from 'vue'
 import V2BotManagementPanel from '@/components/V2BotManagementPanel.vue'
 import V2ChatPane from '@/components/V2ChatPane.vue'
 import V2ContactsPane from '@/components/V2ContactsPane.vue'
 import V2NotificationsPane from '@/components/V2NotificationsPane.vue'
 import V2ProfilePane from '@/components/V2ProfilePane.vue'
-import V2RoomList from '@/components/V2RoomList.vue'
+import V2RoomList, { type V2PinnedBotInfo } from '@/components/V2RoomList.vue'
 import V2RoomSettingsPanel from '@/components/V2RoomSettingsPanel.vue'
+import { useV2BotStore } from '@/core/stores/bot'
 import { useV2Shell } from '@/views/useV2Shell'
 
 const {
@@ -224,4 +263,43 @@ const {
   handleLogout,
   handlePasswordChanged
 } = useV2Shell()
+
+const botStore = useV2BotStore()
+
+watch(
+  () => sessionStore.isAuthenticated,
+  (authenticated) => {
+    if (authenticated && !botStore.botsLoaded && !botStore.loadingBots) {
+      void botStore.loadHostsAndBots().catch(() => {})
+    }
+  },
+  { immediate: true }
+)
+
+const isChatTabActive = computed(() => activeTab.value === 'chat' || activeTab.value === 'groups')
+
+const currentUserName = computed(
+  () => sessionStore.currentAccount?.displayName || sessionStore.currentAccount?.username || '我'
+)
+const currentUserInitial = computed(() => currentUserName.value.slice(0, 1).toUpperCase())
+const currentAvatarUrl = computed(() => {
+  try {
+    return sessionStore.currentAvatarDisplayUrl
+  } catch {
+    return null
+  }
+})
+const profileTitle = computed(() => `账号与设置 — ${currentUserName.value}`)
+
+const pinnedBotInfo = computed<V2PinnedBotInfo | null>(() => {
+  const firstBot = botStore.enabledBots[0]
+  if (!firstBot) return null
+  const host = botStore.hosts.find((item) => item.hostId === firstBot.hostId)
+  return {
+    botId: firstBot.botId,
+    displayName: firstBot.displayName,
+    avatarUrl: firstBot.avatarUrl,
+    hostOnline: Boolean(host?.online)
+  }
+})
 </script>
