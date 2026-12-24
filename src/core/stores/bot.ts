@@ -574,8 +574,8 @@ export const useV2BotStore = defineStore(
           doneVersionByRoom.set(roomId, roomDone)
         }
         const incomingV = parseSeqBigInt(doneVersion)
-        const existingV = roomDone.get(key) ?? 0n
-        if (incomingV > existingV) {
+        const existingV = roomDone.get(key)
+        if (existingV === undefined || incomingV > existingV) {
           roomDone.set(key, incomingV)
         }
       }
@@ -667,6 +667,9 @@ export const useV2BotStore = defineStore(
       if (!payload) return
 
       const innerKey = makeTaskKey(payload.triggerMessageId, payload.botId)
+      if (doneVersionByRoom.get(payload.roomId)?.has(innerKey)) {
+        return
+      }
       const existingTask = tasksByRoom.value[payload.roomId]?.[innerKey]
       if (existingTask && isProgressTerminalState(existingTask.state)) {
         return

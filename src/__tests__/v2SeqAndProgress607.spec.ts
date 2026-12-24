@@ -373,7 +373,10 @@ describe('v2 #607 seq gap compatibility, chat.run.progress temporary bubble & HT
     })
     expect(botStore.getRunProgressForRoom('rm_group_01')).toHaveLength(0)
 
-    // 3b) chat.run.status DONE destroys bubble for non-triggerer group members
+    // 3b) chat.run.status DONE destroys bubble for non-triggerer group members (no tasksByRoom / no prior BUSY)
+    // and blocks any late out-of-order chat.run.progress from resurrecting the bubble
+    expect(botStore.tasksByRoom.rm_group_01?.['msg_t_group::bot_beta']).toBeUndefined()
+    expect(botStore.busyByRoom.rm_group_01?.['msg_t_group::bot_beta']).toBeUndefined()
     platform.controls.simulateIncomingFrame({
       v: 2,
       type: 'chat.run.progress',
@@ -397,6 +400,19 @@ describe('v2 #607 seq gap compatibility, chat.run.progress temporary bubble & HT
         targetBotId: 'bot_beta',
         state: 'DONE',
         version: '3'
+      }
+    })
+    expect(botStore.getRunProgressForRoom('rm_group_01')).toHaveLength(0)
+
+    platform.controls.simulateIncomingFrame({
+      v: 2,
+      type: 'chat.run.progress',
+      payload: {
+        roomId: 'rm_group_01',
+        triggerMessageId: 'msg_t_group',
+        botId: 'bot_beta',
+        chunkSeq: 2,
+        text: 'Late out-of-order chunk after DONE'
       }
     })
     expect(botStore.getRunProgressForRoom('rm_group_01')).toHaveLength(0)
@@ -524,6 +540,7 @@ describe('v2 #607 seq gap compatibility, chat.run.progress temporary bubble & HT
 
   it('4) computes accurate unread count across +1000 cold-init seq jump & single-slot rollback gaps, and preserves local history on historyStartSeq: null', async () => {
     // 4a) Redis +1000 cold-init jump: readSeq=10, messages=[10, 1011(bob), 1012(alice), 1013(bob)], roomLastSeq=1013
+    // When authoritative GET /messages covers roomLastSeq and minLocalSeq <= read, exact localUnreadNonSelf is returned
     const jumpedMessages = mergeRoomMessages(
       [makeLocalMessage('rm_gap', 10, 'usr_bob_02', 'before-jump')],
       [
@@ -541,7 +558,8 @@ describe('v2 #607 seq gap compatibility, chat.run.progress temporary bubble & HT
         roomLastSeq: '1013',
         currentUserId: 'usr_alice_01',
         serverUnreadCount: 3,
-        hasMoreHistory: true
+        hasMoreHistory: true,
+        authoritativeTailSeq: '1013'
       })
     ).toBe(2)
 
@@ -558,11 +576,26 @@ describe('v2 #607 seq gap compatibility, chat.run.progress temporary bubble & HT
         readSeq: '50',
         roomLastSeq: '55',
         currentUserId: 'usr_alice_01',
-        serverUnreadCount: 4
+        serverUnreadCount: 4,
+        hasMoreHistory: false,
+        authoritativeTailSeq: '55'
       })
     ).toBe(2)
 
-    // 4c) Combined +1000 jump + single-slot rollback hole + blocked sender
+    // Unopened room (hasMoreHistory: undefined) MUST NOT treat read boundary as covered unless minLocalSeq <= read
+    expect(
+      computeRoomUnreadCount({
+        messages: rollbackHoleMessages,
+        readSeq: '50',
+        roomLastSeq: '55',
+        currentUserId: 'usr_alice_01',
+        serverUnreadCount: 4,
+        hasMoreHistory: undefined,
+        authoritativeTailSeq: '55'
+      })
+    ).toBe(4)
+
+    // 4c) Combined +1000 jump + single-slot rollback hole + blocked sender (authoritative tail + minLocalSeq <= read)
     const combinedMessages = [
       makeLocalMessage('rm_gap', 10, 'usr_alice_01', 'm10'),
       makeLocalMessage('rm_gap', 1011, 'usr_bob_02', 'm1011'),
@@ -576,11 +609,31 @@ describe('v2 #607 seq gap compatibility, chat.run.progress temporary bubble & HT
         roomLastSeq: '1014',
         currentUserId: 'usr_alice_01',
         serverUnreadCount: 3,
-        blockedUserIds: ['usr_charlie_03']
+        blockedUserIds: ['usr_charlie_03'],
+        authoritativeTailSeq: '1014'
       })
     ).toBe(1)
 
-    // 4d) Offline gap (local missing real messages that server counts) still never underestimates
+    // 4d) Background offline gap + self/blocked messages MUST NOT underestimate or zero out serverUnreadCount
+    const backgroundGapWithSelfAndBlocked = [
+      makeLocalMessage('rm_gap', 10, 'usr_alice_01', 'm10'),
+      makeLocalMessage('rm_gap', 51, 'usr_alice_01', 'self-other-device-51'),
+      makeLocalMessage('rm_gap', 52, 'usr_charlie_03', 'blocked-52'),
+      makeLocalMessage('rm_gap', 55, 'usr_alice_01', 'self-other-device-55')
+    ]
+    expect(
+      computeRoomUnreadCount({
+        messages: backgroundGapWithSelfAndBlocked,
+        readSeq: '10',
+        roomLastSeq: '55',
+        currentUserId: 'usr_alice_01',
+        serverUnreadCount: 3,
+        hasMoreHistory: undefined,
+        blockedUserIds: ['usr_charlie_03']
+      })
+    ).toBe(3)
+
+    // Offline gap (local missing real messages that server counts) still never underestimates
     const offlineGapMessages = [
       makeLocalMessage('rm_gap', 1, 'usr_bob_02', 'm1'),
       makeLocalMessage('rm_gap', 51, 'usr_bob_02', 'm51')
@@ -661,6 +714,15 @@ describe('v2 #607 seq gap compatibility, chat.run.progress temporary bubble & HT
     expect(chatStore.activeTimeline.map((m) => m.seq)).toEqual(['9', '10', '1011', '1012', '1013'])
     expect(chatStore.getEffectiveBlockedUserIds('rm_fallback')).toEqual([])
     expect(await platform.storage.listRoomMessages({ roomId: 'rm_fallback', limit: 50 }, epoch)).toHaveLength(5)
+    // Authoritative GET /messages covered roomLastSeq=1013 with read boundary covered -> exact unread (1011, 1012, 1013 = 3)
+    expect(chatStore.sortedRooms.find((r) => r.roomId === 'rm_fallback')?.unreadCount).toBe(3)
+    // Disconnect clears authoritative tail so unopened/stale rooms fall back conservatively
+    await platform.ws.disconnect('network_drop')
+    chatStore.roomsById.rm_fallback = {
+      ...chatStore.roomsById.rm_fallback,
+      serverUnreadCount: 5
+    }
+    expect(chatStore.sortedRooms.find((r) => r.roomId === 'rm_fallback')?.unreadCount).toBe(5)
   })
 
   it('5) surfaces retryable failure prompt when ordinary POST /messages returns HTTP 503 (never swallowed or stuck pending)', async () => {
@@ -689,7 +751,12 @@ describe('v2 #607 seq gap compatibility, chat.run.progress temporary bubble & HT
         const body = req.body as { clientMessageId: string; body: { text: string } }
         sentClientIds.push(body.clientMessageId)
         if (fail503) {
-          throw new V2HttpError(503, 'SERVICE_UNAVAILABLE', 'MQ SEND_OK timeout; slot rolled back', 'req-mq-503')
+          throw new V2HttpError(
+            503,
+            'MESSAGE_DELIVERY_UNAVAILABLE',
+            'MQ SEND_OK timeout; slot rolled back',
+            'req-mq-503'
+          )
         }
         const committed = makeServerMessage('rm_group_01', 12, 'usr_alice_01', body.body.text, {
           messageId: 'm_retry_ok_12',
@@ -715,14 +782,14 @@ describe('v2 #607 seq gap compatibility, chat.run.progress temporary bubble & HT
 
     await expect(chatStore.sendTextMessage('rm_group_01', 'Hello MQ 503')).rejects.toMatchObject({
       status: 503,
-      code: 'SERVICE_UNAVAILABLE'
+      code: 'MESSAGE_DELIVERY_UNAVAILABLE'
     })
 
     // Outbox transitions cleanly to FAILED (never stuck SENDING) with retryable code
     const outbox = chatStore.outboxByRoom.rm_group_01
     expect(outbox).toHaveLength(1)
     expect(outbox[0].status).toBe('FAILED')
-    expect(outbox[0].errorCode).toBe('SERVICE_UNAVAILABLE')
+    expect(outbox[0].errorCode).toBe('MESSAGE_DELIVERY_UNAVAILABLE')
 
     // V2ChatPane renders clear red failure prompt + Retry button
     const retryEvents: string[] = []
@@ -733,7 +800,7 @@ describe('v2 #607 seq gap compatibility, chat.run.progress temporary bubble & HT
         hasMore: false,
         loadingHistory: false,
         currentUserId: 'usr_alice_01',
-        sendError: '消息发送暂不可用，请点击重试 (503 SERVICE_UNAVAILABLE)'
+        sendError: '消息发送暂不可用，请点击重试 (503 MESSAGE_DELIVERY_UNAVAILABLE)'
       },
       attrs: {
         onRetry: (cid: string) => retryEvents.push(cid)
@@ -741,8 +808,8 @@ describe('v2 #607 seq gap compatibility, chat.run.progress temporary bubble & HT
     })
 
     expect(wrapper.find('[data-testid="v2-msg-status-sending"]').exists()).toBe(false)
-    expect(wrapper.get('[data-testid="v2-msg-status-failed"]').text()).toContain('503 SERVICE_UNAVAILABLE')
-    expect(wrapper.get('[data-testid="v2-chat-send-error"]').text()).toContain('503 SERVICE_UNAVAILABLE')
+    expect(wrapper.get('[data-testid="v2-msg-status-failed"]').text()).toContain('503 MESSAGE_DELIVERY_UNAVAILABLE')
+    expect(wrapper.get('[data-testid="v2-chat-send-error"]').text()).toContain('503 MESSAGE_DELIVERY_UNAVAILABLE')
     const retryBtn = wrapper.get(`[data-testid="v2-msg-retry-${outbox[0].clientMessageId}"]`)
     await retryBtn.trigger('click')
     expect(retryEvents).toEqual([outbox[0].clientMessageId])

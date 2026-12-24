@@ -147,6 +147,8 @@ export const useV2ChatStore = defineStore(
     const readPositionsByRoom = ref<Record<string, LocalReadPositionRecord>>({})
     const hasMoreByRoom = ref<Record<string, boolean>>({})
     const reachedHistoryStartByRoom = ref<Record<string, boolean>>({})
+    // 仅通过 GET /messages 最新页（无 beforeSeq）权威覆盖的尾部 seq，断连/重连/驱逐/重置时清空
+    const authoritativeHistoryTailSeqByRoom = ref<Record<string, string>>({})
     const loadingRooms = ref(false)
     const loadingMessagesByRoom = ref<Record<string, boolean>>({})
     const membersByRoom = ref<Record<string, RoomMemberDto[]>>({})
@@ -425,6 +427,7 @@ export const useV2ChatStore = defineStore(
           currentUserId,
           serverUnreadCount: room.serverUnreadCount,
           hasMoreHistory: reachedHistoryStartByRoom.value[room.roomId] ? false : hasMoreByRoom.value[room.roomId],
+          authoritativeTailSeq: authoritativeHistoryTailSeqByRoom.value[room.roomId] ?? null,
           blockedUserIds: blockedSet,
           hiddenMessageIds: hiddenMsgIds,
           directPeerUserId: room.roomType === 'DIRECT' ? room.peerUserId : null,
@@ -746,6 +749,12 @@ export const useV2ChatStore = defineStore(
       const nextReached = { ...reachedHistoryStartByRoom.value }
       delete nextReached[roomId]
       reachedHistoryStartByRoom.value = nextReached
+
+      if (authoritativeHistoryTailSeqByRoom.value[roomId]) {
+        const nextTail = { ...authoritativeHistoryTailSeqByRoom.value }
+        delete nextTail[roomId]
+        authoritativeHistoryTailSeqByRoom.value = nextTail
+      }
 
       const nextLoadingMessages = { ...loadingMessagesByRoom.value }
       delete nextLoadingMessages[roomId]
@@ -1185,6 +1194,18 @@ export const useV2ChatStore = defineStore(
             hasMoreByRoom.value = {
               ...hasMoreByRoom.value,
               [roomId]: true
+            }
+          }
+
+          if (!options.beforeSeq) {
+            const latestIncomingSeq = incoming.length > 0 ? incoming[incoming.length - 1].seq : '0'
+            const pageTailSeq = maxSeq(resp.data.roomLastSeq || '0', latestIncomingSeq)
+            if (parseSeqBigInt(pageTailSeq) > 0n) {
+              const prevTail = authoritativeHistoryTailSeqByRoom.value[roomId]
+              authoritativeHistoryTailSeqByRoom.value = {
+                ...authoritativeHistoryTailSeqByRoom.value,
+                [roomId]: prevTail ? maxSeq(prevTail, pageTailSeq) : pageTailSeq
+              }
             }
           }
 
@@ -2313,7 +2334,14 @@ export const useV2ChatStore = defineStore(
       await ctx.platform.storage.upsertRooms([updated], epoch).catch(() => {})
     }
 
+    const clearAuthoritativeHistoryTails = (): void => {
+      if (Object.keys(authoritativeHistoryTailSeqByRoom.value).length > 0) {
+        authoritativeHistoryTailSeqByRoom.value = {}
+      }
+    }
+
     const resyncAfterReconnect = async (epoch: number): Promise<void> => {
+      clearAuthoritativeHistoryTails()
       await syncRooms(epoch)
       const ctx = getV2CoreContext()
       if (!ctx.platform.sessionEpoch.isCurrent(epoch)) return
@@ -2343,6 +2371,7 @@ export const useV2ChatStore = defineStore(
       readPositionsByRoom.value = {}
       hasMoreByRoom.value = {}
       reachedHistoryStartByRoom.value = {}
+      authoritativeHistoryTailSeqByRoom.value = {}
       loadingRooms.value = false
       loadingMessagesByRoom.value = {}
       membersByRoom.value = {}
@@ -2407,6 +2436,7 @@ export const useV2ChatStore = defineStore(
       handleReadUpdated,
       handleRoomsChanged,
       updateRoomPreferences,
+      clearAuthoritativeHistoryTails,
       resyncAfterReconnect,
       reset
     }

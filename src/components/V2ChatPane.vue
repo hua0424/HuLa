@@ -1356,6 +1356,7 @@ const formatOutboxError = (errorCode: string | null): string => {
   if (errorCode === 'SEND_IN_PROGRESS') return '消息正在处理中，请稍后重试 (503 SEND_IN_PROGRESS)'
   if (errorCode === 'MESSAGE_CACHE_UNAVAILABLE') return '消息缓存暂不可用，请稍后重试 (503 MESSAGE_CACHE_UNAVAILABLE)'
   if (
+    errorCode === 'MESSAGE_DELIVERY_UNAVAILABLE' ||
     errorCode === 'SERVICE_UNAVAILABLE' ||
     errorCode === 'MQ_SEND_FAILED' ||
     errorCode === 'MESSAGE_PUBLISH_FAILED' ||
