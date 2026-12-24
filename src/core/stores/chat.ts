@@ -147,6 +147,8 @@ export const useV2ChatStore = defineStore(
     const readPositionsByRoom = ref<Record<string, LocalReadPositionRecord>>({})
     const hasMoreByRoom = ref<Record<string, boolean>>({})
     const reachedHistoryStartByRoom = ref<Record<string, boolean>>({})
+    // 仅通过 GET /messages 最新页（无 beforeSeq）记录的权威覆盖区间 [startSeq, tailSeq]，断连/重连/驱逐/重置时清空
+    const authoritativeHistoryCoverageByRoom = ref<Record<string, { startSeq: string; tailSeq: string }>>({})
     const loadingRooms = ref(false)
     const loadingMessagesByRoom = ref<Record<string, boolean>>({})
     const membersByRoom = ref<Record<string, RoomMemberDto[]>>({})
@@ -425,6 +427,7 @@ export const useV2ChatStore = defineStore(
           currentUserId,
           serverUnreadCount: room.serverUnreadCount,
           hasMoreHistory: reachedHistoryStartByRoom.value[room.roomId] ? false : hasMoreByRoom.value[room.roomId],
+          authoritativeCoverage: authoritativeHistoryCoverageByRoom.value[room.roomId] ?? null,
           blockedUserIds: blockedSet,
           hiddenMessageIds: hiddenMsgIds,
           directPeerUserId: room.roomType === 'DIRECT' ? room.peerUserId : null,
@@ -746,6 +749,12 @@ export const useV2ChatStore = defineStore(
       const nextReached = { ...reachedHistoryStartByRoom.value }
       delete nextReached[roomId]
       reachedHistoryStartByRoom.value = nextReached
+
+      if (authoritativeHistoryCoverageByRoom.value[roomId]) {
+        const nextCoverage = { ...authoritativeHistoryCoverageByRoom.value }
+        delete nextCoverage[roomId]
+        authoritativeHistoryCoverageByRoom.value = nextCoverage
+      }
 
       const nextLoadingMessages = { ...loadingMessagesByRoom.value }
       delete nextLoadingMessages[roomId]
@@ -1104,6 +1113,7 @@ export const useV2ChatStore = defineStore(
           if (!ctx.platform.sessionEpoch.isCurrent(epoch) || getRoomLifecycleGen(roomId) !== capturedLifecycleGen) {
             return { messages: [], hasMore: false }
           }
+          useV2BotStore().clearRunProgressForMessages(roomId, incoming)
           if (!options.beforeSeq) {
             const botStore = useV2BotStore()
             botStore.hydrateRoomActiveRuns(roomId, resp.data.memberEpoch, resp.data.activeRuns ?? [], epoch)
@@ -1184,6 +1194,40 @@ export const useV2ChatStore = defineStore(
             hasMoreByRoom.value = {
               ...hasMoreByRoom.value,
               [roomId]: true
+            }
+          }
+
+          if (!options.beforeSeq) {
+            let maxIncomingSeq = '0'
+            for (const msg of incoming) {
+              maxIncomingSeq = maxSeq(maxIncomingSeq, msg.seq)
+            }
+            const pageTailSeq = maxSeq(resp.data.roomLastSeq || '0', maxIncomingSeq)
+            let pageStartSeq: string | null = null
+            if (!resp.data.hasMore) {
+              if (parseSeqBigInt(pageTailSeq) > 0n) {
+                pageStartSeq = '0'
+              }
+            } else if (incoming.length > 0) {
+              pageStartSeq = minSeq(incoming)
+            }
+
+            if (pageStartSeq !== null && parseSeqBigInt(pageTailSeq) > 0n) {
+              const prev = authoritativeHistoryCoverageByRoom.value[roomId]
+              const mergedCoverage =
+                prev && parseSeqBigInt(pageStartSeq) <= parseSeqBigInt(prev.tailSeq)
+                  ? {
+                      startSeq: compareSeq(prev.startSeq, pageStartSeq) <= 0 ? prev.startSeq : pageStartSeq,
+                      tailSeq: maxSeq(prev.tailSeq, pageTailSeq)
+                    }
+                  : {
+                      startSeq: pageStartSeq,
+                      tailSeq: pageTailSeq
+                    }
+              authoritativeHistoryCoverageByRoom.value = {
+                ...authoritativeHistoryCoverageByRoom.value,
+                [roomId]: mergedCoverage
+              }
             }
           }
 
@@ -2013,6 +2057,7 @@ export const useV2ChatStore = defineStore(
       )
       if (!ctx.platform.sessionEpoch.isCurrent(epoch) || getRoomLifecycleGen(payload.roomId) !== capturedLifecycleGen)
         return
+      useV2BotStore().clearRunProgressForMessages(payload.roomId, [localMsg])
 
       const existingRoom = roomsById.value[payload.roomId]
       if (!existingRoom) {
@@ -2311,7 +2356,14 @@ export const useV2ChatStore = defineStore(
       await ctx.platform.storage.upsertRooms([updated], epoch).catch(() => {})
     }
 
+    const clearAuthoritativeHistoryCoverage = (): void => {
+      if (Object.keys(authoritativeHistoryCoverageByRoom.value).length > 0) {
+        authoritativeHistoryCoverageByRoom.value = {}
+      }
+    }
+
     const resyncAfterReconnect = async (epoch: number): Promise<void> => {
+      clearAuthoritativeHistoryCoverage()
       await syncRooms(epoch)
       const ctx = getV2CoreContext()
       if (!ctx.platform.sessionEpoch.isCurrent(epoch)) return
@@ -2341,6 +2393,7 @@ export const useV2ChatStore = defineStore(
       readPositionsByRoom.value = {}
       hasMoreByRoom.value = {}
       reachedHistoryStartByRoom.value = {}
+      authoritativeHistoryCoverageByRoom.value = {}
       loadingRooms.value = false
       loadingMessagesByRoom.value = {}
       membersByRoom.value = {}
@@ -2405,6 +2458,7 @@ export const useV2ChatStore = defineStore(
       handleReadUpdated,
       handleRoomsChanged,
       updateRoomPreferences,
+      clearAuthoritativeHistoryCoverage,
       resyncAfterReconnect,
       reset
     }

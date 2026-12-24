@@ -20,11 +20,14 @@ import {
   type HostRotateSecretResponseDto,
   type HostScanResponseDto,
   type HostSummary,
+  isBotAccount,
   isBotRunningState,
-  isBotTerminalState
+  isBotTerminalState,
+  parseChatRunProgressPayload
 } from '@/core/types'
 import type { PickedFile } from '@/platform/contracts/file'
 import { SessionEpochStaleError, V2HttpError } from '@/platform/contracts/http'
+import type { LocalMessageRecord } from '@/platform/contracts/storage'
 
 export const HANDOVER_UNCONFIRMED_MS = 5_000
 export const BOT_STATUS_POLL_INTERVAL_MS = 60_000
@@ -55,6 +58,19 @@ export interface V2RoomBusyEntry {
   state: 'BUSY'
   version: string
   memberEpoch: string
+}
+
+/**
+ * 纯内存临时分段进展投影（四不原则：不占 seq、不落盘、不入历史数组、不发 ACK）。
+ */
+export interface V2RunProgressEntry {
+  key: string
+  roomId: string
+  triggerMessageId: string
+  botId: string
+  chunkSeq: number
+  text: string
+  firstSeenOrder: number
 }
 
 export interface V2IssuedHostSecret {
@@ -94,6 +110,10 @@ export function resolveHistorySessionRoomKey(session: BotHistorySessionDto): str
 
 function makeTaskKey(messageId: string, targetBotId: string): string {
   return `${messageId}::${targetBotId}`
+}
+
+function isProgressTerminalState(state: string): boolean {
+  return isBotTerminalState(state) || state === 'DONE' || state === 'TIMED_OUT'
 }
 
 function nonTerminalStateRank(state: BotTaskState): number {
@@ -334,6 +354,8 @@ export const useV2BotStore = defineStore(
     const tasksByRoom = ref<Record<string, Record<string, V2BotTaskEntry>>>({})
     // === 每房间公开忙碌态（绝不含 runId / deliveryId） ===
     const busyByRoom = ref<Record<string, Record<string, V2RoomBusyEntry>>>({})
+    // === 每房间纯内存临时分段进展（按 triggerMessageId::botId 索引，绝不落盘） ===
+    const runProgressByRoom = ref<Record<string, Record<string, V2RunProgressEntry>>>({})
 
     let hostsOpGen = 0
     let botsOpGen = 0
@@ -341,6 +363,7 @@ export const useV2BotStore = defineStore(
     let historyTurnsGen = 0
     let globalTaskUpdateSeq = 0
     let statusRequestSeq = 0
+    let progressOrderSeq = 0
     const modelsReqGenByKey = new Map<string, number>()
 
     const roomFenceGenByRoom = new Map<string, number>()
@@ -521,6 +544,11 @@ export const useV2BotStore = defineStore(
         delete next[roomId]
         busyByRoom.value = next
       }
+      if (runProgressByRoom.value[roomId]) {
+        const next = { ...runProgressByRoom.value }
+        delete next[roomId]
+        runProgressByRoom.value = next
+      }
       doneVersionByRoom.delete(roomId)
 
       if (selectedHistoryRoomKey.value) {
@@ -546,8 +574,8 @@ export const useV2BotStore = defineStore(
           doneVersionByRoom.set(roomId, roomDone)
         }
         const incomingV = parseSeqBigInt(doneVersion)
-        const existingV = roomDone.get(key) ?? 0n
-        if (incomingV > existingV) {
+        const existingV = roomDone.get(key)
+        if (existingV === undefined || incomingV > existingV) {
           roomDone.set(key, incomingV)
         }
       }
@@ -563,6 +591,117 @@ export const useV2BotStore = defineStore(
         busyByRoom.value = {
           ...busyByRoom.value,
           [roomId]: nextRoomBusy
+        }
+      }
+    }
+
+    const clearRunProgressEntry = (roomId: string, triggerMessageId: string, botId: string): void => {
+      const roomEntries = runProgressByRoom.value[roomId]
+      if (!roomEntries) return
+      const key = makeTaskKey(triggerMessageId, botId)
+      if (!roomEntries[key]) return
+      const nextRoom = { ...roomEntries }
+      delete nextRoom[key]
+      if (Object.keys(nextRoom).length === 0) {
+        const nextAll = { ...runProgressByRoom.value }
+        delete nextAll[roomId]
+        runProgressByRoom.value = nextAll
+      } else {
+        runProgressByRoom.value = {
+          ...runProgressByRoom.value,
+          [roomId]: nextRoom
+        }
+      }
+    }
+
+    const clearRunProgressForBotInRoom = (roomId: string, botId: string): void => {
+      const roomEntries = runProgressByRoom.value[roomId]
+      if (!roomEntries) return
+      let changed = false
+      const nextRoom: Record<string, V2RunProgressEntry> = {}
+      for (const [k, entry] of Object.entries(roomEntries)) {
+        if (entry.botId === botId) {
+          changed = true
+        } else {
+          nextRoom[k] = entry
+        }
+      }
+      if (!changed) return
+      if (Object.keys(nextRoom).length === 0) {
+        const nextAll = { ...runProgressByRoom.value }
+        delete nextAll[roomId]
+        runProgressByRoom.value = nextAll
+      } else {
+        runProgressByRoom.value = {
+          ...runProgressByRoom.value,
+          [roomId]: nextRoom
+        }
+      }
+    }
+
+    const clearRunProgressForMessages = (
+      roomId: string,
+      messages: ReadonlyArray<Pick<LocalMessageRecord, 'senderId' | 'senderType' | 'inReplyTo'>>
+    ): void => {
+      if (!runProgressByRoom.value[roomId] || messages.length === 0) return
+      for (const msg of messages) {
+        if (!runProgressByRoom.value[roomId]) break
+        if (msg.inReplyTo) {
+          clearRunProgressEntry(roomId, msg.inReplyTo, msg.senderId)
+        } else if (isBotAccount({ id: msg.senderId, accountType: msg.senderType })) {
+          clearRunProgressForBotInRoom(roomId, msg.senderId)
+        }
+      }
+    }
+
+    const clearAllRunProgress = (): void => {
+      if (Object.keys(runProgressByRoom.value).length > 0) {
+        runProgressByRoom.value = {}
+      }
+    }
+
+    const handleRunProgressFrame = (rawPayload: unknown, epoch: number): void => {
+      const ctx = getV2CoreContext()
+      if (!ctx.platform.sessionEpoch.isCurrent(epoch) || !getCurrentAccountId()) return
+      const payload = parseChatRunProgressPayload(rawPayload)
+      if (!payload) return
+
+      const innerKey = makeTaskKey(payload.triggerMessageId, payload.botId)
+      if (doneVersionByRoom.get(payload.roomId)?.has(innerKey)) {
+        return
+      }
+      const existingTask = tasksByRoom.value[payload.roomId]?.[innerKey]
+      if (existingTask && isProgressTerminalState(existingTask.state)) {
+        return
+      }
+      const existingFormalReply = (useV2ChatStore().messagesByRoom[payload.roomId] ?? []).some(
+        (m) => m.senderId === payload.botId && m.inReplyTo === payload.triggerMessageId
+      )
+      if (existingFormalReply) {
+        return
+      }
+
+      const roomEntries = runProgressByRoom.value[payload.roomId] ?? {}
+      const existing = roomEntries[innerKey]
+      if (existing && payload.chunkSeq <= existing.chunkSeq) {
+        return
+      }
+
+      const entry: V2RunProgressEntry = {
+        key: `${payload.roomId}::${innerKey}`,
+        roomId: payload.roomId,
+        triggerMessageId: payload.triggerMessageId,
+        botId: payload.botId,
+        chunkSeq: payload.chunkSeq,
+        text: payload.text,
+        firstSeenOrder: existing ? existing.firstSeenOrder : ++progressOrderSeq
+      }
+
+      runProgressByRoom.value = {
+        ...runProgressByRoom.value,
+        [payload.roomId]: {
+          ...roomEntries,
+          [innerKey]: entry
         }
       }
     }
@@ -585,6 +724,9 @@ export const useV2BotStore = defineStore(
         }
       }
       removeBusyEntry(roomId, key)
+      if (target) {
+        clearRunProgressEntry(roomId, target.messageId, target.targetBotId)
+      }
     }
 
     const upsertBusyEntry = (
@@ -758,8 +900,9 @@ export const useV2BotStore = defineStore(
         }
       }
 
-      if (isBotTerminalState(nextEntry.state)) {
+      if (isProgressTerminalState(nextEntry.state)) {
         removeBusyEntry(roomId, key, nextEntry.version)
+        clearRunProgressEntry(roomId, nextEntry.messageId, nextEntry.targetBotId)
       } else if (isBotRunningState(nextEntry.state) && !nextEntry.temporarilyPaused) {
         upsertBusyEntry(roomId, memberEpoch, nextEntry.messageId, nextEntry.targetBotId, nextEntry.version)
       }
@@ -1513,6 +1656,7 @@ export const useV2BotStore = defineStore(
       const key = makeTaskKey(payload.messageId, payload.targetBotId)
       if (payload.state === 'DONE') {
         removeBusyEntry(payload.roomId, key, payload.version || '1')
+        clearRunProgressEntry(payload.roomId, payload.messageId, payload.targetBotId)
         return
       }
       if (payload.state === 'BUSY') {
@@ -1961,6 +2105,15 @@ export const useV2BotStore = defineStore(
       return Object.values(roomBusy).sort((a, b) => a.targetBotId.localeCompare(b.targetBotId))
     }
 
+    const getRunProgressForRoom = (roomId: string | null): V2RunProgressEntry[] => {
+      if (!roomId) return []
+      const roomEntries = runProgressByRoom.value[roomId]
+      if (!roomEntries) return []
+      return Object.values(roomEntries).sort(
+        (a, b) => a.firstSeenOrder - b.firstSeenOrder || a.key.localeCompare(b.key)
+      )
+    }
+
     const reset = () => {
       stopRoomTaskPolling()
       hostsOpGen += 1
@@ -1968,6 +2121,7 @@ export const useV2BotStore = defineStore(
       historySessionsGen += 1
       historyTurnsGen += 1
       statusRequestSeq += 1
+      progressOrderSeq = 0
       modelsReqGenByKey.clear()
       roomFenceGenByRoom.clear()
       minAcceptedMemberEpochByRoom.clear()
@@ -1997,6 +2151,7 @@ export const useV2BotStore = defineStore(
 
       tasksByRoom.value = {}
       busyByRoom.value = {}
+      runProgressByRoom.value = {}
     }
 
     registerV2EpochResetHandler(reset)
@@ -2033,6 +2188,7 @@ export const useV2BotStore = defineStore(
       historyTurnsError,
       tasksByRoom,
       busyByRoom,
+      runProgressByRoom,
       selectHost,
       loadHosts,
       createHost,
@@ -2056,6 +2212,9 @@ export const useV2BotStore = defineStore(
       hydrateRoomActiveRuns,
       handleTaskUpdatedFrame,
       handleRunStatusFrame,
+      handleRunProgressFrame,
+      clearRunProgressForMessages,
+      clearAllRunProgress,
       syncRoomTaskStatuses,
       calibrateRoomPendingTasks,
       calibrateActiveRoomTasks,
@@ -2064,6 +2223,7 @@ export const useV2BotStore = defineStore(
       refreshTaskRun,
       getTasksByMessageForRoom,
       getBusyRunsForRoom,
+      getRunProgressForRoom,
       reset
     }
   },

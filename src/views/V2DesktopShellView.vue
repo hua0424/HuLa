@@ -142,7 +142,8 @@
 
       <!-- 主聊天工作台（268px 侧栏 + 1fr 消息画布 + 按需 320px 右抽屉） -->
       <template v-else>
-        <aside class="w-268px box-border bg-v2-sidebar border-r border-solid border-v2-border h-full min-h-0 flex flex-col shrink-0">
+        <aside
+          class="w-268px box-border bg-v2-sidebar border-r border-solid border-v2-border h-full min-h-0 flex flex-col shrink-0">
           <div
             v-if="sessionStore.notice"
             class="px-12px py-8px bg-v2-warn-bg text-v2-warn text-12px border-b border-solid border-v2-warn-border"
@@ -195,6 +196,7 @@
               :in-flight-uploads="allInFlightUploads"
               :tasks-by-message-id="activeRoomTasksByMessage"
               :busy-runs="activeRoomBusyRuns"
+              :run-progress="activeRoomRunProgress"
               :bot-mode="chatStore.botMode"
               :bot-ids="ownedBotIds"
               @send="handleSend"
@@ -281,6 +283,7 @@ const {
   activeRoomBlockedUserIds,
   activeRoomTasksByMessage,
   activeRoomBusyRuns,
+  activeRoomRunProgress,
   ownedBotIds,
   usersByIdWithSelf,
   handleSelectRoom,

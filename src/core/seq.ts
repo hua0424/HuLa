@@ -350,11 +350,13 @@ export function resolveVisibleRoomPreviewText(params: {
 }
 
 /**
- * 本地优先未读数计算（01-architecture §4.5 + P1-4 离线空洞兜底）：
+ * 本地优先未读数计算（01-architecture §4.5 + #607 跳号兼容）：
  * - 若 readSeq >= roomLastSeq，未读数恒为 0
- * - 仅当本地已持久化的 (readSeq, roomLastSeq] 区间连续无空洞（从 readSeq+1 连续递增到 roomLastSeq）时，
- *   直接按本机非本人且未被屏蔽的可见消息条数作为精确未读数
- * - 若存在离线空洞（例如本地仅有 [1..10, 51] 而缺失 11..50）或尾部未覆盖，回退 `max(localUnreadNonSelf, serverUnreadCount)`，绝不低估未读
+ * - 仅在无离线空洞可被证伪时，才允许以本机去重后的非本人且未屏蔽/隐藏可见消息数覆盖更高的 serverUnreadCount：
+ *   1) 本地 (readSeq, roomLastSeq] 区间严格连续覆盖 readSeq+1..roomLastSeq；或
+ *   2) 已通过 GET /messages 最新页记录权威连续覆盖区间 authoritativeCoverage，
+ *      且 authoritativeCoverage.tailSeq >= roomLastSeq 且 authoritativeCoverage.startSeq <= readSeq
+ * - 其余场景保守回退 max(localUnreadNonSelf, serverUnreadCount)，绝不低估或归零真实未读
  */
 export function computeRoomUnreadCount(params: {
   messages: LocalMessageRecord[]
@@ -363,6 +365,7 @@ export function computeRoomUnreadCount(params: {
   currentUserId: string
   serverUnreadCount: number
   hasMoreHistory?: boolean
+  authoritativeCoverage?: { startSeq: string; tailSeq: string } | null
   blockedUserIds?: ReadonlySet<string> | readonly string[]
   hiddenMessageIds?: ReadonlySet<string> | readonly string[]
   directPeerUserId?: string | null
@@ -382,18 +385,24 @@ export function computeRoomUnreadCount(params: {
     return 0
   }
 
+  const safeServerUnread = Math.max(0, Math.trunc(params.serverUnreadCount))
   const boundedMessages = filterMessagesAfterJoinBoundary(params.messages, params.joinAfterSeq)
   if (boundedMessages.length === 0) {
-    return Math.max(0, params.serverUnreadCount)
+    return safeServerUnread
   }
 
+  const seenMessageIds = new Set<string>()
+  const windowSeqSet = new Set<bigint>()
   let localUnreadNonSelf = 0
-  const unreadSeqs: bigint[] = []
   for (const msg of boundedMessages) {
+    if (seenMessageIds.has(msg.messageId)) {
+      continue
+    }
+    seenMessageIds.add(msg.messageId)
     const seq = parseSeqBigInt(msg.seq)
     if (seq > read) {
       if (seq <= last) {
-        unreadSeqs.push(seq)
+        windowSeqSet.add(seq)
       }
       if (msg.senderId !== params.currentUserId && !blockedSet.has(msg.senderId) && !hiddenSet.has(msg.messageId)) {
         localUnreadNonSelf += 1
@@ -401,26 +410,25 @@ export function computeRoomUnreadCount(params: {
     }
   }
 
-  if (unreadSeqs.length > 0) {
-    const expectedCount = last - read
-    let isContiguousToLast =
-      unreadSeqs[0] === read + 1n &&
-      unreadSeqs[unreadSeqs.length - 1] === last &&
-      BigInt(unreadSeqs.length) === expectedCount
-    if (isContiguousToLast) {
-      for (let i = 1; i < unreadSeqs.length; i += 1) {
-        if (unreadSeqs[i] !== unreadSeqs[i - 1] + 1n) {
-          isContiguousToLast = false
-          break
-        }
-      }
-    }
-    if (isContiguousToLast) {
-      return localUnreadNonSelf
-    }
+  const isStrictlyContiguous = BigInt(windowSeqSet.size) === last - read
+  const authoritativeStart =
+    typeof params.authoritativeCoverage?.startSeq === 'string' &&
+    NUMERIC_SEQ_RE.test(params.authoritativeCoverage.startSeq.trim())
+      ? BigInt(params.authoritativeCoverage.startSeq.trim())
+      : null
+  const authoritativeTail =
+    typeof params.authoritativeCoverage?.tailSeq === 'string' &&
+    NUMERIC_SEQ_RE.test(params.authoritativeCoverage.tailSeq.trim())
+      ? BigInt(params.authoritativeCoverage.tailSeq.trim())
+      : null
+  const hasAuthoritativeCoverage =
+    authoritativeStart !== null && authoritativeTail !== null && authoritativeTail >= last && authoritativeStart <= read
+
+  if (isStrictlyContiguous || hasAuthoritativeCoverage) {
+    return localUnreadNonSelf
   }
 
-  return Math.max(localUnreadNonSelf, Math.max(0, params.serverUnreadCount))
+  return Math.max(localUnreadNonSelf, safeServerUnread)
 }
 
 /**

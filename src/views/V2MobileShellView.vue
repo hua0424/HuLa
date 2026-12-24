@@ -59,6 +59,7 @@
           :in-flight-uploads="allInFlightUploads"
           :tasks-by-message-id="activeRoomTasksByMessage"
           :busy-runs="activeRoomBusyRuns"
+          :run-progress="activeRoomRunProgress"
           :bot-mode="chatStore.botMode"
           :bot-ids="ownedBotIds"
           @back="handleMobileBack"
@@ -135,7 +136,9 @@
                       AI
                     </span>
                   </div>
-                  <div v-if="bot.frameworkId || bot.modelId" class="font-v2-mono text-11px text-v2-muted truncate mt-2px">
+                  <div
+                    v-if="bot.frameworkId || bot.modelId"
+                    class="font-v2-mono text-11px text-v2-muted truncate mt-2px">
                     {{ [bot.frameworkId, bot.modelId].filter(Boolean).join(' · ') }}
                   </div>
                 </div>
@@ -188,7 +191,8 @@
           @click="activeTab = 'notifications'">
           <Bell :size="18" />
           <span>
-            通知<template v-if="contactsStore.unreadNotificationCount > 0">
+            通知
+            <template v-if="contactsStore.unreadNotificationCount > 0">
               ({{ contactsStore.unreadNotificationCount }})
             </template>
           </span>
@@ -255,6 +259,7 @@ const {
   activeRoomBlockedUserIds,
   activeRoomTasksByMessage,
   activeRoomBusyRuns,
+  activeRoomRunProgress,
   ownedBotIds,
   usersByIdWithSelf,
   handleSelectRoom,

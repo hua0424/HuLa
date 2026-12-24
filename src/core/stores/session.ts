@@ -124,6 +124,7 @@ export const useV2SessionStore = defineStore(
         hadReadyInCurrentEpoch = true
         needsResyncOnNextReady = false
         if (shouldResync) {
+          useV2BotStore().clearAllRunProgress()
           void Promise.allSettled([
             useV2ChatStore().resyncAfterReconnect(epoch),
             useV2ContactsStore().refreshNotifications(epoch),
@@ -182,6 +183,11 @@ export const useV2SessionStore = defineStore(
         if (payload?.roomId && payload?.messageId && payload?.targetBotId) {
           useV2BotStore().handleRunStatusFrame(payload, epoch)
         }
+        return
+      }
+
+      if (frame.type === 'chat.run.progress') {
+        useV2BotStore().handleRunProgressFrame(frame.payload, epoch)
         return
       }
 
@@ -269,6 +275,8 @@ export const useV2SessionStore = defineStore(
           const prevState = wsState.value
           if (nextState === 'RECONNECTING' || (nextState === 'DISCONNECTED' && prevState !== 'DISCONNECTED')) {
             needsResyncOnNextReady = true
+            useV2BotStore().clearAllRunProgress()
+            useV2ChatStore().clearAuthoritativeHistoryCoverage()
           }
         }
         if (isCurrentEpoch || nextState === 'DISCONNECTED') {
