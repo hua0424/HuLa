@@ -1,120 +1,208 @@
 <template>
   <main
-    class="w-full bg-#f1f5f9 text-#111827 flex items-center justify-center p-16px box-border"
+    class="w-full bg-v2-sidebar text-v2-ink flex flex-col justify-between box-border"
     style="min-height: 100dvh"
     data-testid="v2-auth-page">
-    <section
-      class="w-full max-w-400px bg-#ffffff rounded-14px border border-solid border-#e5e7eb p-20px box-border flex flex-col gap-14px">
-      <header class="flex flex-col gap-4px">
-        <h1 class="text-18px font-600 m-0 text-#111827">aichat V2</h1>
-        <p class="text-12px text-#6b7280 m-0">
-          {{ platform.runtime.runtimePlatform }} · {{ effectiveLayoutMode }} · {{ platform.runtime.clientType }}
-        </p>
-      </header>
-
-      <div
-        v-if="sessionStore.notice"
-        class="px-10px py-8px rounded-8px text-12px border border-solid"
-        :class="
-          sessionStore.notice.level === 'warning' || sessionStore.notice.level === 'error'
-            ? 'bg-#fef3c7 border-#f59e0b text-#92400e'
-            : 'bg-#eff6ff border-#93c5fd text-#1e40af'
-        "
-        data-testid="v2-auth-notice">
-        {{ sessionStore.notice.message }}
+    <!-- 顶栏品牌标识 -->
+    <header class="w-full max-w-1080px mx-auto px-24px pt-24px flex items-center justify-between box-border">
+      <div class="flex items-center gap-10px">
+        <div class="w-34px h-34px rounded-10px bg-v2-accent text-white flex items-center justify-center shrink-0">
+          <MessageSquare :size="18" />
+        </div>
+        <span class="text-17px font-700 text-v2-ink tracking-[-0.02em]">aichat</span>
       </div>
+      <span class="font-v2-mono text-11px text-v2-muted">
+        {{ platform.runtime.runtimePlatform }} · {{ effectiveLayoutMode }} · {{ platform.runtime.clientType }}
+      </span>
+    </header>
 
-      <div v-if="restoring" class="py-24px text-center text-13px text-#6b7280" data-testid="v2-auth-restoring">
-        正在恢复会话...
-      </div>
-
-      <div v-else class="flex flex-col gap-12px">
-        <div class="flex gap-8px" role="tablist">
-          <button
-            type="button"
-            class="flex-1 py-8px rounded-8px border border-solid text-13px font-600 cursor-pointer"
-            :class="
-              mode === 'login' ? 'bg-#2563eb text-#ffffff border-#2563eb' : 'bg-#ffffff text-#374151 border-#d1d5db'
-            "
-            data-testid="v2-auth-tab-login"
-            aria-label="切换到登录表单"
-            @click="switchMode('login')">
-            登录
-          </button>
-          <button
-            type="button"
-            class="flex-1 py-8px rounded-8px border border-solid text-13px font-600 cursor-pointer"
-            :class="
-              mode === 'register' ? 'bg-#2563eb text-#ffffff border-#2563eb' : 'bg-#ffffff text-#374151 border-#d1d5db'
-            "
-            data-testid="v2-auth-tab-register"
-            aria-label="切换到注册表单"
-            @click="switchMode('register')">
-            注册
-          </button>
+    <!-- 中部明亮双栏工作区 -->
+    <div
+      class="w-full max-w-960px mx-auto px-24px py-32px grid grid-cols-1 lg:grid-cols-2 gap-48px items-center box-border">
+      <!-- 左侧价值主张（桌面展示） -->
+      <section class="hidden lg:flex flex-col gap-20px pr-16px">
+        <div class="flex flex-col gap-10px">
+          <h2 class="text-26px font-700 m-0 text-v2-ink leading-snug tracking-[-0.02em]">
+            人与 AI 同场协作的清爽聊天空间
+          </h2>
+          <p class="text-14px text-v2-muted m-0 leading-relaxed">
+            单聊、群聊与你的 AIClaw 助手，在同一条清晰消息流里高效同步。
+          </p>
         </div>
 
-        <form class="flex flex-col gap-10px" @submit.prevent="handleSubmit">
-          <label class="flex flex-col gap-4px text-12px text-#374151">
-            <span>用户名</span>
-            <input
-              v-model="username"
-              type="text"
-              autocomplete="username"
-              required
-              class="rounded-8px border border-solid border-#d1d5db px-10px py-8px text-13px"
-              placeholder="小写字母、数字、._-"
-              data-testid="v2-auth-username"
-              aria-label="用户名" />
-          </label>
+        <ul class="m-0 p-0 list-none flex flex-col gap-14px">
+          <li class="flex items-center gap-12px text-14px text-v2-ink">
+            <span
+              class="w-32px h-32px rounded-8px bg-v2-canvas border border-solid border-v2-border text-v2-accent flex items-center justify-center shrink-0">
+              <MessageSquare :size="16" />
+            </span>
+            <span>左对齐流式阅读</span>
+          </li>
+          <li class="flex items-center gap-12px text-14px text-v2-ink">
+            <span
+              class="w-32px h-32px rounded-8px bg-v2-canvas border border-solid border-v2-border text-v2-accent flex items-center justify-center shrink-0">
+              <Bot :size="16" />
+            </span>
+            <span>一键拉入个人 AIClaw</span>
+          </li>
+          <li class="flex items-center gap-12px text-14px text-v2-ink">
+            <span
+              class="w-32px h-32px rounded-8px bg-v2-canvas border border-solid border-v2-border text-v2-accent flex items-center justify-center shrink-0">
+              <Monitor :size="16" />
+            </span>
+            <span>桌面与移动双布局无缝切换</span>
+          </li>
+        </ul>
+      </section>
 
-          <label v-if="mode === 'register'" class="flex flex-col gap-4px text-12px text-#374151">
-            <span>显示昵称</span>
-            <input
-              v-model="displayName"
-              type="text"
-              required
-              class="rounded-8px border border-solid border-#d1d5db px-10px py-8px text-13px"
-              placeholder="输入昵称"
-              data-testid="v2-auth-display-name"
-              aria-label="显示昵称" />
-          </label>
+      <!-- 右侧认证卡片 -->
+      <section
+        class="w-full max-w-420px mx-auto bg-v2-canvas rounded-14px border border-solid border-v2-border shadow-[0_12px_32px_rgba(15,23,42,0.08)] p-28px box-border flex flex-col gap-18px">
+        <header class="flex flex-col gap-6px">
+          <h1 class="text-22px font-700 m-0 text-v2-ink tracking-[-0.02em]">
+            {{ mode === 'login' ? '登录 aichat' : '创建 aichat 账号' }}
+          </h1>
+          <p class="text-13px text-v2-muted m-0">
+            {{ mode === 'login' ? '使用你的账号进入工作空间' : '填写用户名、昵称与密码完成注册' }}
+          </p>
+        </header>
 
-          <label class="flex flex-col gap-4px text-12px text-#374151">
-            <span>密码</span>
-            <input
-              v-model="password"
-              type="password"
-              :autocomplete="mode === 'login' ? 'current-password' : 'new-password'"
-              required
-              class="rounded-8px border border-solid border-#d1d5db px-10px py-8px text-13px"
-              placeholder="输入密码"
-              data-testid="v2-auth-password"
-              aria-label="密码" />
-          </label>
+        <div
+          v-if="sessionStore.notice"
+          class="px-12px py-9px rounded-8px text-12px border border-solid"
+          :class="
+            sessionStore.notice.level === 'warning' || sessionStore.notice.level === 'error'
+              ? 'bg-v2-warn-bg border-v2-warn-border text-v2-warn'
+              : 'bg-v2-ai-bg border-v2-ai-border text-v2-ai-ink'
+          "
+          data-testid="v2-auth-notice">
+          {{ sessionStore.notice.message }}
+        </div>
 
-          <div v-if="errorMessage" class="text-12px text-#dc2626" data-testid="v2-auth-error">
-            {{ errorMessage }}
+        <div v-if="restoring" class="py-28px text-center text-13px text-v2-muted" data-testid="v2-auth-restoring">
+          正在恢复会话...
+        </div>
+
+        <div v-else class="flex flex-col gap-16px">
+          <!-- 登录 / 注册切换标签（保持 tablist 语义与测试锚点） -->
+          <div
+            class="flex p-3px rounded-8px bg-v2-sidebar border border-solid border-v2-border gap-4px"
+            role="tablist">
+            <button
+              type="button"
+              role="tab"
+              :aria-selected="mode === 'login'"
+              class="flex-1 py-6px rounded-6px border-0 text-13px font-600 cursor-pointer transition-colors"
+              :class="mode === 'login' ? 'bg-v2-canvas text-v2-accent shadow-[0_1px_2px_rgba(15,23,42,0.05)]' : 'bg-transparent text-v2-muted hover:text-v2-ink'"
+              data-testid="v2-auth-tab-login"
+              aria-label="切换到登录表单"
+              @click="switchMode('login')">
+              登录
+            </button>
+            <button
+              type="button"
+              role="tab"
+              :aria-selected="mode === 'register'"
+              class="flex-1 py-6px rounded-6px border-0 text-13px font-600 cursor-pointer transition-colors"
+              :class="mode === 'register' ? 'bg-v2-canvas text-v2-accent shadow-[0_1px_2px_rgba(15,23,42,0.05)]' : 'bg-transparent text-v2-muted hover:text-v2-ink'"
+              data-testid="v2-auth-tab-register"
+              aria-label="切换到注册表单"
+              @click="switchMode('register')">
+              注册
+            </button>
           </div>
-          <div v-if="successMessage" class="text-12px text-#15803d" data-testid="v2-auth-success">
-            {{ successMessage }}
+
+          <form class="flex flex-col gap-14px" @submit.prevent="handleSubmit">
+            <label class="flex flex-col gap-6px text-13px font-500 text-v2-ink">
+              <span>用户名</span>
+              <input
+                v-model="username"
+                type="text"
+                autocomplete="username"
+                required
+                class="v2-search-input rounded-8px border border-solid border-v2-border bg-v2-canvas px-12px py-9px text-13px text-v2-ink placeholder:text-v2-muted outline-none transition-colors"
+                placeholder="小写字母、数字、._-"
+                data-testid="v2-auth-username"
+                aria-label="用户名" />
+            </label>
+
+            <label v-if="mode === 'register'" class="flex flex-col gap-6px text-13px font-500 text-v2-ink">
+              <span>显示昵称</span>
+              <input
+                v-model="displayName"
+                type="text"
+                required
+                class="v2-search-input rounded-8px border border-solid border-v2-border bg-v2-canvas px-12px py-9px text-13px text-v2-ink placeholder:text-v2-muted outline-none transition-colors"
+                placeholder="输入昵称"
+                data-testid="v2-auth-display-name"
+                aria-label="显示昵称" />
+            </label>
+
+            <label class="flex flex-col gap-6px text-13px font-500 text-v2-ink">
+              <span>密码</span>
+              <div class="relative flex items-center">
+                <input
+                  v-model="password"
+                  :type="showPassword ? 'text' : 'password'"
+                  :autocomplete="mode === 'login' ? 'current-password' : 'new-password'"
+                  required
+                  class="v2-search-input w-full box-border rounded-8px border border-solid border-v2-border bg-v2-canvas pl-12px pr-36px py-9px text-13px text-v2-ink placeholder:text-v2-muted outline-none transition-colors"
+                  placeholder="输入登录密码"
+                  data-testid="v2-auth-password"
+                  aria-label="密码" />
+                <button
+                  type="button"
+                  class="absolute right-8px w-26px h-26px rounded-6px border-0 bg-transparent text-v2-muted hover:text-v2-ink flex items-center justify-center cursor-pointer"
+                  :aria-label="showPassword ? '隐藏密码' : '显示密码'"
+                  @click="showPassword = !showPassword">
+                  <EyeOff v-if="showPassword" :size="15" />
+                  <Eye v-else :size="15" />
+                </button>
+              </div>
+            </label>
+
+            <div v-if="errorMessage" class="text-12px text-v2-danger" data-testid="v2-auth-error">
+              {{ errorMessage }}
+            </div>
+            <div v-if="successMessage" class="text-12px text-#15803d" data-testid="v2-auth-success">
+              {{ successMessage }}
+            </div>
+
+            <button
+              type="submit"
+              class="mt-4px py-10px rounded-8px bg-v2-accent hover:bg-v2-accent-hover text-white border-0 text-14px font-600 cursor-pointer disabled:opacity-50 transition-colors"
+              data-testid="v2-auth-submit"
+              :aria-label="mode === 'login' ? '提交登录' : '提交注册'"
+              :disabled="sessionStore.busy">
+              {{ sessionStore.busy ? '处理中...' : mode === 'login' ? '登录工作空间' : '创建账号并进入' }}
+            </button>
+          </form>
+
+          <div class="flex items-center gap-10px">
+            <div class="h-1px flex-1 bg-v2-border" />
+            <span class="text-11px text-v2-muted">或</span>
+            <div class="h-1px flex-1 bg-v2-border" />
           </div>
 
           <button
-            type="submit"
-            class="mt-4px py-10px rounded-8px bg-#2563eb text-#ffffff border-0 text-14px font-600 cursor-pointer disabled:opacity-50"
-            data-testid="v2-auth-submit"
-            :aria-label="mode === 'login' ? '提交登录' : '提交注册'"
-            :disabled="sessionStore.busy">
-            {{ sessionStore.busy ? '处理中...' : mode === 'login' ? '登录进入私聊' : '创建账号' }}
+            type="button"
+            class="py-9px rounded-8px border border-solid border-v2-border bg-v2-canvas hover:bg-v2-sidebar text-13px font-500 text-v2-ink cursor-pointer transition-colors"
+            @click="switchMode(mode === 'login' ? 'register' : 'login')">
+            {{ mode === 'login' ? '没有账号？前往快速注册' : '已有账号？返回登录' }}
           </button>
-        </form>
-      </div>
-    </section>
+        </div>
+      </section>
+    </div>
+
+    <!-- 底部简洁页脚 -->
+    <footer class="w-full py-18px text-center text-12px text-v2-muted">
+      aichat Web V2 · 支持桌面与移动自适应布局
+    </footer>
   </main>
 </template>
 
 <script setup lang="ts">
+import { Bot, Eye, EyeOff, MessageSquare, Monitor } from 'lucide-vue-next'
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { getV2CoreContext } from '@/core/context'
@@ -131,6 +219,7 @@ const mode = ref<'login' | 'register'>('login')
 const username = ref('')
 const displayName = ref('')
 const password = ref('')
+const showPassword = ref(false)
 const errorMessage = ref<string | null>(null)
 const successMessage = ref<string | null>(null)
 const restoring = ref(false)

@@ -405,4 +405,43 @@ describe('v2 #595 runtime config seq gate & groups nav tab', () => {
     expect(wrapper.find('[data-testid="v2-mention-chip-bot_aiclaw"]').exists()).toBe(true)
     wrapper.unmount()
   })
+
+  it('opens and closes Cmd+K quick search modal and centered settings modal in V2DesktopShellView', async () => {
+    const wrapper = await mountDesktopShellWithRooms([
+      {
+        roomId: 'grp_design',
+        roomType: 'GROUP',
+        peerUserId: null,
+        name: '产品设计讨论',
+        avatarUrl: null,
+        ownerId: 'u_self',
+        updatedAt: '2026-12-23T10:00:00.000Z',
+        memberEpoch: '1',
+        membershipVersion: '1',
+        roomLastSeq: '1',
+        readSeq: '1',
+        pinned: true,
+        muted: false,
+        remark: null,
+        previewMessage: null,
+        visibleUnreadCount: 0
+      }
+    ])
+
+    // Open ⌘K quick search modal via trigger button, select room, and verify modal closes
+    await wrapper.get('[data-testid="v2-quick-search-trigger"]').trigger('click')
+    expect(wrapper.find('[data-testid="v2-quick-search-modal"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="v2-quick-search-room-grp_design"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="v2-quick-search-modal"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="v2-chat-title"]').text()).toContain('产品设计讨论')
+
+    // Open centered settings modal from bottom profile button and close via close button
+    await wrapper.get('[data-testid="v2-nav-profile"]').trigger('click')
+    expect(wrapper.find('[data-testid="v2-profile-modal-backdrop"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="v2-profile-pane"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="v2-profile-modal-close"]').trigger('click')
+    expect(wrapper.find('[data-testid="v2-profile-modal-backdrop"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
 })

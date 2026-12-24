@@ -1,134 +1,152 @@
 <template>
   <section
-    class="flex flex-col h-full overflow-y-auto bg-#ffffff p-12px gap-12px box-border"
+    class="v2-scroll flex flex-col h-full overflow-y-auto bg-v2-canvas box-border"
+    :class="desktopLayout ? 'p-24px' : 'p-14px'"
     data-testid="v2-notifications-pane">
-    <header class="flex items-center justify-between border-b border-solid border-#e5e7eb pb-8px">
-      <div>
-        <h2 class="text-14px font-600 m-0 text-#111827">系统通知</h2>
-        <p class="text-11px text-#6b7280 m-0 mt-2px">
-          共 {{ contactsStore.notifications.length }} 条 · 未处理/未读 {{ contactsStore.unreadNotificationCount }} 条
-        </p>
+    <div :class="desktopLayout ? 'w-full max-w-760px mx-auto flex flex-col gap-14px' : 'flex flex-col gap-12px'">
+      <header class="flex items-center justify-between border-b border-solid border-v2-border pb-12px">
+        <div class="flex items-center gap-10px">
+          <div
+            class="w-34px h-34px rounded-8px bg-v2-ai-bg border border-solid border-v2-ai-border text-v2-accent flex items-center justify-center shrink-0">
+            <Bell :size="17" />
+          </div>
+          <div>
+            <h2 class="text-15px font-600 m-0 text-v2-ink">系统通知</h2>
+            <p class="text-12px text-v2-muted m-0 mt-2px">
+              共 {{ contactsStore.notifications.length }} 条 · 未处理/未读 {{ contactsStore.unreadNotificationCount }} 条
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          class="inline-flex items-center gap-5px px-10px py-6px rounded-8px border border-solid border-v2-border bg-v2-canvas text-12px text-v2-muted hover:text-v2-ink cursor-pointer disabled:opacity-50"
+          data-testid="v2-notifications-center-refresh"
+          aria-label="刷新系统通知"
+          :disabled="contactsStore.loadingNotifications"
+          @click="handleRefresh">
+          <RefreshCw :size="12" />
+          <span>{{ contactsStore.loadingNotifications ? '同步中...' : '刷新' }}</span>
+        </button>
+      </header>
+
+      <div
+        v-if="feedback"
+        class="px-12px py-9px rounded-8px bg-v2-ai-bg border border-solid border-v2-ai-border text-v2-ai-ink text-12px"
+        data-testid="v2-notifications-feedback">
+        {{ feedback }}
       </div>
+
+      <div
+        v-if="contactsStore.notifications.length === 0"
+        class="py-48px flex flex-col items-center justify-center gap-8px text-13px text-v2-muted">
+        <Bell :size="24" class="text-v2-muted/60" />
+        <span>暂无系统通知</span>
+      </div>
+
+      <ul v-else class="m-0 p-0 list-none flex flex-col gap-10px" data-testid="v2-notifications-center-list">
+        <li
+          v-for="item in contactsStore.notifications"
+          :key="item.notificationId"
+          class="p-12px rounded-10px border border-solid flex flex-col gap-8px"
+          :class="
+            item.seenAt === null ? 'border-v2-ai-border bg-v2-ai-bg/60' : 'border-v2-border bg-v2-sidebar'
+          "
+          :data-testid="`v2-notif-center-item-${item.notificationId}`">
+          <div class="flex items-center justify-between gap-8px text-13px">
+            <span class="font-600 text-v2-ink truncate">
+              {{ kindLabel(item.kind) }} · {{ resolveActorLabel(item.actorId) }}
+            </span>
+            <span
+              class="px-7px py-2px rounded-full text-11px font-600 shrink-0"
+              :class="statusBadgeClass(item.status)"
+              :data-testid="`v2-notif-status-${item.notificationId}`">
+              {{ statusLabel(item.status) }}
+            </span>
+          </div>
+
+          <div class="text-11px text-v2-muted flex flex-wrap gap-x-10px gap-y-2px font-v2-mono">
+            <span v-if="item.roomId">群 ID: {{ item.roomId }}</span>
+            <span>{{ item.seenAt ? '已查看' : '未读' }}</span>
+            <span>v{{ item.version }}</span>
+          </div>
+
+          <div class="flex flex-wrap gap-6px mt-2px">
+            <button
+              v-if="item.seenAt === null"
+              type="button"
+              class="px-9px py-5px rounded-8px border border-solid border-v2-border bg-v2-canvas text-11px text-v2-muted hover:text-v2-ink cursor-pointer"
+              :data-testid="`v2-notif-center-seen-${item.notificationId}`"
+              aria-label="标记通知已读"
+              @click="handleMarkSeen(item.notificationId)">
+              标为已读
+            </button>
+
+            <template v-if="item.kind === 'CONTACT_REQUEST' && item.status === 'PENDING'">
+              <button
+                type="button"
+                class="px-11px py-5px rounded-8px bg-v2-accent hover:bg-v2-accent-hover text-white border-0 text-12px font-500 cursor-pointer"
+                :data-testid="`v2-notif-contact-accept-${item.subjectId}`"
+                aria-label="同意好友申请"
+                @click="handleDecideContact(item.subjectId, 'accept')">
+                同意好友
+              </button>
+              <button
+                type="button"
+                class="px-10px py-5px rounded-8px border border-solid border-#fecaca bg-v2-canvas text-v2-danger hover:bg-#fef2f2 text-12px cursor-pointer"
+                :data-testid="`v2-notif-contact-decline-${item.subjectId}`"
+                aria-label="拒绝好友申请"
+                @click="handleDecideContact(item.subjectId, 'decline')">
+                拒绝
+              </button>
+            </template>
+
+            <template v-else-if="item.kind === 'ROOM_INVITE' && item.status === 'PENDING'">
+              <button
+                type="button"
+                class="px-11px py-5px rounded-8px bg-v2-accent hover:bg-v2-accent-hover text-white border-0 text-12px font-500 cursor-pointer"
+                :data-testid="`v2-notif-invite-accept-${item.subjectId}`"
+                aria-label="同意群聊邀请"
+                @click="handleDecideInvite(item.subjectId, 'accept')">
+                同意入群
+              </button>
+              <button
+                type="button"
+                class="px-10px py-5px rounded-8px border border-solid border-#fecaca bg-v2-canvas text-v2-danger hover:bg-#fef2f2 text-12px cursor-pointer"
+                :data-testid="`v2-notif-invite-decline-${item.subjectId}`"
+                aria-label="拒绝群聊邀请"
+                @click="handleDecideInvite(item.subjectId, 'decline')">
+                拒绝邀请
+              </button>
+            </template>
+          </div>
+        </li>
+      </ul>
+
       <button
+        v-if="contactsStore.notificationsHasMore"
         type="button"
-        class="px-10px py-4px rounded-6px border border-solid border-#d1d5db bg-#ffffff text-12px text-#374151 cursor-pointer"
-        data-testid="v2-notifications-center-refresh"
-        aria-label="刷新系统通知"
+        class="self-center px-12px py-6px rounded-8px border border-solid border-v2-border bg-v2-canvas text-12px text-v2-accent hover:border-v2-accent cursor-pointer"
+        data-testid="v2-notif-center-load-more"
+        aria-label="加载更多系统通知"
         :disabled="contactsStore.loadingNotifications"
-        @click="handleRefresh">
-        {{ contactsStore.loadingNotifications ? '同步中...' : '刷新' }}
+        @click="handleLoadMore">
+        {{ contactsStore.loadingNotifications ? '加载中...' : '加载更多通知' }}
       </button>
-    </header>
-
-    <div
-      v-if="feedback"
-      class="px-10px py-8px rounded-8px bg-#eff6ff text-#1d4ed8 text-12px"
-      data-testid="v2-notifications-feedback">
-      {{ feedback }}
     </div>
-
-    <div
-      v-if="contactsStore.notifications.length === 0"
-      class="flex-1 flex items-center justify-center text-13px text-#6b7280">
-      暂无系统通知
-    </div>
-
-    <ul v-else class="m-0 p-0 list-none flex flex-col gap-8px" data-testid="v2-notifications-center-list">
-      <li
-        v-for="item in contactsStore.notifications"
-        :key="item.notificationId"
-        class="p-10px rounded-8px border border-solid flex flex-col gap-6px"
-        :class="item.seenAt === null ? 'border-#93c5fd bg-#eff6ff/50' : 'border-#e5e7eb bg-#f9fafb'"
-        :data-testid="`v2-notif-center-item-${item.notificationId}`">
-        <div class="flex items-center justify-between gap-8px text-12px">
-          <span class="font-600 text-#111827 truncate">
-            {{ kindLabel(item.kind) }} · {{ resolveActorLabel(item.actorId) }}
-          </span>
-          <span
-            class="px-6px py-1px rounded-full text-10px font-600 shrink-0"
-            :class="statusBadgeClass(item.status)"
-            :data-testid="`v2-notif-status-${item.notificationId}`">
-            {{ statusLabel(item.status) }}
-          </span>
-        </div>
-
-        <div class="text-11px text-#4b5563 flex flex-wrap gap-x-10px gap-y-2px">
-          <span v-if="item.roomId">群 ID: {{ item.roomId }}</span>
-          <span>{{ item.seenAt ? '已查看' : '未读' }}</span>
-          <span>v{{ item.version }}</span>
-        </div>
-
-        <div class="flex flex-wrap gap-6px mt-2px">
-          <button
-            v-if="item.seenAt === null"
-            type="button"
-            class="px-8px py-3px rounded-4px border border-solid border-#d1d5db bg-#ffffff text-11px text-#374151 cursor-pointer"
-            :data-testid="`v2-notif-center-seen-${item.notificationId}`"
-            aria-label="标记通知已读"
-            @click="handleMarkSeen(item.notificationId)">
-            标为已读
-          </button>
-
-          <template v-if="item.kind === 'CONTACT_REQUEST' && item.status === 'PENDING'">
-            <button
-              type="button"
-              class="px-8px py-3px rounded-4px bg-#15803d text-#ffffff border-0 text-11px cursor-pointer"
-              :data-testid="`v2-notif-contact-accept-${item.subjectId}`"
-              aria-label="同意好友申请"
-              @click="handleDecideContact(item.subjectId, 'accept')">
-              同意好友
-            </button>
-            <button
-              type="button"
-              class="px-8px py-3px rounded-4px bg-#b91c1c text-#ffffff border-0 text-11px cursor-pointer"
-              :data-testid="`v2-notif-contact-decline-${item.subjectId}`"
-              aria-label="拒绝好友申请"
-              @click="handleDecideContact(item.subjectId, 'decline')">
-              拒绝
-            </button>
-          </template>
-
-          <template v-else-if="item.kind === 'ROOM_INVITE' && item.status === 'PENDING'">
-            <button
-              type="button"
-              class="px-8px py-3px rounded-4px bg-#2563eb text-#ffffff border-0 text-11px cursor-pointer"
-              :data-testid="`v2-notif-invite-accept-${item.subjectId}`"
-              aria-label="同意群聊邀请"
-              @click="handleDecideInvite(item.subjectId, 'accept')">
-              同意入群
-            </button>
-            <button
-              type="button"
-              class="px-8px py-3px rounded-4px bg-#b91c1c text-#ffffff border-0 text-11px cursor-pointer"
-              :data-testid="`v2-notif-invite-decline-${item.subjectId}`"
-              aria-label="拒绝群聊邀请"
-              @click="handleDecideInvite(item.subjectId, 'decline')">
-              拒绝邀请
-            </button>
-          </template>
-        </div>
-      </li>
-    </ul>
-
-    <button
-      v-if="contactsStore.notificationsHasMore"
-      type="button"
-      class="self-center px-12px py-5px rounded-6px border border-solid border-#d1d5db bg-#ffffff text-12px text-#2563eb cursor-pointer"
-      data-testid="v2-notif-center-load-more"
-      aria-label="加载更多系统通知"
-      :disabled="contactsStore.loadingNotifications"
-      @click="handleLoadMore">
-      {{ contactsStore.loadingNotifications ? '加载中...' : '加载更多通知' }}
-    </button>
   </section>
 </template>
 
 <script setup lang="ts">
+import { Bell, RefreshCw } from 'lucide-vue-next'
 import { ref, watch } from 'vue'
 import { useV2ContactsStore } from '@/core/stores/contacts'
 import { useV2SessionStore } from '@/core/stores/session'
 import type { ContactRequestDecision, RoomInviteDecision } from '@/core/types'
 import { V2HttpError } from '@/platform/contracts/http'
+
+defineProps<{
+  desktopLayout?: boolean
+}>()
 
 const sessionStore = useV2SessionStore()
 const contactsStore = useV2ContactsStore()
@@ -161,10 +179,10 @@ const statusLabel = (status: string): string => {
 }
 
 const statusBadgeClass = (status: string): string => {
-  if (status === 'PENDING') return 'bg-#fef3c7 text-#92400e'
-  if (status === 'ACCEPTED') return 'bg-#dcfce7 text-#166534'
-  if (status === 'DECLINED') return 'bg-#fee2e2 text-#991b1b'
-  return 'bg-#e5e7eb text-#4b5563'
+  if (status === 'PENDING') return 'bg-v2-warn-bg text-v2-warn border border-solid border-v2-warn-border'
+  if (status === 'ACCEPTED') return 'bg-#ecfdf5 text-#047857'
+  if (status === 'DECLINED') return 'bg-#fef2f2 text-v2-danger'
+  return 'bg-v2-rail text-v2-muted'
 }
 
 const formatDecisionError = (error: unknown): string => {

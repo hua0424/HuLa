@@ -315,21 +315,25 @@ describe('v2 #545/#602 BotManagementPanel, Task Status, Group Busy, Manual Refre
     const patchReq = recorded.find((r) => r.method === 'PATCH' && r.path === '/api/v2/bots/bot_alpha')
     expect(patchReq?.body).toMatchObject({ displayName: '研发助手Pro', persona: '附带单元测试建议', avatarUrl: null })
 
-    // 3) 停用与重新启用（不递增 configVersion）
+    // 3) 停用与重新启用（不递增 configVersion，位于 Bot ··· 溢出菜单内）
+    await wrapper.get('[data-testid="v2-bot-more-bot_alpha"]').trigger('click')
     await wrapper.get('[data-testid="v2-bot-toggle-bot_alpha"]').trigger('click')
     await flushPromises()
     expect(wrapper.get('[data-testid="v2-bot-status-bot_alpha"]').text()).toBe('已停用')
     expect(wrapper.get('[data-testid="v2-bot-version-bot_alpha"]').text()).toBe('v2')
+    await wrapper.get('[data-testid="v2-bot-more-bot_alpha"]').trigger('click')
     await wrapper.get('[data-testid="v2-bot-toggle-bot_alpha"]').trigger('click')
     await flushPromises()
     expect(wrapper.get('[data-testid="v2-bot-status-bot_alpha"]').text()).toBe('已启用')
 
-    // 4) Host secret/rotate 一次性明文展示，卸载即清不再回显
+    // 4) Host secret/rotate 一次性明文展示（位于 Host ··· 溢出菜单内），卸载即清不再回显
+    await wrapper.get('[data-testid="v2-host-more-h_alpha"]').trigger('click')
     await wrapper.get('[data-testid="v2-host-rotate-h_alpha"]').trigger('click')
     await flushPromises()
     expect(wrapper.get('[data-testid="v2-host-secret-value"]').text()).toBe('sec_rotated_once_999')
 
-    // 5) 删除 Bot 二次确认
+    // 5) 删除 Bot 二次确认（位于 Bot ··· 溢出菜单内）
+    await wrapper.get('[data-testid="v2-bot-more-bot_alpha"]').trigger('click')
     await wrapper.get('[data-testid="v2-bot-delete-bot_alpha"]').trigger('click')
     expect(wrapper.find('[data-testid="v2-bot-delete-box-bot_alpha"]').exists()).toBe(true)
     await wrapper.get('[data-testid="v2-bot-delete-confirm-bot_alpha"]').trigger('click')

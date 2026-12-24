@@ -11,11 +11,16 @@
           placeholder="搜索人、群或 ID"
           data-testid="v2-rooms-search"
           aria-label="搜索会话" />
-        <kbd
+        <button
           v-if="showShortcutHint && !searchQuery"
-          class="absolute right-8px px-5px py-1px text-10px font-v2-mono text-v2-muted bg-v2-sidebar border border-solid border-v2-border rounded-4px pointer-events-none">
+          type="button"
+          class="absolute right-6px px-5px py-1px text-10px font-v2-mono text-v2-muted hover:text-v2-accent bg-v2-sidebar border border-solid border-v2-border hover:border-v2-accent rounded-4px cursor-pointer transition-colors"
+          data-testid="v2-quick-search-trigger"
+          aria-label="打开快捷搜索弹窗"
+          title="快捷搜索 (⌘K / Ctrl+K)"
+          @click="$emit('open-quick-search')">
           ⌘K
-        </kbd>
+        </button>
       </div>
       <button
         type="button"
@@ -325,6 +330,7 @@ const emit = defineEmits<{
   (e: 'toggle-mute', roomId: string, muted: boolean): void
   (e: 'create-group', input: { name: string; avatarFile?: PickedFile | null; onSuccess?: () => void }): void
   (e: 'start-bot-direct', botId: string): void
+  (e: 'open-quick-search'): void
 }>()
 
 const filterOptions: Array<{ value: RoomQuickFilter; label: string }> = [

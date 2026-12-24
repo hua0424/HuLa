@@ -232,7 +232,8 @@ describe('v2 #602 Host->Bot two-tier desktop management, 3-level cascading confi
     await flushPromises()
     expect(wrapper.get('[data-testid="v2-bot-name-bot_offline_1"]').text()).toBe('离线已改名 Bot')
 
-    // Offline delete succeeds
+    // Offline delete succeeds (via ··· overflow menu)
+    await wrapper.get('[data-testid="v2-bot-more-bot_offline_1"]').trigger('click')
     await wrapper.get('[data-testid="v2-bot-delete-bot_offline_1"]').trigger('click')
     await wrapper.get('[data-testid="v2-bot-delete-confirm-bot_offline_1"]').trigger('click')
     await flushPromises()
