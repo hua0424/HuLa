@@ -1,41 +1,51 @@
 <template>
   <section
-    class="flex flex-col h-full min-h-0 bg-#f8fafc relative"
+    class="flex flex-col h-full min-h-0 bg-v2-canvas relative"
     data-testid="v2-chat-pane"
     @dragover.prevent="handleDragOver"
     @dragleave.prevent="isDragOver = false"
     @drop.prevent="handleDropFiles">
     <div
       v-if="isDragOver && room && canUploadAttachment"
-      class="absolute inset-0 z-20 bg-#2563eb/12 border-2 border-dashed border-#2563eb flex items-center justify-center pointer-events-none"
+      class="absolute inset-0 z-20 bg-v2-accent/10 border-2 border-dashed border-v2-accent flex items-center justify-center pointer-events-none"
       data-testid="v2-chat-drop-overlay">
-      <span class="px-14px py-8px rounded-8px bg-#ffffff text-#1d4ed8 text-13px font-600 shadow-sm">
+      <span class="px-14px py-8px rounded-8px bg-v2-canvas text-v2-ai-ink text-13px font-600 border border-solid border-v2-ai-border">
         松开鼠标上传图片或文件（≤50 MiB）
       </span>
     </div>
 
     <header
-      class="flex items-center justify-between gap-8px px-12px py-10px bg-#ffffff border-b border-solid border-#e5e7eb shrink-0">
-      <div class="flex items-center gap-8px min-w-0">
+      class="h-56px shrink-0 px-20px bg-v2-canvas border-b border-solid border-v2-border flex items-center justify-between gap-12px">
+      <div class="flex items-center gap-10px min-w-0">
         <button
           v-if="showBack"
           type="button"
-          class="px-8px py-4px rounded-6px border border-solid border-#d1d5db bg-#ffffff text-12px text-#374151 cursor-pointer shrink-0"
+          class="inline-flex items-center gap-4px px-8px py-4px rounded-8px border border-solid border-v2-border bg-v2-canvas text-12px text-v2-muted hover:text-v2-ink cursor-pointer shrink-0"
           data-testid="v2-chat-back"
           aria-label="返回会话列表"
           @click="$emit('back')">
-          返回
+          <ArrowLeft :size="15" />
+          <span>返回</span>
         </button>
         <div class="min-w-0">
-          <h2 class="text-14px font-600 m-0 text-#111827 truncate" data-testid="v2-chat-title">
-            <span v-if="room?.roomType === 'GROUP'" class="text-11px text-#0f766e mr-4px">[群]</span>
-            {{ room ? room.displayName : '请选择一个会话' }}
-          </h2>
-          <p v-if="room && (showMessageSeq || room.muted)" class="text-11px text-#6b7280 m-0 mt-2px">
+          <div class="flex items-center gap-8px min-w-0">
+            <h2
+              class="text-16px font-600 m-0 text-v2-ink truncate flex items-center gap-5px tracking-[-0.015em]"
+              data-testid="v2-chat-title">
+              <Hash v-if="room?.roomType === 'GROUP'" :size="16" class="text-v2-muted shrink-0" />
+              <span class="truncate">{{ room ? room.displayName : '请选择一个会话' }}</span>
+            </h2>
+            <span
+              v-if="headerMetaBadge"
+              class="hidden sm:inline-flex items-center text-12px text-v2-muted bg-v2-sidebar px-8px py-2px rounded-6px border border-solid border-v2-border shrink-0">
+              {{ headerMetaBadge }}
+            </span>
+          </div>
+          <p v-if="room && (showMessageSeq || room.muted)" class="text-11px text-v2-muted m-0 mt-2px font-v2-mono">
             <span v-if="showMessageSeq" data-testid="v2-chat-header-seq">
               已读 seq={{ room.readSeq }} / 最新 seq={{ room.roomLastSeq }}
             </span>
-            <span v-if="room.muted" :class="showMessageSeq ? 'ml-6px text-#9ca3af' : 'text-#9ca3af'">
+            <span v-if="room.muted" :class="showMessageSeq ? 'ml-6px' : ''">
               {{ showMessageSeq ? '· 已免打扰' : '已免打扰' }}
             </span>
           </p>
@@ -45,108 +55,400 @@
       <div v-if="room" class="flex items-center gap-6px shrink-0">
         <button
           type="button"
-          class="px-10px py-4px rounded-6px border border-solid border-#d1d5db bg-#ffffff text-12px text-#374151 cursor-pointer"
-          data-testid="v2-chat-settings-toggle"
-          aria-label="打开或关闭会话设置"
-          @click="$emit('toggle-settings')">
-          {{ room.roomType === 'GROUP' ? '群设置' : '设置' }}
+          class="w-32px h-32px rounded-8px border border-solid border-transparent bg-transparent text-v2-muted hover:bg-v2-sidebar hover:text-v2-ink flex items-center justify-center cursor-pointer transition-colors"
+          data-testid="v2-chat-mark-read"
+          aria-label="标记当前会话已读"
+          title="标记已读"
+          @click="$emit('mark-read')">
+          <CheckCheck :size="16" />
         </button>
         <button
           type="button"
-          class="px-10px py-4px rounded-6px border border-solid border-#d1d5db bg-#ffffff text-12px text-#374151 cursor-pointer"
-          data-testid="v2-chat-mark-read"
-          aria-label="标记当前会话已读"
-          @click="$emit('mark-read')">
-          标记已读
+          class="w-32px h-32px rounded-8px border border-solid border-transparent bg-transparent text-v2-muted hover:bg-v2-sidebar hover:text-v2-ink flex items-center justify-center cursor-pointer transition-colors"
+          data-testid="v2-chat-settings-toggle"
+          aria-label="打开或关闭会话设置"
+          :title="room.roomType === 'GROUP' ? '群聊设置' : '会话设置'"
+          @click="$emit('toggle-settings')">
+          <SlidersHorizontal :size="16" />
         </button>
       </div>
     </header>
 
-    <div v-if="!room" class="flex-1 flex items-center justify-center text-13px text-#6b7280 p-16px">
-      选择左侧会话开始对话
+    <div
+      v-if="!room"
+      class="flex-1 flex flex-col items-center justify-center gap-10px text-13px text-v2-muted p-24px bg-v2-canvas">
+      <div class="w-44px h-44px rounded-12px bg-v2-sidebar border border-solid border-v2-border flex items-center justify-center text-v2-muted">
+        <MessageSquare :size="20" />
+      </div>
+      <span>选择左侧会话开始对话</span>
     </div>
 
     <template v-else>
       <div
         ref="scrollContainerRef"
-        class="flex-1 min-h-0 overflow-y-auto px-12px py-10px flex flex-col gap-10px"
+        class="v2-scroll flex-1 min-h-0 overflow-y-auto px-24px py-18px flex flex-col gap-16px bg-v2-canvas"
         data-testid="v2-chat-timeline">
-        <div class="flex justify-center">
+        <!-- 顶部加载更早消息 / 安静居中日期分隔 -->
+        <div class="flex items-center gap-12px my-2px">
+          <div class="h-1px flex-1 bg-v2-border" />
           <button
             v-if="hasMore"
             type="button"
-            class="px-12px py-4px rounded-full border border-solid border-#d1d5db bg-#ffffff text-12px text-#2563eb cursor-pointer"
+            class="px-12px py-3px rounded-full border border-solid border-v2-border bg-v2-canvas text-12px text-v2-accent hover:border-v2-accent cursor-pointer transition-colors"
             data-testid="v2-chat-load-earlier"
             aria-label="加载更早消息"
             :disabled="loadingHistory"
             @click="$emit('load-earlier')">
             {{ loadingHistory ? '加载中...' : '加载更早消息' }}
           </button>
-          <span v-else class="text-11px text-#9ca3af">已加载全部可见历史</span>
+          <span v-else class="text-12px font-v2-mono text-v2-muted">
+            {{ timelineTopDividerLabel }}
+          </span>
+          <div class="h-1px flex-1 bg-v2-border" />
         </div>
 
+        <!-- Slack 风格统一左对齐消息流（真人消息 + 统一圆角蓝条 AI 卡片） -->
         <div
           v-for="item in visibleTimeline"
           :key="item.key"
-          class="flex flex-col"
-          :class="item.isSelf ? 'items-end' : 'items-start'"
+          class="flex flex-col items-stretch"
           :data-testid="`v2-msg-bubble-${item.messageId ?? item.clientMessageId}`">
-          <!-- 群聊发送者名称（优先群昵称 nicknameInRoom，回退个人 displayName） -->
+          <!-- 统一圆角 AI 回复卡片（头像 + 标题 + Markdown + 代码块 + 底部操作条一体包裹，左侧 2.5px #60A5FA 竖条） -->
           <div
-            v-if="room.roomType === 'GROUP' && !item.isSelf"
-            class="text-11px text-#4b5563 mb-2px px-4px"
-            :data-testid="`v2-msg-sender-${item.messageId ?? item.clientMessageId}`">
-            {{ resolveSenderLabel(item.senderId) }}
+            v-if="item.senderType === 'BOT'"
+            class="relative rounded-10px bg-v2-ai-bg border border-solid border-v2-ai-border overflow-hidden"
+            :data-testid="`v2-ai-card-${item.messageId ?? item.clientMessageId}`">
+            <span class="absolute left-0 top-0 bottom-0 w-2.5px bg-v2-ai-bar" aria-hidden="true" />
+            <div class="flex items-start gap-12px pl-18px pr-16px py-14px">
+              <div
+                class="w-36px h-36px rounded-8px bg-v2-canvas border border-solid border-v2-ai-border text-v2-accent flex items-center justify-center shrink-0 mt-2px overflow-hidden">
+                <img
+                  v-if="resolveSenderAvatar(item.senderId)"
+                  :src="resolveSenderAvatar(item.senderId)!"
+                  :alt="resolveSenderLabel(item.senderId)"
+                  class="w-full h-full object-cover" />
+                <Bot v-else :size="18" />
+              </div>
+
+              <div class="flex-1 min-w-0">
+                <div class="flex items-center gap-8px flex-wrap">
+                  <span
+                    class="text-14px font-600 text-v2-ink"
+                    :data-testid="`v2-msg-sender-${item.messageId ?? item.clientMessageId}`">
+                    {{ resolveSenderLabel(item.senderId) }}
+                  </span>
+                  <span
+                    class="px-6px py-2px rounded-4px bg-v2-active text-v2-ai-ink font-v2-mono text-11px font-600 leading-none">
+                    AI
+                  </span>
+                  <span
+                    v-if="formatMessageTime(item)"
+                    class="text-12px font-v2-mono text-v2-muted"
+                    :data-testid="`v2-msg-time-${item.messageId ?? item.clientMessageId}`">
+                    {{ formatMessageTime(item) }}
+                  </span>
+                  <span
+                    v-if="showMessageSeq && item.seq"
+                    class="text-11px font-v2-mono text-v2-muted"
+                    :data-testid="`v2-msg-seq-${item.messageId ?? item.clientMessageId}`">
+                    seq {{ item.seq }}
+                  </span>
+                </div>
+
+                <!-- 引用回复预览 -->
+                <div
+                  v-if="item.inReplyTo"
+                  class="mt-6px px-10px py-5px rounded-6px bg-v2-canvas/80 border-l-2 border-solid border-v2-ai-bar text-12px text-v2-muted leading-normal"
+                  :data-testid="`v2-msg-quote-${item.messageId ?? item.clientMessageId}`">
+                  {{ formatQuotedMessage(item.inReplyTo) }}
+                </div>
+
+                <!-- TEXT 正文：安全 Markdown + 带语言头与一键复制的 #F8FAFC 代码块 -->
+                <div
+                  v-if="item.kind === 'TEXT'"
+                  class="v2-bot-markdown mt-8px text-14px text-v2-ink whitespace-normal break-words"
+                  :data-testid="`v2-msg-bot-markdown-${item.messageId ?? item.clientMessageId}`">
+                  <template
+                    v-for="(seg, segIdx) in getBotMarkdownSegments(item.text)"
+                    :key="`${item.key}-seg-${segIdx}`">
+                    <div
+                      v-if="seg.type === 'code'"
+                      class="my-10px rounded-8px border border-solid border-v2-border bg-v2-code overflow-hidden">
+                      <div
+                        class="flex items-center justify-between px-12px py-6px border-b border-solid border-v2-border bg-v2-rail">
+                        <span class="font-v2-mono text-12px text-v2-muted">{{ seg.lang || 'code' }}</span>
+                        <button
+                          type="button"
+                          class="inline-flex items-center gap-4px px-8px py-2px rounded-6px bg-v2-canvas border border-solid border-v2-border text-11px text-v2-muted hover:text-v2-accent hover:border-v2-accent cursor-pointer transition-colors"
+                          :data-testid="`v2-code-copy-${item.messageId ?? item.clientMessageId}-${segIdx}`"
+                          @click="handleCopyText(`code:${item.key}:${segIdx}`, seg.code)">
+                          <Check
+                            v-if="copiedKey === `code:${item.key}:${segIdx}`"
+                            :size="13"
+                            class="text-v2-online" />
+                          <Copy v-else :size="13" />
+                          <span>{{ copiedKey === `code:${item.key}:${segIdx}` ? '已复制' : '复制' }}</span>
+                        </button>
+                      </div>
+                      <pre class="v2-md-pre m-0"><code :class="seg.lang ? `language-${seg.lang}` : undefined">{{ seg.code }}</code></pre>
+                    </div>
+                    <div v-else class="max-w-72ch" v-html="seg.html" />
+                  </template>
+                </div>
+
+                <!-- IMAGE 附件 -->
+                <div
+                  v-else-if="item.kind === 'IMAGE'"
+                  class="mt-8px flex flex-col gap-6px"
+                  :data-testid="`v2-msg-image-${getAttachmentId(item)}`">
+                  <template v-if="getAttachmentBody(item)">
+                    <div
+                      v-if="attachmentErrorById[getAttachmentBody(item)!.attachmentId]"
+                      class="text-12px p-8px rounded-6px bg-#fef2f2 text-v2-danger border border-solid border-#fecaca"
+                      :data-testid="`v2-attachment-error-${getAttachmentBody(item)!.attachmentId}`">
+                      <div>{{ attachmentErrorById[getAttachmentBody(item)!.attachmentId].message }}</div>
+                      <button
+                        v-if="attachmentErrorById[getAttachmentBody(item)!.attachmentId].retryable"
+                        type="button"
+                        class="mt-4px px-8px py-2px rounded-4px border border-solid border-current bg-transparent text-11px cursor-pointer"
+                        :data-testid="`v2-attachment-retry-${getAttachmentBody(item)!.attachmentId}`"
+                        @click="loadAttachmentPreview(getAttachmentBody(item)!)">
+                        重试加载
+                      </button>
+                    </div>
+                    <img
+                      v-else-if="attachmentPreviewById[getAttachmentBody(item)!.attachmentId]"
+                      :src="attachmentPreviewById[getAttachmentBody(item)!.attachmentId].url"
+                      :alt="getAttachmentBody(item)!.fileName"
+                      class="max-w-280px max-h-260px rounded-8px object-contain cursor-pointer border border-solid border-v2-border"
+                      :data-testid="`v2-attachment-img-${getAttachmentBody(item)!.attachmentId}`"
+                      @click="openAttachment(getAttachmentBody(item)!)" />
+                    <div v-else class="flex items-center gap-6px">
+                      <button
+                        type="button"
+                        class="px-10px py-6px rounded-8px border border-solid border-v2-border bg-v2-canvas text-12px text-v2-ink cursor-pointer"
+                        :data-testid="`v2-attachment-load-${getAttachmentBody(item)!.attachmentId}`"
+                        :disabled="loadingAttachments[getAttachmentBody(item)!.attachmentId]"
+                        @click="loadAttachmentPreview(getAttachmentBody(item)!)">
+                        {{
+                          loadingAttachments[getAttachmentBody(item)!.attachmentId]
+                            ? '正在加载图片...'
+                            : `查看图片：${getAttachmentBody(item)!.fileName}`
+                        }}
+                      </button>
+                      <button
+                        v-if="loadingAttachments[getAttachmentBody(item)!.attachmentId]"
+                        type="button"
+                        class="px-8px py-4px rounded-6px border border-solid border-v2-border bg-v2-canvas text-11px text-v2-muted cursor-pointer"
+                        :data-testid="`v2-attachment-cancel-${getAttachmentBody(item)!.attachmentId}`"
+                        aria-label="取消下载附件"
+                        @click="cancelAttachmentDownload(getAttachmentBody(item)!.attachmentId)">
+                        取消
+                      </button>
+                    </div>
+                    <div class="flex items-center gap-8px text-11px text-v2-muted font-v2-mono">
+                      <span class="truncate">{{ getAttachmentBody(item)!.fileName }}</span>
+                      <span>{{ formatByteSize(getAttachmentBody(item)!.byteSize) }}</span>
+                    </div>
+                  </template>
+                  <span v-else>{{ item.text }}</span>
+                </div>
+
+                <!-- FILE 附件 -->
+                <div
+                  v-else
+                  class="mt-8px p-10px rounded-8px bg-v2-canvas border border-solid border-v2-border flex flex-col gap-6px max-w-360px"
+                  :data-testid="`v2-msg-file-${getAttachmentId(item)}`">
+                  <template v-if="getAttachmentBody(item)">
+                    <div class="flex items-center gap-8px min-w-0">
+                      <FileText :size="16" class="text-v2-accent shrink-0" />
+                      <span class="text-13px font-600 text-v2-ink break-all">{{ getAttachmentBody(item)!.fileName }}</span>
+                    </div>
+                    <div class="text-11px text-v2-muted font-v2-mono">
+                      {{ formatByteSize(getAttachmentBody(item)!.byteSize) }} ·
+                      {{ getAttachmentBody(item)!.contentType }}
+                    </div>
+                    <div
+                      v-if="attachmentErrorById[getAttachmentBody(item)!.attachmentId]"
+                      class="text-11px p-6px rounded-6px bg-#fef2f2 text-v2-danger"
+                      :data-testid="`v2-attachment-error-${getAttachmentBody(item)!.attachmentId}`">
+                      {{ attachmentErrorById[getAttachmentBody(item)!.attachmentId].message }}
+                    </div>
+                    <div class="flex items-center gap-6px">
+                      <button
+                        type="button"
+                        class="inline-flex items-center gap-4px px-8px py-4px rounded-6px border border-solid border-v2-border bg-v2-canvas text-11px text-v2-ink hover:border-v2-accent cursor-pointer disabled:opacity-50"
+                        :data-testid="`v2-attachment-open-${getAttachmentBody(item)!.attachmentId}`"
+                        :disabled="
+                          loadingAttachments[getAttachmentBody(item)!.attachmentId] ||
+                          attachmentErrorById[getAttachmentBody(item)!.attachmentId]?.retryable === false
+                        "
+                        @click="openAttachment(getAttachmentBody(item)!)">
+                        <Download :size="12" />
+                        <span>
+                          {{
+                            loadingAttachments[getAttachmentBody(item)!.attachmentId]
+                              ? '下载中...'
+                              : attachmentPreviewById[getAttachmentBody(item)!.attachmentId]?.localCached
+                                ? isNativePlatform
+                                  ? '离线打开'
+                                  : '离线打开 / 保存'
+                                : '下载 / 打开'
+                          }}
+                        </span>
+                      </button>
+                      <button
+                        v-if="loadingAttachments[getAttachmentBody(item)!.attachmentId]"
+                        type="button"
+                        class="px-8px py-4px rounded-6px border border-solid border-v2-border bg-v2-canvas text-11px text-v2-muted cursor-pointer"
+                        :data-testid="`v2-attachment-cancel-${getAttachmentBody(item)!.attachmentId}`"
+                        aria-label="取消下载附件"
+                        @click="cancelAttachmentDownload(getAttachmentBody(item)!.attachmentId)">
+                        取消
+                      </button>
+                    </div>
+                  </template>
+                  <span v-else>{{ item.text }}</span>
+                </div>
+
+                <!-- AI 卡片底部操作条：复制全文 / 引用回复 / 继续追问 -->
+                <div v-if="item.status === 'SENT'" class="mt-12px flex items-center gap-8px flex-wrap">
+                  <button
+                    v-if="item.kind === 'TEXT' && item.text"
+                    type="button"
+                    class="inline-flex items-center gap-5px px-10px py-4px rounded-6px bg-v2-canvas border border-solid border-v2-border text-12px text-v2-muted hover:text-v2-ink hover:border-v2-ai-bar cursor-pointer transition-colors"
+                    :data-testid="`v2-ai-copy-${item.messageId ?? item.clientMessageId}`"
+                    @click="handleCopyText(`msg:${item.key}`, item.text)">
+                    <Check v-if="copiedKey === `msg:${item.key}`" :size="13" class="text-v2-online" />
+                    <Copy v-else :size="13" />
+                    <span>{{ copiedKey === `msg:${item.key}` ? '已复制' : '复制全文' }}</span>
+                  </button>
+                  <button
+                    v-if="item.messageId"
+                    type="button"
+                    class="inline-flex items-center gap-5px px-10px py-4px rounded-6px bg-v2-canvas border border-solid border-v2-border text-12px text-v2-muted hover:text-v2-ink hover:border-v2-ai-bar cursor-pointer transition-colors"
+                    :data-testid="`v2-msg-reply-${item.messageId}`"
+                    aria-label="引用回复该消息"
+                    @click="selectReplyTarget(item)">
+                    <Quote :size="13" />
+                    <span>引用回复</span>
+                  </button>
+                  <button
+                    v-if="item.messageId && !isBotDirectOff"
+                    type="button"
+                    class="inline-flex items-center gap-5px px-10px py-4px rounded-6px bg-v2-active text-v2-ai-ink border-0 text-12px font-500 hover:bg-v2-ai-border cursor-pointer transition-colors"
+                    :data-testid="`v2-ai-followup-${item.messageId}`"
+                    aria-label="继续追问该 AI 回复"
+                    @click="handleContinueFollowup(item)">
+                    <Sparkles :size="13" />
+                    <span>继续追问</span>
+                  </button>
+                </div>
+              </div>
+            </div>
           </div>
 
+          <!-- 真人消息：直接铺陈在 #FFFFFF 画布，统一左对齐，悬浮显示复制与引用回复 -->
           <div
-            class="max-w-78% rounded-12px px-12px py-8px text-13px leading-normal whitespace-pre-wrap break-words"
-            :class="
-              item.isSelf ? 'bg-#2563eb text-#ffffff' : 'bg-#ffffff text-#111827 border border-solid border-#e5e7eb'
-            ">
-            <!-- 引用回复预览 -->
+            v-else
+            class="group relative flex items-start gap-12px px-12px py-8px -mx-12px rounded-10px hover:bg-v2-sidebar/70 transition-colors">
+            <!-- 悬浮快捷操作条（仅复制与引用回复，无表态/更多占位按钮） -->
             <div
-              v-if="item.inReplyTo"
-              class="mb-6px px-8px py-4px rounded-6px text-11px leading-normal border-l-2 border-solid"
-              :class="
-                item.isSelf ? 'bg-#1d4ed8/50 border-#bfdbfe text-#eff6ff' : 'bg-#f3f4f6 border-#9ca3af text-#4b5563'
-              "
-              :data-testid="`v2-msg-quote-${item.messageId ?? item.clientMessageId}`">
-              {{ formatQuotedMessage(item.inReplyTo) }}
+              v-if="item.status === 'SENT' && ((item.kind === 'TEXT' && item.text) || item.messageId)"
+              class="opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity duration-150 absolute -top-10px right-12px flex items-center gap-2px bg-v2-canvas border border-solid border-v2-border rounded-8px shadow-[0_6px_18px_rgba(15,23,42,0.07)] p-2px z-10">
+              <button
+                v-if="item.kind === 'TEXT' && item.text"
+                type="button"
+                class="w-26px h-26px rounded-6px border-0 bg-transparent text-v2-muted hover:bg-v2-sidebar hover:text-v2-ink flex items-center justify-center cursor-pointer transition-colors"
+                :data-testid="`v2-msg-copy-${item.messageId ?? item.clientMessageId}`"
+                aria-label="复制消息"
+                title="复制"
+                @click="handleCopyText(`msg:${item.key}`, item.text)">
+                <Check v-if="copiedKey === `msg:${item.key}`" :size="14" class="text-v2-online" />
+                <Copy v-else :size="14" />
+              </button>
+              <button
+                v-if="item.messageId"
+                type="button"
+                class="w-26px h-26px rounded-6px border-0 bg-transparent text-v2-muted hover:bg-v2-sidebar hover:text-v2-ink flex items-center justify-center cursor-pointer transition-colors"
+                :data-testid="`v2-msg-reply-${item.messageId}`"
+                aria-label="引用回复该消息"
+                title="引用回复"
+                @click="selectReplyTarget(item)">
+                <Quote :size="14" />
+              </button>
             </div>
 
-            <!-- 群 @mentions 展示 -->
+            <!-- 36px 圆角方形头像 -->
             <div
-              v-if="item.mentions.length > 0"
-              class="flex flex-wrap gap-4px mb-4px"
-              :data-testid="`v2-msg-mentions-${item.messageId ?? item.clientMessageId}`">
-              <span
-                v-for="uid in item.mentions"
-                :key="uid"
-                class="px-5px py-1px rounded-4px text-11px font-600"
-                :class="item.isSelf ? 'bg-#1d4ed8 text-#dbeafe' : 'bg-#eff6ff text-#1d4ed8'">
-                @{{ resolveSenderLabel(uid) }}
-              </span>
+              class="w-36px h-36px rounded-8px flex items-center justify-center shrink-0 mt-2px overflow-hidden text-14px font-600"
+              :class="humanAvatarClass(item)">
+              <img
+                v-if="resolveSenderAvatar(item.senderId)"
+                :src="resolveSenderAvatar(item.senderId)!"
+                :alt="resolveSenderLabel(item.senderId)"
+                class="w-full h-full object-cover" />
+              <span v-else>{{ resolveSenderLabel(item.senderId).slice(0, 1).toUpperCase() }}</span>
             </div>
 
-            <!-- TEXT 正文（Bot 最终 INLINE 回复走安全 Markdown 净化渲染，真人消息保持纯文本转义） -->
-            <template v-if="item.kind === 'TEXT'">
+            <div class="flex-1 min-w-0 max-w-72ch">
+              <div class="flex items-baseline gap-8px flex-wrap">
+                <span
+                  class="text-14px font-600 text-v2-ink"
+                  :data-testid="`v2-msg-sender-${item.messageId ?? item.clientMessageId}`">
+                  {{ resolveSenderLabel(item.senderId) }}
+                </span>
+                <span
+                  v-if="formatMessageTime(item)"
+                  class="text-12px font-v2-mono text-v2-muted"
+                  :data-testid="`v2-msg-time-${item.messageId ?? item.clientMessageId}`">
+                  {{ formatMessageTime(item) }}
+                </span>
+                <span
+                  v-if="showMessageSeq && item.seq"
+                  class="text-11px font-v2-mono text-v2-muted"
+                  :data-testid="`v2-msg-seq-${item.messageId ?? item.clientMessageId}`">
+                  seq {{ item.seq }}
+                </span>
+              </div>
+
+              <!-- 引用回复预览 -->
               <div
-                v-if="item.senderType === 'BOT'"
-                class="v2-bot-markdown whitespace-normal break-words"
-                :data-testid="`v2-msg-bot-markdown-${item.messageId ?? item.clientMessageId}`"
-                v-html="renderSafeBotMarkdown(item.text)" />
-              <template v-else>{{ item.text }}</template>
-            </template>
+                v-if="item.inReplyTo"
+                class="mt-6px px-10px py-5px rounded-6px bg-v2-sidebar border-l-2 border-solid border-v2-border text-12px text-v2-muted leading-normal"
+                :data-testid="`v2-msg-quote-${item.messageId ?? item.clientMessageId}`">
+                {{ formatQuotedMessage(item.inReplyTo) }}
+              </div>
 
-            <!-- IMAGE 附件展示（原生走 asset://，H5 走受管 ObjectURL + IDB blobs 离线可读） -->
-            <template v-else-if="item.kind === 'IMAGE'">
-              <div class="flex flex-col gap-6px" :data-testid="`v2-msg-image-${getAttachmentId(item)}`">
+              <!-- 群 @mentions 展示 -->
+              <div
+                v-if="item.mentions.length > 0"
+                class="flex flex-wrap gap-4px mt-6px"
+                :data-testid="`v2-msg-mentions-${item.messageId ?? item.clientMessageId}`">
+                <span
+                  v-for="uid in item.mentions"
+                  :key="uid"
+                  class="px-6px py-1px rounded-4px bg-v2-active text-v2-ai-ink text-12px font-500">
+                  @{{ resolveSenderLabel(uid) }}
+                </span>
+              </div>
+
+              <!-- TEXT 正文（真人消息保持纯文本转义） -->
+              <div
+                v-if="item.kind === 'TEXT'"
+                class="mt-4px text-14px leading-normal text-v2-ink whitespace-pre-wrap break-words">
+                {{ item.text }}
+              </div>
+
+              <!-- IMAGE 附件展示 -->
+              <div
+                v-else-if="item.kind === 'IMAGE'"
+                class="mt-6px flex flex-col gap-6px"
+                :data-testid="`v2-msg-image-${getAttachmentId(item)}`">
                 <template v-if="getAttachmentBody(item)">
                   <div
                     v-if="attachmentErrorById[getAttachmentBody(item)!.attachmentId]"
-                    class="text-12px p-6px rounded-6px"
-                    :class="item.isSelf ? 'bg-#1e3a8a text-#fef2f2' : 'bg-#fef2f2 text-#b91c1c'"
+                    class="text-12px p-8px rounded-6px bg-#fef2f2 text-v2-danger border border-solid border-#fecaca"
                     :data-testid="`v2-attachment-error-${getAttachmentBody(item)!.attachmentId}`">
                     <div>{{ attachmentErrorById[getAttachmentBody(item)!.attachmentId].message }}</div>
                     <button
@@ -162,13 +464,13 @@
                     v-else-if="attachmentPreviewById[getAttachmentBody(item)!.attachmentId]"
                     :src="attachmentPreviewById[getAttachmentBody(item)!.attachmentId].url"
                     :alt="getAttachmentBody(item)!.fileName"
-                    class="max-w-240px max-h-240px rounded-8px object-contain cursor-pointer"
+                    class="max-w-280px max-h-260px rounded-8px object-contain cursor-pointer border border-solid border-v2-border"
                     :data-testid="`v2-attachment-img-${getAttachmentBody(item)!.attachmentId}`"
                     @click="openAttachment(getAttachmentBody(item)!)" />
                   <div v-else class="flex items-center gap-6px">
                     <button
                       type="button"
-                      class="px-10px py-6px rounded-6px border border-solid border-current bg-transparent text-12px cursor-pointer"
+                      class="px-10px py-6px rounded-8px border border-solid border-v2-border bg-v2-sidebar text-12px text-v2-ink cursor-pointer"
                       :data-testid="`v2-attachment-load-${getAttachmentBody(item)!.attachmentId}`"
                       :disabled="loadingAttachments[getAttachmentBody(item)!.attachmentId]"
                       @click="loadAttachmentPreview(getAttachmentBody(item)!)">
@@ -181,62 +483,68 @@
                     <button
                       v-if="loadingAttachments[getAttachmentBody(item)!.attachmentId]"
                       type="button"
-                      class="px-8px py-4px rounded-6px border border-solid border-current bg-transparent text-11px cursor-pointer"
+                      class="px-8px py-4px rounded-6px border border-solid border-v2-border bg-v2-canvas text-11px text-v2-muted cursor-pointer"
                       :data-testid="`v2-attachment-cancel-${getAttachmentBody(item)!.attachmentId}`"
                       aria-label="取消下载附件"
                       @click="cancelAttachmentDownload(getAttachmentBody(item)!.attachmentId)">
                       取消
                     </button>
                   </div>
-                  <div class="flex items-center justify-between gap-8px text-11px opacity-85">
+                  <div class="flex items-center gap-8px text-11px text-v2-muted font-v2-mono">
                     <span class="truncate">{{ getAttachmentBody(item)!.fileName }}</span>
                     <span>{{ formatByteSize(getAttachmentBody(item)!.byteSize) }}</span>
                   </div>
                 </template>
                 <span v-else>{{ item.text }}</span>
               </div>
-            </template>
 
-            <!-- FILE 附件展示 -->
-            <template v-else>
-              <div class="flex flex-col gap-6px" :data-testid="`v2-msg-file-${getAttachmentId(item)}`">
+              <!-- FILE 附件展示 -->
+              <div
+                v-else
+                class="mt-6px p-10px rounded-8px bg-v2-sidebar border border-solid border-v2-border flex flex-col gap-6px max-w-360px"
+                :data-testid="`v2-msg-file-${getAttachmentId(item)}`">
                 <template v-if="getAttachmentBody(item)">
-                  <div class="font-600 break-all">{{ getAttachmentBody(item)!.fileName }}</div>
-                  <div class="text-11px opacity-85">
+                  <div class="flex items-center gap-8px min-w-0">
+                    <FileText :size="16" class="text-v2-accent shrink-0" />
+                    <span class="text-13px font-600 text-v2-ink break-all">{{ getAttachmentBody(item)!.fileName }}</span>
+                  </div>
+                  <div class="text-11px text-v2-muted font-v2-mono">
                     {{ formatByteSize(getAttachmentBody(item)!.byteSize) }} ·
                     {{ getAttachmentBody(item)!.contentType }}
                   </div>
                   <div
                     v-if="attachmentErrorById[getAttachmentBody(item)!.attachmentId]"
-                    class="text-11px p-6px rounded-6px"
-                    :class="item.isSelf ? 'bg-#1e3a8a text-#fef2f2' : 'bg-#fef2f2 text-#b91c1c'"
+                    class="text-11px p-6px rounded-6px bg-#fef2f2 text-v2-danger"
                     :data-testid="`v2-attachment-error-${getAttachmentBody(item)!.attachmentId}`">
                     {{ attachmentErrorById[getAttachmentBody(item)!.attachmentId].message }}
                   </div>
                   <div class="flex items-center gap-6px">
                     <button
                       type="button"
-                      class="px-8px py-3px rounded-4px border border-solid border-current bg-transparent text-11px cursor-pointer disabled:opacity-50"
+                      class="inline-flex items-center gap-4px px-8px py-4px rounded-6px border border-solid border-v2-border bg-v2-canvas text-11px text-v2-ink hover:border-v2-accent cursor-pointer disabled:opacity-50"
                       :data-testid="`v2-attachment-open-${getAttachmentBody(item)!.attachmentId}`"
                       :disabled="
                         loadingAttachments[getAttachmentBody(item)!.attachmentId] ||
                         attachmentErrorById[getAttachmentBody(item)!.attachmentId]?.retryable === false
                       "
                       @click="openAttachment(getAttachmentBody(item)!)">
-                      {{
-                        loadingAttachments[getAttachmentBody(item)!.attachmentId]
-                          ? '下载中...'
-                          : attachmentPreviewById[getAttachmentBody(item)!.attachmentId]?.localCached
-                            ? isNativePlatform
-                              ? '离线打开'
-                              : '离线打开 / 保存'
-                            : '下载 / 打开'
-                      }}
+                      <Download :size="12" />
+                      <span>
+                        {{
+                          loadingAttachments[getAttachmentBody(item)!.attachmentId]
+                            ? '下载中...'
+                            : attachmentPreviewById[getAttachmentBody(item)!.attachmentId]?.localCached
+                              ? isNativePlatform
+                                ? '离线打开'
+                                : '离线打开 / 保存'
+                              : '下载 / 打开'
+                        }}
+                      </span>
                     </button>
                     <button
                       v-if="loadingAttachments[getAttachmentBody(item)!.attachmentId]"
                       type="button"
-                      class="px-8px py-3px rounded-4px border border-solid border-current bg-transparent text-11px cursor-pointer"
+                      class="px-8px py-4px rounded-6px border border-solid border-v2-border bg-v2-canvas text-11px text-v2-muted cursor-pointer"
                       :data-testid="`v2-attachment-cancel-${getAttachmentBody(item)!.attachmentId}`"
                       aria-label="取消下载附件"
                       @click="cancelAttachmentDownload(getAttachmentBody(item)!.attachmentId)">
@@ -246,86 +554,79 @@
                 </template>
                 <span v-else>{{ item.text }}</span>
               </div>
-            </template>
+
+              <!-- 发送中 / 发送失败状态 -->
+              <div
+                v-if="item.status === 'SENDING' || item.status === 'FAILED'"
+                class="flex items-center gap-8px mt-6px text-12px">
+                <span v-if="item.status === 'SENDING'" class="text-v2-muted" data-testid="v2-msg-status-sending">
+                  发送中...
+                </span>
+                <template v-else-if="item.status === 'FAILED'">
+                  <span class="text-v2-danger" data-testid="v2-msg-status-failed">
+                    {{ formatOutboxError(item.errorCode) }}
+                  </span>
+                  <button
+                    v-if="item.clientMessageId && isRetryableOutboxError(item.errorCode)"
+                    type="button"
+                    class="px-8px py-2px rounded-6px border border-solid border-v2-danger bg-v2-canvas text-v2-danger text-11px cursor-pointer"
+                    :data-testid="`v2-msg-retry-${item.clientMessageId}`"
+                    aria-label="重试发送消息"
+                    @click="$emit('retry', item.clientMessageId)">
+                    重试
+                  </button>
+                  <button
+                    v-if="item.clientMessageId"
+                    type="button"
+                    class="px-8px py-2px rounded-6px border border-solid border-v2-border bg-v2-canvas text-v2-muted text-11px cursor-pointer"
+                    :data-testid="`v2-msg-discard-${item.clientMessageId}`"
+                    aria-label="移除失败消息"
+                    @click="$emit('discard', item.clientMessageId)">
+                    移除
+                  </button>
+                </template>
+              </div>
+            </div>
           </div>
 
-          <div class="flex items-center gap-6px mt-3px text-11px text-#6b7280">
-            <span
-              v-if="showMessageSeq && item.seq"
-              :data-testid="`v2-msg-seq-${item.messageId ?? item.clientMessageId}`">
-              seq {{ item.seq }}
-            </span>
-            <button
-              v-if="item.messageId && item.status === 'SENT'"
-              type="button"
-              class="px-5px py-1px rounded-4px border-0 bg-transparent text-#6b7280 hover:text-#2563eb text-11px cursor-pointer"
-              :data-testid="`v2-msg-reply-${item.messageId}`"
-              aria-label="引用回复该消息"
-              @click="selectReplyTarget(item)">
-              回复
-            </button>
-            <span v-if="item.status === 'SENDING'" data-testid="v2-msg-status-sending">发送中...</span>
-            <template v-else-if="item.status === 'FAILED'">
-              <span class="text-#dc2626" data-testid="v2-msg-status-failed">
-                {{ formatOutboxError(item.errorCode) }}
-              </span>
-              <button
-                v-if="item.clientMessageId && isRetryableOutboxError(item.errorCode)"
-                type="button"
-                class="px-6px py-1px rounded-4px border border-solid border-#dc2626 bg-#ffffff text-#dc2626 text-11px cursor-pointer"
-                :data-testid="`v2-msg-retry-${item.clientMessageId}`"
-                aria-label="重试发送消息"
-                @click="$emit('retry', item.clientMessageId)">
-                重试
-              </button>
-              <button
-                v-if="item.clientMessageId"
-                type="button"
-                class="px-6px py-1px rounded-4px border border-solid border-#d1d5db bg-#ffffff text-#4b5563 text-11px cursor-pointer"
-                :data-testid="`v2-msg-discard-${item.clientMessageId}`"
-                aria-label="移除失败消息"
-                @click="$emit('discard', item.clientMessageId)">
-                移除
-              </button>
-            </template>
-          </div>
-
-          <!-- 触发消息下方：每目标 Bot 任务状态条与触发人手动刷新按钮 -->
+          <!-- 触发消息下方：真实 Bot 任务状态条（映射至 #F5F9FF 卡片风格，保留 #602 FAILED failureSummary 与手动刷新） -->
           <div
             v-if="getTasksForItem(item).length > 0"
-            class="flex flex-col gap-4px mt-4px max-w-82%"
+            class="flex flex-col gap-6px mt-6px pl-48px max-w-72ch"
             :data-testid="`v2-msg-tasks-${item.messageId}`">
             <div
               v-for="task in getTasksForItem(item)"
               :key="`${task.messageId}::${task.targetBotId}`"
-              class="flex flex-col gap-2px px-8px py-4px rounded-6px border border-solid text-11px"
+              class="flex flex-col gap-4px px-12px py-8px rounded-8px border border-solid text-12px"
               :class="taskToneClass(task)"
               :data-testid="`v2-task-item-${task.messageId}-${task.targetBotId}`">
-              <div class="flex items-center gap-6px flex-wrap">
+              <div class="flex items-center gap-8px flex-wrap">
+                <Bot :size="14" class="shrink-0" />
                 <span class="font-600">{{ resolveSenderLabel(task.targetBotId) }}</span>
                 <span :data-testid="`v2-task-state-${task.messageId}-${task.targetBotId}`">
                   {{ formatTaskDisplay(task).label }}
                 </span>
                 <span
                   v-if="formatTaskDisplay(task).detail"
-                  class="opacity-85 break-all"
+                  class="opacity-90 break-all font-v2-mono text-11px"
                   :data-testid="`v2-task-detail-${task.messageId}-${task.targetBotId}`">
                   ({{ formatTaskDisplay(task).detail }})
                 </span>
                 <button
                   v-if="item.isSelf && isBotRefreshableTask(task)"
                   type="button"
-                  class="px-6px py-1px rounded-4px border border-solid border-current bg-#ffffff/80 text-11px cursor-pointer disabled:opacity-50"
+                  class="inline-flex items-center gap-4px px-8px py-2px rounded-6px border border-solid border-current bg-v2-canvas/90 text-11px cursor-pointer disabled:opacity-50"
                   :data-testid="`v2-task-refresh-${task.messageId}-${task.targetBotId}`"
                   aria-label="手动刷新任务状态"
                   :disabled="task.refreshing"
                   @click="emitRefreshTask(task)">
-                  {{ task.refreshing ? '刷新中...' : '手动刷新' }}
+                  <RefreshCw :size="11" />
+                  <span>{{ task.refreshing ? '刷新中...' : '手动刷新' }}</span>
                 </button>
               </div>
               <div
                 v-if="task.refreshNotice"
-                class="text-10px opacity-90 break-words"
+                class="text-11px opacity-90 break-words"
                 :data-testid="`v2-task-notice-${task.messageId}-${task.targetBotId}`">
                 {{ task.refreshNotice }}
               </div>
@@ -334,23 +635,25 @@
         </div>
       </div>
 
+      <!-- 底部锚定输入区 -->
       <footer
-        class="bg-#ffffff border-t border-solid border-#e5e7eb p-10px shrink-0 flex flex-col gap-6px"
-        style="padding-bottom: max(10px, env(safe-area-inset-bottom))"
+        class="bg-v2-canvas px-20px pb-16px pt-8px shrink-0 flex flex-col gap-8px"
+        style="padding-bottom: max(16px, env(safe-area-inset-bottom))"
         data-testid="v2-chat-composer">
-        <!-- 群/房间活跃任务忙碌提示（公开投影严禁暴露 runId / deliveryId） -->
+        <!-- 群/房间活跃任务忙碌提示（映射为 #F5F9FF 状态条，公开投影严禁暴露 runId / deliveryId） -->
         <div
           v-if="visibleBusyRuns.length > 0"
-          class="flex items-center gap-6px px-8px py-5px rounded-6px bg-#fef3c7 text-#92400e text-11px"
+          class="flex items-center gap-8px px-12px py-7px rounded-8px bg-v2-ai-bg border border-solid border-v2-ai-border border-l-3px border-l-v2-ai-bar text-v2-ai-ink text-12px"
           data-testid="v2-room-busy-banner">
-          <span class="font-600">{{ busySummaryText }} 处理中…</span>
+          <Bot :size="14" class="shrink-0" />
+          <span class="font-500">{{ busySummaryText }} 处理中…</span>
         </div>
 
         <!-- 在途上传进度与取消 -->
         <div
           v-for="up in roomUploads"
           :key="up.uploadId"
-          class="flex items-center justify-between gap-8px px-8px py-5px rounded-6px bg-#eff6ff text-#1d4ed8 text-11px"
+          class="flex items-center justify-between gap-8px px-12px py-6px rounded-8px bg-v2-ai-bg border border-solid border-v2-ai-border text-v2-ai-ink text-12px"
           :data-testid="`v2-upload-progress-${up.uploadId}`">
           <span class="truncate">
             正在上传 {{ up.fileName }} ({{
@@ -359,7 +662,7 @@
           </span>
           <button
             type="button"
-            class="px-6px py-2px rounded-4px border border-solid border-#2563eb bg-#ffffff text-#2563eb text-11px cursor-pointer shrink-0"
+            class="px-8px py-2px rounded-6px border border-solid border-v2-accent bg-v2-canvas text-v2-accent text-11px cursor-pointer shrink-0"
             :data-testid="`v2-upload-cancel-${up.uploadId}`"
             aria-label="取消上传"
             @click="$emit('cancel-upload', up.uploadId)">
@@ -370,14 +673,14 @@
         <!-- 待引用消息预览条 -->
         <div
           v-if="activeReplyTarget && !isBotDirectOff"
-          class="flex items-center justify-between gap-8px px-8px py-5px rounded-6px bg-#f3f4f6 text-12px text-#374151"
+          class="flex items-center justify-between gap-8px px-12px py-6px rounded-8px bg-v2-sidebar border border-solid border-v2-border text-12px text-v2-muted"
           data-testid="v2-composer-reply-bar">
           <span class="truncate">
             回复 {{ resolveSenderLabel(activeReplyTarget.senderId) }}: {{ activeReplyTarget.text }}
           </span>
           <button
             type="button"
-            class="px-6px py-1px rounded-4px border border-solid border-#d1d5db bg-#ffffff text-11px cursor-pointer shrink-0"
+            class="px-8px py-2px rounded-6px border border-solid border-v2-border bg-v2-canvas text-11px text-v2-muted hover:text-v2-ink cursor-pointer shrink-0"
             data-testid="v2-composer-reply-clear"
             aria-label="取消引用回复"
             @click="clearReplyTarget">
@@ -386,106 +689,117 @@
         </div>
 
         <!-- 群 @mentions 已选列表与选择器 -->
-        <div v-if="selectedMentions.length > 0" class="flex flex-wrap gap-4px" data-testid="v2-selected-mentions">
+        <div v-if="selectedMentions.length > 0" class="flex flex-wrap gap-6px" data-testid="v2-selected-mentions">
           <span
             v-for="uid in selectedMentions"
             :key="uid"
-            class="inline-flex items-center gap-4px px-6px py-2px rounded-full bg-#dbeafe text-#1d4ed8 text-11px"
+            class="inline-flex items-center gap-4px px-8px py-2px rounded-full bg-v2-active text-v2-ai-ink text-12px font-500"
             :data-testid="`v2-mention-chip-${uid}`">
             @{{ resolveSenderLabel(uid) }}
             <button
               type="button"
-              class="border-0 bg-transparent text-#1d4ed8 cursor-pointer p-0 text-11px"
+              class="border-0 bg-transparent text-v2-ai-ink cursor-pointer p-0 inline-flex items-center"
               aria-label="移除提及成员"
               @click="removeMention(uid)">
-              ×
+              <X :size="12" />
             </button>
           </span>
         </div>
 
         <div
           v-if="showMentionPicker && room.roomType === 'GROUP'"
-          class="flex flex-wrap gap-4px p-6px rounded-6px bg-#f8fafc border border-solid border-#e5e7eb"
+          class="flex flex-wrap gap-6px p-8px rounded-8px bg-v2-sidebar border border-solid border-v2-border"
           data-testid="v2-mention-picker">
-          <span v-if="mentionableMembers.length === 0" class="text-11px text-#6b7280">暂无可 @ 的群成员</span>
+          <span v-if="mentionableMembers.length === 0" class="text-12px text-v2-muted">暂无可 @ 的群成员</span>
           <button
             v-for="member in mentionableMembers"
             :key="member.userId"
             type="button"
-            class="px-8px py-3px rounded-4px border border-solid border-#d1d5db bg-#ffffff text-11px text-#111827 cursor-pointer"
+            class="px-8px py-4px rounded-6px border border-solid border-v2-border bg-v2-canvas text-12px text-v2-ink hover:border-v2-accent hover:text-v2-accent cursor-pointer transition-colors"
             :data-testid="`v2-mention-option-${member.userId}`"
             @click="addMention(member.userId)">
             @{{ resolveRoomDisplayName(member.nicknameInRoom, member.user.displayName) }}
           </button>
         </div>
 
-        <div v-if="sendError || localError" class="text-12px text-#dc2626" data-testid="v2-chat-send-error">
-          {{ sendError || localError }}
+        <div
+          v-if="sendError || localError"
+          class="flex items-center gap-6px text-12px text-v2-danger"
+          data-testid="v2-chat-send-error">
+          <AlertCircle :size="14" class="shrink-0" />
+          <span>{{ sendError || localError }}</span>
         </div>
 
         <div
           v-if="isBotDirectOff"
-          class="px-10px py-8px rounded-8px bg-#fef3c7 text-#92400e text-12px border border-solid border-#fcd34d"
+          class="px-12px py-8px rounded-8px bg-v2-warn-bg text-v2-warn text-12px border border-solid border-v2-warn-border"
           data-testid="v2-bot-policy-banner">
           当前策略已暂停向 Bot 发送新消息，仍可查看历史消息与既有附件。
         </div>
 
-        <!-- 附件与 @ 工具栏 -->
-        <div v-if="canUploadAttachment || room.roomType === 'GROUP'" class="flex items-center gap-6px">
-          <button
-            v-if="canUploadAttachment"
-            type="button"
-            class="px-8px py-3px rounded-6px border border-solid border-#d1d5db bg-#ffffff text-11px text-#374151 cursor-pointer"
-            data-testid="v2-composer-pick-image"
-            aria-label="发送图片"
-            @click="pickAndUpload('image')">
-            图片
-          </button>
-          <button
-            v-if="canUploadAttachment"
-            type="button"
-            class="px-8px py-3px rounded-6px border border-solid border-#d1d5db bg-#ffffff text-11px text-#374151 cursor-pointer"
-            data-testid="v2-composer-pick-file"
-            aria-label="发送文件"
-            @click="pickAndUpload('file')">
-            文件
-          </button>
-          <button
-            v-if="room.roomType === 'GROUP'"
-            type="button"
-            class="px-8px py-3px rounded-6px border border-solid border-#d1d5db bg-#ffffff text-11px text-#374151 cursor-pointer"
-            data-testid="v2-mention-toggle"
-            aria-label="选择群成员提及"
-            @click="showMentionPicker = !showMentionPicker">
-            @提及
-          </button>
-        </div>
-
-        <div v-if="!isBotDirectOff" class="flex items-end gap-8px">
+        <!-- 统一圆角输入框卡片（12px 圆角，#FFFFFF，1px #E4E9F0，聚焦 #2563EB + 柔光环） -->
+        <div
+          v-if="!isBotDirectOff"
+          class="v2-composer-box rounded-12px border border-solid border-v2-border bg-v2-canvas transition-all">
           <textarea
+            ref="composerInputRef"
             v-model="draft"
             rows="2"
-            class="flex-1 resize-none rounded-8px border border-solid border-#d1d5db p-8px text-13px text-#111827 bg-#ffffff box-border outline-none"
-            :placeholder="
-              canUploadAttachment
-                ? '输入消息（Enter 发送，Shift+Enter 换行；支持粘贴或拖放图片/文件）'
-                : '输入消息（Enter 发送，Shift+Enter 换行）'
-            "
+            class="w-full px-14px pt-12px pb-4px bg-transparent border-0 resize-none text-14px leading-normal text-v2-ink placeholder:text-v2-muted box-border outline-none"
+            :placeholder="composerPlaceholder"
             data-testid="v2-composer-input"
             aria-label="消息输入框"
             @compositionstart="imeGuard.onCompositionStart()"
             @compositionend="imeGuard.onCompositionEnd()"
             @keydown="handleKeydown"
             @paste="handlePasteFiles" />
-          <button
-            type="button"
-            class="px-14px py-8px rounded-8px bg-#2563eb text-#ffffff border-0 text-13px font-600 cursor-pointer shrink-0 disabled:opacity-50"
-            data-testid="v2-composer-send"
-            aria-label="发送消息"
-            :disabled="!draft.trim()"
-            @click="submitDraft">
-            发送
-          </button>
+          <div class="flex items-center justify-between px-10px pb-10px pt-4px">
+            <!-- 左侧简洁图标工具栏（仅保留附件、图片、@提及；严禁 `/` 斜杠占位按钮） -->
+            <div class="flex items-center gap-4px">
+              <button
+                v-if="canUploadAttachment"
+                type="button"
+                class="w-32px h-32px rounded-8px border-0 bg-transparent text-v2-muted hover:bg-v2-sidebar hover:text-v2-ink flex items-center justify-center cursor-pointer transition-colors"
+                data-testid="v2-composer-pick-file"
+                aria-label="发送文件"
+                title="上传文件"
+                @click="pickAndUpload('file')">
+                <Paperclip :size="16" />
+              </button>
+              <button
+                v-if="canUploadAttachment"
+                type="button"
+                class="w-32px h-32px rounded-8px border-0 bg-transparent text-v2-muted hover:bg-v2-sidebar hover:text-v2-ink flex items-center justify-center cursor-pointer transition-colors"
+                data-testid="v2-composer-pick-image"
+                aria-label="发送图片"
+                title="发送图片"
+                @click="pickAndUpload('image')">
+                <ImageIcon :size="16" />
+              </button>
+              <button
+                v-if="room.roomType === 'GROUP'"
+                type="button"
+                class="w-32px h-32px rounded-8px border-0 bg-transparent text-v2-muted hover:bg-v2-sidebar hover:text-v2-ink flex items-center justify-center cursor-pointer transition-colors"
+                data-testid="v2-mention-toggle"
+                aria-label="选择群成员提及"
+                title="提及群成员"
+                @click="showMentionPicker = !showMentionPicker">
+                <AtSign :size="16" />
+              </button>
+            </div>
+
+            <!-- 右侧主发送按钮 -->
+            <button
+              type="button"
+              class="inline-flex items-center gap-6px px-14px py-6px rounded-8px bg-v2-accent hover:bg-v2-accent-hover text-white border-0 text-13px font-600 cursor-pointer shrink-0 disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
+              data-testid="v2-composer-send"
+              aria-label="发送消息"
+              :disabled="!draft.trim()"
+              @click="submitDraft">
+              <span>发送</span>
+              <Send :size="14" />
+            </button>
+          </div>
         </div>
       </footer>
     </template>
@@ -493,8 +807,32 @@
 </template>
 
 <script setup lang="ts">
+import {
+  AlertCircle,
+  ArrowLeft,
+  AtSign,
+  Bot,
+  Check,
+  CheckCheck,
+  Copy,
+  Download,
+  FileText,
+  Hash,
+  Image as ImageIcon,
+  MessageSquare,
+  Paperclip,
+  Quote,
+  RefreshCw,
+  Send,
+  SlidersHorizontal,
+  Sparkles,
+  X
+} from 'lucide-vue-next'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { showMessageSeq } from '@/config/runtimeConfig'
+import { DEFAULT_V2_API_PATH, resolveV2Endpoints } from '@/config/deployment'
+import { resolveAvatarDisplayUrl } from '@/core/api'
+import { copyTextToClipboard } from '@/core/clipboard'
 import { getV2CoreContext } from '@/core/context'
 import { createImeComposerGuard } from '@/core/ime'
 import { renderSafeBotMarkdown } from '@/core/markdown'
@@ -518,6 +856,8 @@ import type { PublicUser } from '@/platform/contracts/auth'
 import { MAX_ATTACHMENT_BYTES, type PickedFile } from '@/platform/contracts/file'
 import { SessionEpochStaleError, V2HttpError } from '@/platform/contracts/http'
 import { filesToPickedFiles } from '@/platform/web/webFilePort'
+
+type BotMarkdownSegment = { type: 'md'; html: string } | { type: 'code'; lang: string; code: string }
 
 const props = defineProps<{
   room: V2RoomView | null
@@ -561,7 +901,11 @@ const showMentionPicker = ref(false)
 const selectedMentions = ref<string[]>([])
 const activeReplyTarget = ref<V2TimelineItem | null>(null)
 const scrollContainerRef = ref<HTMLElement | null>(null)
+const composerInputRef = ref<HTMLTextAreaElement | null>(null)
 const imeGuard = createImeComposerGuard()
+
+const copiedKey = ref<string | null>(null)
+let copiedTimer: ReturnType<typeof setTimeout> | null = null
 
 const isNativePlatform = ref(false)
 const attachmentPreviewById = ref<Record<string, { url: string; localCached: boolean }>>({})
@@ -635,10 +979,10 @@ const formatTaskDisplay = (task: V2BotTaskEntry) => {
 const taskToneClass = (task: V2BotTaskEntry): string => {
   const tone = formatTaskDisplay(task).tone
   if (tone === 'success') return 'bg-#f0fdf4 border-#bbf7d0 text-#166534'
-  if (tone === 'warning') return 'bg-#fffbeb border-#fde68a text-#92400e'
-  if (tone === 'danger') return 'bg-#fef2f2 border-#fecaca text-#b91c1c'
-  if (tone === 'info') return 'bg-#eff6ff border-#bfdbfe text-#1d4ed8'
-  return 'bg-#f3f4f6 border-#e5e7eb text-#4b5563'
+  if (tone === 'warning') return 'bg-v2-warn-bg border-v2-warn-border text-v2-warn'
+  if (tone === 'danger') return 'bg-#fef2f2 border-#fecaca text-v2-danger'
+  if (tone === 'info') return 'bg-v2-ai-bg border-v2-ai-border border-l-3px border-l-v2-ai-bar text-v2-ai-ink'
+  return 'bg-v2-sidebar border-v2-border text-v2-muted'
 }
 
 const emitRefreshTask = (task: V2BotTaskEntry) => {
@@ -664,6 +1008,23 @@ const visibleTimeline = computed<V2TimelineItem[]>(() => {
     }
     return true
   })
+})
+
+const timelineTopDividerLabel = computed(() => {
+  if (visibleTimeline.value.length === 0) return '暂无消息'
+  const first = visibleTimeline.value[0]
+  const ms = first.committedAt ? Date.parse(first.committedAt) : first.createdAtMs
+  if (!Number.isFinite(ms) || ms <= 0) return '已加载全部可见历史'
+  const target = new Date(ms)
+  const now = new Date()
+  if (
+    target.getFullYear() === now.getFullYear() &&
+    target.getMonth() === now.getMonth() &&
+    target.getDate() === now.getDate()
+  ) {
+    return '今天'
+  }
+  return `${target.getMonth() + 1}月${target.getDate()}日`
 })
 
 const lastTailKey = computed(() =>
@@ -703,6 +1064,35 @@ const isDirectBotRoom = computed(() => {
 const isBotDirectOff = computed(() => isDirectBotRoom.value && effectiveBotMode.value === 'OFF')
 const canUploadAttachment = computed(() => !(isDirectBotRoom.value && effectiveBotMode.value !== 'ALL'))
 
+const headerMetaBadge = computed<string | null>(() => {
+  if (!props.room) return null
+  if (props.room.roomType === 'GROUP') {
+    const memberList = props.members ?? []
+    if (memberList.length === 0) return '群聊'
+    const firstBot = memberList.find((m) => isPositiveBotUser(m.userId, m.user))
+    if (firstBot) {
+      const botName = resolveRoomDisplayName(firstBot.nicknameInRoom, firstBot.user.displayName)
+      return `${memberList.length} 位成员 · 已拉入 ${botName}`
+    }
+    return `${memberList.length} 位成员`
+  }
+  if (isDirectBotRoom.value) return 'AI 助手'
+  return null
+})
+
+const composerPlaceholder = computed(() => {
+  if (!props.room) return '输入消息'
+  if (props.room.roomType === 'GROUP') {
+    const groupBot = (props.members ?? []).find((m) => isPositiveBotUser(m.userId, m.user))
+    if (groupBot && effectiveBotMode.value === 'ALL') {
+      const botName = resolveRoomDisplayName(groupBot.nicknameInRoom, groupBot.user.displayName)
+      return `发送消息给 #${props.room.displayName}，或 @${botName} 提问…`
+    }
+    return `发送消息给 #${props.room.displayName}…`
+  }
+  return `发送消息给 ${props.room.displayName}…`
+})
+
 const mentionableMembers = computed(() => {
   return (props.members ?? []).filter((m) => {
     if (m.userId === props.currentUserId || blockedSet.value.has(m.userId)) return false
@@ -734,6 +1124,124 @@ const resolveSenderLabel = (userId: string): string => {
     return '我'
   }
   return userId
+}
+
+const apiBaseUrl = computed(() => {
+  try {
+    const ctx = getV2CoreContext()
+    return resolveV2Endpoints({ runtimePlatform: ctx.platform.runtime.runtimePlatform }).apiBaseUrl
+  } catch {
+    return DEFAULT_V2_API_PATH
+  }
+})
+
+const resolveSenderAvatar = (userId: string): string | null => {
+  const member = membersByUserId.value[userId]
+  const rawUrl = member?.user?.avatarUrl ?? props.usersById?.[userId]?.avatarUrl ?? null
+  return resolveAvatarDisplayUrl(rawUrl, apiBaseUrl.value)
+}
+
+const humanAvatarClass = (item: V2TimelineItem): string => {
+  if (item.isSelf) {
+    return 'bg-v2-active text-v2-ai-ink border border-solid border-v2-border'
+  }
+  return 'bg-v2-rail text-v2-ink'
+}
+
+const formatMessageTime = (item: V2TimelineItem): string => {
+  const ms = item.committedAt ? Date.parse(item.committedAt) : item.createdAtMs
+  if (!Number.isFinite(ms) || ms <= 0) return ''
+  const dt = new Date(ms)
+  const hh = String(dt.getHours()).padStart(2, '0')
+  const mm = String(dt.getMinutes()).padStart(2, '0')
+  return `${hh}:${mm}`
+}
+
+const getBotMarkdownSegments = (text: string): BotMarkdownSegment[] => {
+  if (!text) return []
+  if (!text.includes('```') && !text.includes('~~~')) {
+    return [{ type: 'md', html: renderSafeBotMarkdown(text) }]
+  }
+  const lines = text.replace(/\r\n?/g, '\n').split('\n')
+  const segments: BotMarkdownSegment[] = []
+  const mdBuf: string[] = []
+  let i = 0
+
+  const flushMd = () => {
+    if (mdBuf.length === 0) return
+    const chunk = mdBuf.join('\n')
+    mdBuf.length = 0
+    const html = renderSafeBotMarkdown(chunk)
+    if (html) segments.push({ type: 'md', html })
+  }
+
+  while (i < lines.length) {
+    const raw = lines[i]
+    const fenceMatch = raw.match(/^( {0,3})(`{3,}|~{3,})([^\n]*)$/)
+    if (fenceMatch) {
+      const indentLen = fenceMatch[1].length
+      const fenceStr = fenceMatch[2]
+      const fenceChar = fenceStr[0]
+      const info = fenceMatch[3]
+      if (fenceChar === '`' && info.includes('`')) {
+        mdBuf.push(raw)
+        i += 1
+        continue
+      }
+      flushMd()
+      const rawLang = info.trim().split(/\s+/)[0] ?? ''
+      const lang = /^[A-Za-z0-9_+-]{1,32}$/.test(rawLang) ? rawLang.replace(/[^A-Za-z0-9_-]/g, '') : ''
+      const codeLines: string[] = []
+      i += 1
+      while (i < lines.length) {
+        const closeLine = lines[i]
+        const closeMatch = closeLine.match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/)
+        if (closeMatch && closeMatch[1][0] === fenceChar && closeMatch[1].length >= fenceStr.length) {
+          i += 1
+          break
+        }
+        let strip = 0
+        while (strip < indentLen && strip < closeLine.length && closeLine.charCodeAt(strip) === 0x20) {
+          strip += 1
+        }
+        codeLines.push(strip > 0 ? closeLine.slice(strip) : closeLine)
+        i += 1
+      }
+      segments.push({ type: 'code', lang, code: codeLines.join('\n') })
+      continue
+    }
+    mdBuf.push(raw)
+    i += 1
+  }
+  flushMd()
+  return segments
+}
+
+const handleCopyText = async (key: string, text: string) => {
+  const ok = await copyTextToClipboard(text)
+  if (!ok) return
+  copiedKey.value = key
+  if (copiedTimer !== null) clearTimeout(copiedTimer)
+  copiedTimer = setTimeout(() => {
+    if (copiedKey.value === key) copiedKey.value = null
+    copiedTimer = null
+  }, 1800)
+}
+
+const handleContinueFollowup = (item: V2TimelineItem) => {
+  if (isBotDirectOff.value) return
+  selectReplyTarget(item)
+  if (
+    props.room?.roomType === 'GROUP' &&
+    effectiveBotMode.value === 'ALL' &&
+    item.senderId &&
+    !blockedSet.value.has(item.senderId)
+  ) {
+    addMention(item.senderId)
+  }
+  void nextTick(() => {
+    composerInputRef.value?.focus()
+  })
 }
 
 const formatQuotedMessage = (replyToId: string): string => {
@@ -987,6 +1495,10 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   stopTaskClock()
+  if (copiedTimer !== null) {
+    clearTimeout(copiedTimer)
+    copiedTimer = null
+  }
   unsubEpochChange?.()
   unsubEpochChange = null
   abortAndResetPreviews()
@@ -1203,7 +1715,7 @@ const handleKeydown = (event: KeyboardEvent) => {
 }
 
 .v2-bot-markdown :deep(p) {
-  margin: 0 0 6px;
+  margin: 0 0 8px;
   white-space: pre-wrap;
 }
 
@@ -1217,7 +1729,7 @@ const handleKeydown = (event: KeyboardEvent) => {
 .v2-bot-markdown :deep(h4),
 .v2-bot-markdown :deep(h5),
 .v2-bot-markdown :deep(h6) {
-  margin: 6px 0 4px;
+  margin: 8px 0 4px;
   font-weight: 600;
   line-height: 1.35;
 }
@@ -1256,8 +1768,8 @@ const handleKeydown = (event: KeyboardEvent) => {
 
 .v2-bot-markdown :deep(ul),
 .v2-bot-markdown :deep(ol) {
-  margin: 4px 0 6px;
-  padding-left: 18px;
+  margin: 6px 0 8px;
+  padding-left: 20px;
 }
 
 .v2-bot-markdown :deep(ul) {
@@ -1268,37 +1780,42 @@ const handleKeydown = (event: KeyboardEvent) => {
   list-style-type: decimal;
 }
 
+.v2-bot-markdown :deep(li) {
+  margin: 3px 0;
+}
+
 .v2-bot-markdown :deep(blockquote) {
-  margin: 4px 0 6px;
-  padding: 4px 8px;
-  border-left: 3px solid #cbd5e1;
-  background: #f8fafc;
-  color: #475569;
+  margin: 6px 0 8px;
+  padding: 6px 10px;
+  border-left: 3px solid var(--v2-ai-bar, #60a5fa);
+  background: var(--v2-bg-canvas, #ffffff);
+  color: var(--v2-text-secondary, #64748b);
+  border-radius: 4px;
 }
 
 .v2-bot-markdown :deep(pre.v2-md-pre) {
-  margin: 6px 0;
-  padding: 8px;
-  border-radius: 6px;
-  background: #0f172a;
-  color: #f8fafc;
+  margin: 0;
+  padding: 12px 14px;
+  background: var(--v2-bg-code, #f8fafc);
+  color: var(--v2-text-primary, #18181b);
   overflow-x: auto;
-  white-space: pre-wrap;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace;
-  font-size: 12px;
+  white-space: pre;
+  font-family: var(--v2-font-mono, ui-monospace, SFMono-Regular, Consolas, Menlo, monospace);
+  font-size: 12.5px;
   line-height: 1.5;
 }
 
 .v2-bot-markdown :deep(code.v2-md-inline-code) {
-  padding: 1px 4px;
+  padding: 1px 5px;
   border-radius: 4px;
-  background: #f1f5f9;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace;
+  background: var(--v2-bg-code, #f8fafc);
+  border: 1px solid var(--v2-border-subtle, #e4e9f0);
+  font-family: var(--v2-font-mono, ui-monospace, SFMono-Regular, Consolas, Menlo, monospace);
   font-size: 12px;
 }
 
 .v2-bot-markdown :deep(a) {
-  color: #2563eb;
+  color: var(--v2-ai-ink, #1d4ed8);
   text-decoration: underline;
 }
 
@@ -1307,13 +1824,13 @@ const handleKeydown = (event: KeyboardEvent) => {
   max-width: 100%;
   overflow-x: auto;
   border-collapse: collapse;
-  margin: 6px 0;
+  margin: 8px 0;
   font-size: 12px;
 }
 
 .v2-bot-markdown :deep(th),
 .v2-bot-markdown :deep(td) {
-  border: 1px solid #cbd5e1;
-  padding: 4px 6px;
+  border: 1px solid var(--v2-border-subtle, #e4e9f0);
+  padding: 5px 8px;
 }
 </style>

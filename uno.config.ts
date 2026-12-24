@@ -65,7 +65,30 @@ export default defineConfig({
       border: 'var(--border)',
       card: 'var(--card)',
       'card-foreground': 'var(--card-foreground)',
-      input: 'var(--input)'
+      input: 'var(--input)',
+      'v2-canvas': 'var(--v2-bg-canvas)',
+      'v2-sidebar': 'var(--v2-bg-sidebar)',
+      'v2-rail': 'var(--v2-bg-rail)',
+      'v2-code': 'var(--v2-bg-code)',
+      'v2-border': 'var(--v2-border-subtle)',
+      'v2-ink': 'var(--v2-text-primary)',
+      'v2-muted': 'var(--v2-text-secondary)',
+      'v2-accent': 'var(--v2-accent)',
+      'v2-accent-hover': 'var(--v2-accent-hover)',
+      'v2-active': 'var(--v2-active-fill)',
+      'v2-ai-bg': 'var(--v2-ai-bg)',
+      'v2-ai-border': 'var(--v2-ai-border)',
+      'v2-ai-bar': 'var(--v2-ai-bar)',
+      'v2-ai-ink': 'var(--v2-ai-ink)',
+      'v2-online': 'var(--v2-status-online)',
+      'v2-warn': 'var(--v2-status-warn)',
+      'v2-warn-bg': 'var(--v2-status-warn-bg)',
+      'v2-warn-border': 'var(--v2-status-warn-border)',
+      'v2-danger': 'var(--v2-status-danger)'
+    },
+    fontFamily: {
+      'v2-sans': 'var(--v2-font-sans)',
+      'v2-mono': 'var(--v2-font-mono)'
     }
   }
 })
