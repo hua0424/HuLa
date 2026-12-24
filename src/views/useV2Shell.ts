@@ -1,18 +1,18 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { getV2CoreContext } from '@/core/context'
-import { useV2AiclawStore } from '@/core/stores/aiclaw'
+import { useV2BotStore } from '@/core/stores/bot'
 import { useV2ChatStore } from '@/core/stores/chat'
 import { useV2ContactsStore } from '@/core/stores/contacts'
 import { useV2SessionStore } from '@/core/stores/session'
-import { formatAiclawPolicyDeniedError } from '@/core/types'
+import { formatBotPolicyDeniedError } from '@/core/types'
 import type { PublicUser } from '@/platform/contracts/auth'
 import type { PickedFile } from '@/platform/contracts/file'
 import { V2HttpError } from '@/platform/contracts/http'
 import type { WebStoragePort } from '@/platform/web/webStoragePort'
 import { resolveEffectiveLayoutMode, resolveRouteFamily } from '@/router/webLayout'
 
-export type V2ShellTab = 'chat' | 'groups' | 'contacts' | 'notifications' | 'aiclaw' | 'profile'
+export type V2ShellTab = 'chat' | 'groups' | 'contacts' | 'notifications' | 'bot' | 'profile'
 
 export function useV2Shell() {
   const route = useRoute()
@@ -20,7 +20,7 @@ export function useV2Shell() {
   const sessionStore = useV2SessionStore()
   const chatStore = useV2ChatStore()
   const contactsStore = useV2ContactsStore()
-  const aiclawStore = useV2AiclawStore()
+  const botStore = useV2BotStore()
 
   const platform = getV2CoreContext().platform
   const layoutMode = computed(() => resolveEffectiveLayoutMode(route, platform.runtime))
@@ -49,9 +49,9 @@ export function useV2Shell() {
   )
   const allInFlightUploads = computed(() => Object.values(chatStore.inFlightUploads))
   const activeRoomBlockedUserIds = computed(() => chatStore.getEffectiveBlockedUserIds(chatStore.activeRoomId))
-  const activeRoomTasksByMessage = computed(() => aiclawStore.getTasksByMessageForRoom(chatStore.activeRoomId))
-  const activeRoomBusyRuns = computed(() => aiclawStore.getBusyRunsForRoom(chatStore.activeRoomId))
-  const ownedAiclawIds = computed(() => aiclawStore.instances.map((item) => item.aiclawId))
+  const activeRoomTasksByMessage = computed(() => botStore.getTasksByMessageForRoom(chatStore.activeRoomId))
+  const activeRoomBusyRuns = computed(() => botStore.getBusyRunsForRoom(chatStore.activeRoomId))
+  const ownedBotIds = computed(() => botStore.ownedBotIds)
   const usersByIdWithSelf = computed<Record<string, PublicUser>>(() => {
     const account = sessionStore.currentAccount
     if (!account) return contactsStore.usersById
@@ -99,7 +99,7 @@ export function useV2Shell() {
       if (!nextId) {
         settingsOpen.value = false
       }
-      aiclawStore.startRoomTaskPolling(nextId)
+      botStore.startRoomTaskPolling(nextId)
     },
     { immediate: true }
   )
@@ -107,7 +107,7 @@ export function useV2Shell() {
   const handleForegroundCalibrate = () => {
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
     if (sessionStore.isAuthenticated && chatStore.activeRoomId) {
-      void aiclawStore.calibrateActiveRoomTasks()
+      void botStore.calibrateActiveRoomTasks()
     }
   }
 
@@ -163,7 +163,7 @@ export function useV2Shell() {
   })
 
   onBeforeUnmount(() => {
-    aiclawStore.stopRoomTaskPolling()
+    botStore.stopRoomTaskPolling()
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', handleForegroundCalibrate)
     }
@@ -216,11 +216,11 @@ export function useV2Shell() {
   }
 
   const formatSendError = (error: unknown): string => {
-    if (error instanceof V2HttpError && error.status === 403 && error.code === 'AICLAW_POLICY_DENIED') {
-      return formatAiclawPolicyDeniedError(error.message)
+    if (error instanceof V2HttpError && error.status === 403 && error.code === 'BOT_POLICY_DENIED') {
+      return formatBotPolicyDeniedError(error.message)
     }
     if (error instanceof V2HttpError && error.status === 404 && error.code === 'USER_NOT_FOUND') {
-      return '该 Aiclaw 实例已停用或已删除，无法发送消息 (404 USER_NOT_FOUND)'
+      return '该 Bot 已停用或已删除，无法发送消息 (404 USER_NOT_FOUND)'
     }
     return error instanceof Error ? error.message : String(error)
   }
@@ -239,12 +239,12 @@ export function useV2Shell() {
     roomId: string
     runId: string
     messageId: string
-    targetAiclawId: string
+    targetBotId: string
   }) => {
-    await aiclawStore
+    await botStore
       .refreshTaskRun(payload.roomId, payload.runId, {
         messageId: payload.messageId,
-        targetAiclawId: payload.targetAiclawId
+        targetBotId: payload.targetBotId
       })
       .catch(() => {})
   }
@@ -336,7 +336,7 @@ export function useV2Shell() {
     activeRoomBlockedUserIds,
     activeRoomTasksByMessage,
     activeRoomBusyRuns,
-    ownedAiclawIds,
+    ownedBotIds,
     usersByIdWithSelf,
     handleSelectRoom,
     handleMobileBack,

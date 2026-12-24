@@ -2,7 +2,7 @@ import type { WindowNotice } from '@/platform/contracts/window'
 
 export type ClientType = 'WINDOWS' | 'ANDROID' | 'H5'
 
-export type AccountType = 'HUMAN' | 'AICLAW'
+export type AccountType = 'HUMAN' | 'BOT'
 
 export type LogoutReason = 'user' | 'expired' | 'kicked' | 'switch'
 

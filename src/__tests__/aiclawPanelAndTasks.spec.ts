@@ -2,24 +2,22 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import V2AiclawPanel from '@/components/V2AiclawPanel.vue'
+import V2BotManagementPanel from '@/components/V2BotManagementPanel.vue'
 import V2ChatPane from '@/components/V2ChatPane.vue'
 import { resetV2CoreContextForTest } from '@/core/context'
-import { AICLAW_MAX_INLINE_TEXT_BYTES, renderSafeAiclawMarkdown } from '@/core/markdown'
-import {
-  describeAiclawTaskState,
-  HANDOVER_UNCONFIRMED_MS,
-  useV2AiclawStore,
-  type V2AiclawTaskEntry
-} from '@/core/stores/aiclaw'
+import { BOT_MAX_INLINE_TEXT_BYTES, renderSafeBotMarkdown } from '@/core/markdown'
+import { describeBotTaskState, HANDOVER_UNCONFIRMED_MS, useV2BotStore, type V2BotTaskEntry } from '@/core/stores/bot'
 import { useV2ChatStore } from '@/core/stores/chat'
 import { useV2ContactsStore } from '@/core/stores/contacts'
 import { useV2SessionStore } from '@/core/stores/session'
 import {
-  type AiclawInstanceDto,
-  type AiclawTaskViewDto,
-  buildCreateAiclawInstancePayload,
-  buildPatchAiclawInstancePayload,
+  type BotDetail,
+  type BotTaskViewDto,
+  buildCreateBotPayload,
+  buildCreateHostPayload,
+  buildPatchBotPayload,
+  buildPatchHostPayload,
+  type HostSummary,
   type RoomMemberDto,
   type RoomSummaryDto,
   type ServerMessageDto,
@@ -30,12 +28,27 @@ import { createPlatformContainer } from '@/platform'
 import { V2HttpError } from '@/platform/contracts/http'
 import V2ShellView from '@/views/V2ShellView.vue'
 
+function makeHost(overrides: Partial<HostSummary> = {}): HostSummary {
+  return {
+    hostId: 'h_alpha',
+    displayName: '开发机 Host',
+    enabled: true,
+    online: true,
+    osPlatform: 'win32',
+    osArch: 'x64',
+    frameworks: [],
+    catalogVersion: '1',
+    botCount: 0,
+    ...overrides
+  }
+}
+
 function makeRoomSummary(overrides: Partial<RoomSummaryDto> = {}): RoomSummaryDto {
   return {
-    roomId: 'grp_aiclaw',
+    roomId: 'grp_bot',
     roomType: 'GROUP',
     peerUserId: null,
-    name: 'Aiclaw 群聊',
+    name: 'Bot 群聊',
     avatarUrl: null,
     ownerId: 'usr_alice_01',
     updatedAt: '2026-12-13T08:00:00.000Z',
@@ -54,9 +67,9 @@ function makeRoomSummary(overrides: Partial<RoomSummaryDto> = {}): RoomSummaryDt
 
 function makeRoomView(overrides: Partial<V2RoomView> = {}): V2RoomView {
   return {
-    roomId: 'grp_aiclaw',
+    roomId: 'grp_bot',
     roomType: 'GROUP',
-    name: 'Aiclaw 群聊',
+    name: 'Bot 群聊',
     avatarUrl: null,
     peerUserId: null,
     ownerId: 'usr_alice_01',
@@ -71,7 +84,7 @@ function makeRoomView(overrides: Partial<V2RoomView> = {}): V2RoomView {
     readSeq: '10',
     remark: null,
     peerUser: null,
-    displayName: 'Aiclaw 群聊',
+    displayName: 'Bot 群聊',
     displayAvatarUrl: null,
     previewText: '',
     unreadCount: 0,
@@ -79,11 +92,11 @@ function makeRoomView(overrides: Partial<V2RoomView> = {}): V2RoomView {
   }
 }
 
-function makeTaskEntry(overrides: Partial<V2AiclawTaskEntry> = {}): V2AiclawTaskEntry {
+function makeTaskEntry(overrides: Partial<V2BotTaskEntry> = {}): V2BotTaskEntry {
   return {
     deliveryId: 'd_1',
     messageId: 'm_1',
-    targetAiclawId: 'ac_bot_1',
+    targetBotId: 'bot_1',
     state: 'RUNNING',
     version: '2',
     runId: 'run_1',
@@ -93,7 +106,7 @@ function makeTaskEntry(overrides: Partial<V2AiclawTaskEntry> = {}): V2AiclawTask
     failureCode: null,
     failureSummary: null,
     handoverDeadline: null,
-    roomId: 'grp_aiclaw',
+    roomId: 'grp_bot',
     memberEpoch: '1',
     firstSeenAtMs: Date.parse('2026-12-13T08:00:00.000Z'),
     updatedAtMs: Date.parse('2026-12-13T08:00:00.000Z'),
@@ -110,7 +123,7 @@ function makeTaskEntry(overrides: Partial<V2AiclawTaskEntry> = {}): V2AiclawTask
 function makeTimelineItem(overrides: Partial<V2TimelineItem> = {}): V2TimelineItem {
   return {
     key: 'msg:m_1',
-    roomId: 'grp_aiclaw',
+    roomId: 'grp_bot',
     messageId: 'm_1',
     clientMessageId: '11111111-2222-4333-8444-555555555555',
     seq: '1',
@@ -119,7 +132,7 @@ function makeTimelineItem(overrides: Partial<V2TimelineItem> = {}): V2TimelineIt
     kind: 'TEXT',
     body: { text: '你好' },
     text: '你好',
-    mentions: ['ac_bot_1'],
+    mentions: ['bot_1'],
     inReplyTo: null,
     committedAt: '2026-12-13T08:00:00.000Z',
     createdAtMs: Date.parse('2026-12-13T08:00:00.000Z'),
@@ -130,7 +143,7 @@ function makeTimelineItem(overrides: Partial<V2TimelineItem> = {}): V2TimelineIt
   }
 }
 
-describe('v2 #545 AiclawPanel, Task Status, Group Busy, Manual Refresh & Safe Markdown', () => {
+describe('v2 #545/#602 BotManagementPanel, Task Status, Group Busy, Manual Refresh & Safe Markdown', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     resetV2CoreContextForTest()
@@ -142,42 +155,58 @@ describe('v2 #545 AiclawPanel, Task Status, Group Busy, Manual Refresh & Safe Ma
     }
   })
 
-  it('validates Aiclaw instance create/patch payload builders strictly', () => {
+  it('validates Host & Bot create/patch payload builders strictly (sending null instead of empty string for optional fields)', () => {
+    expect(buildCreateHostPayload({ displayName: '  工作站  ' })).toEqual({ displayName: '工作站' })
+    expect(() => buildCreateHostPayload({ displayName: '   ' })).toThrow()
+    expect(buildPatchHostPayload({ enabled: false })).toEqual({ enabled: false })
+    expect(() => buildPatchHostPayload({})).toThrow()
+
     expect(
-      buildCreateAiclawInstancePayload({ displayName: '  代码助手  ', persona: '严谨简洁', enabled: true })
+      buildCreateBotPayload({ hostId: 'h_1', displayName: '  代码助手  ', persona: '严谨简洁', enabled: true })
     ).toEqual({
+      hostId: 'h_1',
       displayName: '代码助手',
       persona: '严谨简洁',
       enabled: true
     })
-    expect(() => buildCreateAiclawInstancePayload({ displayName: '   ' })).toThrow()
-    expect(() => buildCreateAiclawInstancePayload({ displayName: '助手', avatarUrl: '' })).toThrow()
+    expect(buildCreateBotPayload({ hostId: 'h_1', displayName: '助手', frameworkId: null, persona: '   ' })).toEqual({
+      hostId: 'h_1',
+      displayName: '助手',
+      frameworkId: null
+    })
+    expect(() => buildCreateBotPayload({ hostId: '', displayName: '助手' })).toThrow()
+    expect(() => buildCreateBotPayload({ hostId: 'h_1', displayName: '   ' })).toThrow()
+    expect(() => buildCreateBotPayload({ hostId: 'h_1', displayName: '助手', avatarUrl: '' })).toThrow()
     expect(() =>
-      buildCreateAiclawInstancePayload({ displayName: '助手', avatarUrl: 'https://evil.example/a.png' })
+      buildCreateBotPayload({ hostId: 'h_1', displayName: '助手', avatarUrl: 'https://evil.example/a.png' })
     ).toThrow()
     expect(
-      buildCreateAiclawInstancePayload({ displayName: '助手', avatarUrl: '/api/v2/assets/avatars/ac1.png' })
+      buildCreateBotPayload({ hostId: 'h_1', displayName: '助手', avatarUrl: '/api/v2/assets/avatars/b1.png' })
     ).toEqual({
+      hostId: 'h_1',
       displayName: '助手',
-      avatarUrl: '/api/v2/assets/avatars/ac1.png'
+      avatarUrl: '/api/v2/assets/avatars/b1.png'
     })
 
-    expect(buildPatchAiclawInstancePayload({ avatarUrl: null })).toEqual({ avatarUrl: null })
-    expect(buildPatchAiclawInstancePayload({ displayName: '新名字', persona: '新人设' })).toEqual({
+    expect(buildPatchBotPayload({ avatarUrl: null })).toEqual({ avatarUrl: null })
+    expect(buildPatchBotPayload({ persona: '' })).toEqual({ persona: null })
+    expect(buildPatchBotPayload({ displayName: '新名字', persona: '新人设', frameworkId: 'codex' })).toEqual({
       displayName: '新名字',
-      persona: '新人设'
+      persona: '新人设',
+      frameworkId: 'codex'
     })
-    expect(() => buildPatchAiclawInstancePayload({ avatarUrl: '' })).toThrow()
-    expect(() => buildPatchAiclawInstancePayload({})).toThrow()
+    expect(() => buildPatchBotPayload({ avatarUrl: '' })).toThrow()
+    expect(() => buildPatchBotPayload({})).toThrow()
   })
 
-  it('supports AiclawPanel CRUD, avatar upload/clear, persona configVersion sync, toggle, rotate-secret & delete confirmation', async () => {
+  it('supports Host & Bot CRUD, avatar upload/clear, persona configVersion sync, toggle, rotate host secret & delete confirmation', async () => {
     const platform = createPlatformContainer({ mode: 'mock', runtimePlatform: 'tauri-windows' })
     const sessionStore = useV2SessionStore()
-    const aiclawStore = useV2AiclawStore()
+    const botStore = useV2BotStore()
     sessionStore.bindPlatform(platform)
 
-    const instancesDb = new Map<string, AiclawInstanceDto>()
+    const hostsDb = new Map<string, HostSummary>([['h_alpha', makeHost()]])
+    const botsDb = new Map<string, BotDetail>()
     const recorded: Array<{ method: string; path: string; body: unknown }> = []
 
     platform.mockControls!.setHttpHandler((req) => {
@@ -187,35 +216,52 @@ describe('v2 #545 AiclawPanel, Task Status, Group Busy, Manual Refresh & Safe Ma
       if (req.method === 'GET' && req.path === '/api/v2/notifications') return { items: [], nextCursor: null }
       if (req.method === 'GET' && req.path === '/api/v2/blocks') return { items: [] }
 
-      if (req.method === 'GET' && req.path === '/api/v2/aiclaw/instances') {
-        return { items: Array.from(instancesDb.values()) }
+      if (req.method === 'GET' && req.path === '/api/v2/hosts') {
+        return { items: Array.from(hostsDb.values()) }
       }
-      if (req.method === 'POST' && req.path === '/api/v2/aiclaw/instances') {
-        const body = req.body as { displayName: string; avatarUrl?: string | null; persona?: string; enabled?: boolean }
-        const created: AiclawInstanceDto = {
-          aiclawId: 'ac_alpha',
+      if (req.method === 'POST' && req.path === '/api/v2/hosts/h_alpha/secret/rotate') {
+        return { hostId: 'h_alpha', secretVersion: 2, hostSecret: 'sec_rotated_once_999' }
+      }
+      if (req.method === 'GET' && req.path === '/api/v2/bots') {
+        return { items: Array.from(botsDb.values()) }
+      }
+      if (req.method === 'POST' && req.path === '/api/v2/bots') {
+        const body = req.body as {
+          hostId: string
+          displayName: string
+          avatarUrl?: string | null
+          persona?: string | null
+          enabled?: boolean
+        }
+        const created: BotDetail = {
+          botId: 'bot_alpha',
+          hostId: body.hostId,
           displayName: body.displayName,
           avatarUrl: body.avatarUrl ?? null,
           persona: body.persona ?? null,
+          frameworkId: null,
+          modelId: null,
+          reasoningEffort: null,
           configVersion: '1',
+          contextGeneration: '1',
           enabled: body.enabled ?? true
         }
-        instancesDb.set(created.aiclawId, created)
-        return { ...created, instanceSecret: 'sec_initial_once_123' }
+        botsDb.set(created.botId, created)
+        return { bot: created }
       }
-      if (req.method === 'PATCH' && req.path === '/api/v2/aiclaw/instances/ac_alpha') {
-        const prev = instancesDb.get('ac_alpha')!
+      if (req.method === 'PATCH' && req.path === '/api/v2/bots/bot_alpha') {
+        const prev = botsDb.get('bot_alpha')!
         const body = req.body as {
           displayName?: string
           avatarUrl?: string | null
-          persona?: string
+          persona?: string | null
           enabled?: boolean
         }
         const profileChanged =
           (body.displayName !== undefined && body.displayName !== prev.displayName) ||
           (body.avatarUrl !== undefined && body.avatarUrl !== prev.avatarUrl) ||
           (body.persona !== undefined && body.persona !== prev.persona)
-        const next: AiclawInstanceDto = {
+        const next: BotDetail = {
           ...prev,
           displayName: body.displayName ?? prev.displayName,
           avatarUrl: body.avatarUrl === undefined ? prev.avatarUrl : body.avatarUrl,
@@ -223,14 +269,11 @@ describe('v2 #545 AiclawPanel, Task Status, Group Busy, Manual Refresh & Safe Ma
           enabled: body.enabled === undefined ? prev.enabled : body.enabled,
           configVersion: profileChanged ? String(Number(prev.configVersion) + 1) : prev.configVersion
         }
-        instancesDb.set(next.aiclawId, next)
-        return next
+        botsDb.set(next.botId, next)
+        return { bot: next }
       }
-      if (req.method === 'POST' && req.path === '/api/v2/aiclaw/instances/ac_alpha/rotate-secret') {
-        return { aiclawId: 'ac_alpha', instanceSecret: 'sec_rotated_once_999' }
-      }
-      if (req.method === 'DELETE' && req.path === '/api/v2/aiclaw/instances/ac_alpha') {
-        instancesDb.delete('ac_alpha')
+      if (req.method === 'DELETE' && req.path === '/api/v2/bots/bot_alpha') {
+        botsDb.delete('bot_alpha')
         return undefined
       }
       return {}
@@ -238,72 +281,70 @@ describe('v2 #545 AiclawPanel, Task Status, Group Busy, Manual Refresh & Safe Ma
 
     await sessionStore.login({ username: 'alice', password: 'password123' })
 
-    const wrapper = mount(V2AiclawPanel)
+    const wrapper = mount(V2BotManagementPanel)
     await flushPromises()
-    expect(wrapper.find('[data-testid="v2-aiclaw-empty"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="v2-bot-empty"]').exists()).toBe(true)
 
-    // 1) 新建实例（含持久头像上传与人设）-> 展示一次性密钥
+    // 1) 新建 Bot（含持久头像上传与人设，无 per-bot secret）
     platform.mockControls!.queuePickedFiles([
       { id: 'pick_1', name: 'bot.png', mimeType: 'image/png', byteSize: 512, nativePath: 'C:/tmp/bot.png' }
     ])
-    await wrapper.get('[data-testid="v2-aiclaw-open-create"]').trigger('click')
-    await wrapper.get('[data-testid="v2-aiclaw-form-name"]').setValue('研发助手')
-    await wrapper.get('[data-testid="v2-aiclaw-form-persona"]').setValue('只给简洁结论')
-    await wrapper.get('[data-testid="v2-aiclaw-form-avatar-upload"]').trigger('click')
+    await wrapper.get('[data-testid="v2-bot-open-create"]').trigger('click')
+    await wrapper.get('[data-testid="v2-bot-form-name"]').setValue('研发助手')
+    await wrapper.get('[data-testid="v2-bot-form-persona"]').setValue('只给简洁结论')
+    await wrapper.get('[data-testid="v2-bot-form-avatar-upload"]').trigger('click')
     await flushPromises()
-    await wrapper.get('[data-testid="v2-aiclaw-form"]').trigger('submit')
+    await wrapper.get('[data-testid="v2-bot-form"]').trigger('submit')
     await flushPromises()
 
-    expect(wrapper.get('[data-testid="v2-aiclaw-name-ac_alpha"]').text()).toBe('研发助手')
-    expect(wrapper.get('[data-testid="v2-aiclaw-version-ac_alpha"]').text()).toBe('v1')
-    expect(wrapper.get('[data-testid="v2-aiclaw-secret-value"]').text()).toBe('sec_initial_once_123')
-    await wrapper.get('[data-testid="v2-aiclaw-secret-dismiss"]').trigger('click')
-    expect(wrapper.find('[data-testid="v2-aiclaw-secret-banner"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="v2-bot-name-bot_alpha"]').text()).toBe('研发助手')
+    expect(wrapper.get('[data-testid="v2-bot-version-bot_alpha"]').text()).toBe('v1')
+    expect(wrapper.find('[data-testid="v2-host-secret-banner"]').exists()).toBe(false)
 
     // 2) 编辑改名、清头像、改人设 -> configVersion 递增到 v2
-    await wrapper.get('[data-testid="v2-aiclaw-edit-ac_alpha"]').trigger('click')
-    expect(wrapper.get('[data-testid="v2-aiclaw-form-config-version"]').text()).toContain('v1')
-    await wrapper.get('[data-testid="v2-aiclaw-form-name"]').setValue('研发助手Pro')
-    await wrapper.get('[data-testid="v2-aiclaw-form-persona"]').setValue('附带单元测试建议')
-    await wrapper.get('[data-testid="v2-aiclaw-form-avatar-clear"]').trigger('click')
-    await wrapper.get('[data-testid="v2-aiclaw-form"]').trigger('submit')
+    await wrapper.get('[data-testid="v2-bot-edit-bot_alpha"]').trigger('click')
+    expect(wrapper.get('[data-testid="v2-bot-form-config-version"]').text()).toContain('v1')
+    await wrapper.get('[data-testid="v2-bot-form-name"]').setValue('研发助手Pro')
+    await wrapper.get('[data-testid="v2-bot-form-persona"]').setValue('附带单元测试建议')
+    await wrapper.get('[data-testid="v2-bot-form-avatar-clear"]').trigger('click')
+    await wrapper.get('[data-testid="v2-bot-form"]').trigger('submit')
     await flushPromises()
 
-    expect(wrapper.get('[data-testid="v2-aiclaw-name-ac_alpha"]').text()).toBe('研发助手Pro')
-    expect(wrapper.get('[data-testid="v2-aiclaw-version-ac_alpha"]').text()).toBe('v2')
-    const patchReq = recorded.find((r) => r.method === 'PATCH' && r.path === '/api/v2/aiclaw/instances/ac_alpha')
+    expect(wrapper.get('[data-testid="v2-bot-name-bot_alpha"]').text()).toBe('研发助手Pro')
+    expect(wrapper.get('[data-testid="v2-bot-version-bot_alpha"]').text()).toBe('v2')
+    const patchReq = recorded.find((r) => r.method === 'PATCH' && r.path === '/api/v2/bots/bot_alpha')
     expect(patchReq?.body).toMatchObject({ displayName: '研发助手Pro', persona: '附带单元测试建议', avatarUrl: null })
 
     // 3) 停用与重新启用（不递增 configVersion）
-    await wrapper.get('[data-testid="v2-aiclaw-toggle-ac_alpha"]').trigger('click')
+    await wrapper.get('[data-testid="v2-bot-toggle-bot_alpha"]').trigger('click')
     await flushPromises()
-    expect(wrapper.get('[data-testid="v2-aiclaw-status-ac_alpha"]').text()).toBe('已停用')
-    expect(wrapper.get('[data-testid="v2-aiclaw-version-ac_alpha"]').text()).toBe('v2')
-    await wrapper.get('[data-testid="v2-aiclaw-toggle-ac_alpha"]').trigger('click')
+    expect(wrapper.get('[data-testid="v2-bot-status-bot_alpha"]').text()).toBe('已停用')
+    expect(wrapper.get('[data-testid="v2-bot-version-bot_alpha"]').text()).toBe('v2')
+    await wrapper.get('[data-testid="v2-bot-toggle-bot_alpha"]').trigger('click')
     await flushPromises()
-    expect(wrapper.get('[data-testid="v2-aiclaw-status-ac_alpha"]').text()).toBe('已启用')
+    expect(wrapper.get('[data-testid="v2-bot-status-bot_alpha"]').text()).toBe('已启用')
 
-    // 4) rotate-secret 一次性明文展示，卸载即清不再回显
-    await wrapper.get('[data-testid="v2-aiclaw-rotate-ac_alpha"]').trigger('click')
+    // 4) Host secret/rotate 一次性明文展示，卸载即清不再回显
+    await wrapper.get('[data-testid="v2-host-rotate-h_alpha"]').trigger('click')
     await flushPromises()
-    expect(wrapper.get('[data-testid="v2-aiclaw-secret-value"]').text()).toBe('sec_rotated_once_999')
+    expect(wrapper.get('[data-testid="v2-host-secret-value"]').text()).toBe('sec_rotated_once_999')
 
-    // 5) 删除二次确认
-    await wrapper.get('[data-testid="v2-aiclaw-delete-ac_alpha"]').trigger('click')
-    expect(wrapper.find('[data-testid="v2-aiclaw-delete-box-ac_alpha"]').exists()).toBe(true)
-    await wrapper.get('[data-testid="v2-aiclaw-delete-confirm-ac_alpha"]').trigger('click')
+    // 5) 删除 Bot 二次确认
+    await wrapper.get('[data-testid="v2-bot-delete-bot_alpha"]').trigger('click')
+    expect(wrapper.find('[data-testid="v2-bot-delete-box-bot_alpha"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="v2-bot-delete-confirm-bot_alpha"]').trigger('click')
     await flushPromises()
-    expect(aiclawStore.instances).toHaveLength(0)
-    expect(wrapper.find('[data-testid="v2-aiclaw-empty"]').exists()).toBe(true)
+    expect(botStore.bots).toHaveLength(0)
+    expect(wrapper.find('[data-testid="v2-bot-empty"]').exists()).toBe(true)
 
     wrapper.unmount()
-    expect(aiclawStore.lastIssuedSecret).toBeNull()
+    expect(botStore.lastIssuedHostSecret).toBeNull()
   })
 
-  it('supports owner online read-only framework history pagination, 503/504/403 states, zero disk persistence & instant clear on switch', async () => {
+  it('supports owner online read-only execution history pagination (/sessions & /turns), 503 HOST_OFFLINE/504/403 states, zero disk persistence & instant clear on switch', async () => {
     const platform = createPlatformContainer({ mode: 'mock', runtimePlatform: 'web' })
     const sessionStore = useV2SessionStore()
-    const aiclawStore = useV2AiclawStore()
+    const botStore = useV2BotStore()
     sessionStore.bindPlatform(platform)
 
     let historyMode: 'ok' | '503' | '504' | '403' = 'ok'
@@ -319,30 +360,36 @@ describe('v2 #545 AiclawPanel, Task Status, Group Busy, Manual Refresh & Safe Ma
       if (req.method === 'GET' && req.path === '/api/v2/contacts') return { items: [], nextCursor: null }
       if (req.method === 'GET' && req.path === '/api/v2/notifications') return { items: [], nextCursor: null }
       if (req.method === 'GET' && req.path === '/api/v2/blocks') return { items: [] }
-      if (req.method === 'GET' && req.path === '/api/v2/aiclaw/instances') {
+      if (req.method === 'GET' && req.path === '/api/v2/hosts') return { items: [makeHost()] }
+      if (req.method === 'GET' && req.path === '/api/v2/bots') {
         return {
           items: [
             {
-              aiclawId: 'ac_owner_1',
+              botId: 'bot_owner_1',
+              hostId: 'h_alpha',
               displayName: '主人助手',
               avatarUrl: null,
               persona: null,
+              frameworkId: 'codex',
+              modelId: 'gpt-5',
+              reasoningEffort: null,
               configVersion: '1',
+              contextGeneration: '1',
               enabled: true
             }
           ]
         }
       }
-      if (req.method === 'GET' && req.path === '/api/v2/aiclaw/ac_owner_1/history/sessions') {
-        if (historyMode === '503') throw new V2HttpError(503, 'AICLAW_OFFLINE', '插件离线', 'req_503')
+      if (req.method === 'GET' && req.path === '/api/v2/bots/bot_owner_1/history/sessions') {
+        if (historyMode === '503') throw new V2HttpError(503, 'HOST_OFFLINE', 'Host 离线', 'req_503')
         if (historyMode === '504') throw new V2HttpError(504, 'HISTORY_QUERY_TIMEOUT', '查询超时', 'req_504')
         if (historyMode === '403') throw new V2HttpError(403, 'FORBIDDEN', '非主人无权', 'req_403')
         if (!req.query?.cursor) {
-          return { items: [{ sessionRef: 'sess_ref_1', roomId: 'grp_1' }], nextCursor: 'cur_s_2' }
+          return { items: [{ roomKey: 'rk_1', roomId: 'grp_1' }], nextCursor: 'cur_s_2' }
         }
-        return { items: [{ sessionRef: 'sess_ref_2', roomId: 'grp_2' }], nextCursor: null }
+        return { items: [{ roomKey: 'rk_2', roomId: 'grp_2' }], nextCursor: null }
       }
-      if (req.method === 'GET' && req.path === '/api/v2/aiclaw/ac_owner_1/history/sessions/sess_ref_1/records') {
+      if (req.method === 'GET' && req.path === '/api/v2/bots/bot_owner_1/history/turns') {
         if (!req.query?.cursor) {
           return {
             items: [
@@ -370,110 +417,104 @@ describe('v2 #545 AiclawPanel, Task Status, Group Busy, Manual Refresh & Safe Ma
     storageUpsertMsgsSpy.mockClear()
     localStorageSetSpy.mockClear()
 
-    const wrapper = mount(V2AiclawPanel)
+    const wrapper = mount(V2BotManagementPanel)
     await flushPromises()
 
-    // 正常分页读取会话列表与记录
-    await wrapper.get('[data-testid="v2-aiclaw-history-ac_owner_1"]').trigger('click')
+    await wrapper.get('[data-testid="v2-bot-history-bot_owner_1"]').trigger('click')
     await flushPromises()
-    expect(wrapper.find('[data-testid="v2-aiclaw-history-session-sess_ref_1"]').exists()).toBe(true)
-    await wrapper.get('[data-testid="v2-aiclaw-history-sessions-more"]').trigger('click')
+    expect(wrapper.find('[data-testid="v2-bot-history-session-rk_1"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="v2-bot-history-sessions-more"]').trigger('click')
     await flushPromises()
-    expect(wrapper.find('[data-testid="v2-aiclaw-history-session-sess_ref_2"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="v2-bot-history-session-rk_2"]').exists()).toBe(true)
 
-    await wrapper.get('[data-testid="v2-aiclaw-history-session-sess_ref_1"]').trigger('click')
+    await wrapper.get('[data-testid="v2-bot-history-session-rk_1"]').trigger('click')
     await flushPromises()
-    expect(wrapper.get('[data-testid="v2-aiclaw-history-record-0"]').text()).toContain('run_h1')
-    expect(wrapper.get('[data-testid="v2-aiclaw-history-record-0"]').text()).toContain('已超出聊天室窗口')
-    await wrapper.get('[data-testid="v2-aiclaw-history-records-more"]').trigger('click')
+    expect(wrapper.get('[data-testid="v2-bot-history-turn-0"]').text()).toContain('run_h1')
+    expect(wrapper.get('[data-testid="v2-bot-history-turn-0"]').text()).toContain('已超出聊天室窗口')
+    await wrapper.get('[data-testid="v2-bot-history-turns-more"]').trigger('click')
     await flushPromises()
-    expect(wrapper.get('[data-testid="v2-aiclaw-history-record-1"]').text()).toContain('run_h2')
+    expect(wrapper.get('[data-testid="v2-bot-history-turn-1"]').text()).toContain('run_h2')
 
-    // 精确核对契约路径
-    expect(requestedPaths.some((r) => r.path === '/api/v2/aiclaw/ac_owner_1/history/sessions/sess_ref_1/records')).toBe(
-      true
-    )
+    expect(
+      requestedPaths.some(
+        (r) =>
+          r.path === '/api/v2/bots/bot_owner_1/history/turns' && r.query?.roomKey === 'rk_1' && r.query?.limit === 30
+      )
+    ).toBe(true)
 
-    // 严格零落盘断言：未写入 SQLite/IDB storage 或 localStorage/sessionStorage
     expect(storageSetMetaSpy).not.toHaveBeenCalled()
     expect(storageUpsertMsgsSpy).not.toHaveBeenCalled()
     expect(localStorageSetSpy).not.toHaveBeenCalled()
     expect(localStorage.length).toBe(0)
     expect(sessionStorage.length).toBe(0)
 
-    // 503 离线提示
     historyMode = '503'
-    await wrapper.get('[data-testid="v2-aiclaw-history-sessions-refresh"]').trigger('click')
+    await wrapper.get('[data-testid="v2-bot-history-sessions-refresh"]').trigger('click')
     await flushPromises()
-    expect(wrapper.get('[data-testid="v2-aiclaw-history-sessions-error"]').text()).toContain('503')
+    expect(wrapper.get('[data-testid="v2-bot-history-sessions-error"]').text()).toContain('503')
 
-    // 504 超时提示
     historyMode = '504'
-    await wrapper.get('[data-testid="v2-aiclaw-history-sessions-refresh"]').trigger('click')
+    await wrapper.get('[data-testid="v2-bot-history-sessions-refresh"]').trigger('click')
     await flushPromises()
-    expect(wrapper.get('[data-testid="v2-aiclaw-history-sessions-error"]').text()).toContain('504')
+    expect(wrapper.get('[data-testid="v2-bot-history-sessions-error"]').text()).toContain('504')
 
-    // 403 非主人无权提示
     historyMode = '403'
-    await wrapper.get('[data-testid="v2-aiclaw-history-sessions-refresh"]').trigger('click')
+    await wrapper.get('[data-testid="v2-bot-history-sessions-refresh"]').trigger('click')
     await flushPromises()
-    expect(wrapper.get('[data-testid="v2-aiclaw-history-sessions-error"]').text()).toContain('仅实例主人')
+    expect(wrapper.get('[data-testid="v2-bot-history-sessions-error"]').text()).toContain('仅 Bot 主人')
 
-    // T01 切号瞬清：切换到 bob 后内存历史与实例列表立即归零
     historyMode = 'ok'
-    await aiclawStore.loadHistorySessions('ac_owner_1', { reset: true })
-    expect(aiclawStore.historySessions).toHaveLength(1)
+    await botStore.loadHistorySessions('bot_owner_1', { reset: true })
+    expect(botStore.historySessions).toHaveLength(1)
 
     await sessionStore.login({ username: 'bob', password: 'password123' })
     await flushPromises()
-    expect(aiclawStore.historyAiclawId).toBeNull()
-    expect(aiclawStore.historySessions).toEqual([])
-    expect(aiclawStore.historyRecords).toEqual([])
-    expect(aiclawStore.instances).toEqual([])
+    expect(botStore.historyBotId).toBeNull()
+    expect(botStore.historySessions).toEqual([])
+    expect(botStore.historyTurns).toEqual([])
+    expect(botStore.hosts).toEqual([])
+    expect(botStore.bots).toEqual([])
 
     wrapper.unmount()
   })
 
   it('covers all task states, monotonic convergence across status/refresh/WS, trimmed reply hint & zero bubbles for FAILED/CANCELLED/NO_REPLY', async () => {
     const baseMs = Date.parse('2026-12-13T08:00:00.000Z')
-    expect(describeAiclawTaskState(makeTaskEntry({ state: 'OFFLINE' }), baseMs).label).toContain('离线')
-    expect(describeAiclawTaskState(makeTaskEntry({ state: 'ROUTE_UNCERTAIN' }), baseMs).label).toContain('路由不确定')
+    expect(describeBotTaskState(makeTaskEntry({ state: 'OFFLINE' }), baseMs).label).toContain('离线')
+    expect(describeBotTaskState(makeTaskEntry({ state: 'ROUTE_UNCERTAIN' }), baseMs).label).toContain('路由不确定')
     expect(
-      describeAiclawTaskState(makeTaskEntry({ state: 'PENDING_HANDOVER', firstSeenAtMs: baseMs }), baseMs + 1000).label
+      describeBotTaskState(makeTaskEntry({ state: 'PENDING_HANDOVER', firstSeenAtMs: baseMs }), baseMs + 1000).label
     ).toContain('交接中')
     expect(
-      describeAiclawTaskState(
+      describeBotTaskState(
         makeTaskEntry({ state: 'PENDING_HANDOVER', firstSeenAtMs: baseMs }),
         baseMs + HANDOVER_UNCONFIRMED_MS + 100
       ).label
     ).toContain('5s 未确认')
-    expect(describeAiclawTaskState(makeTaskEntry({ state: 'DELIVERY_EXPIRED' }), baseMs).label).toContain(
-      '60s 交接超时'
-    )
-    expect(describeAiclawTaskState(makeTaskEntry({ state: 'QUEUED' }), baseMs).label).toBe('排队中')
-    expect(describeAiclawTaskState(makeTaskEntry({ state: 'RUNNING' }), baseMs).label).toBe('运行中')
+    expect(describeBotTaskState(makeTaskEntry({ state: 'DELIVERY_EXPIRED' }), baseMs).label).toContain('60s 交接超时')
+    expect(describeBotTaskState(makeTaskEntry({ state: 'QUEUED' }), baseMs).label).toBe('排队中')
+    expect(describeBotTaskState(makeTaskEntry({ state: 'RUNNING' }), baseMs).label).toBe('运行中')
     expect(
-      describeAiclawTaskState(makeTaskEntry({ state: 'RUNNING', awaitingConfirmation: true }), baseMs).label
+      describeBotTaskState(makeTaskEntry({ state: 'RUNNING', awaitingConfirmation: true }), baseMs).label
     ).toContain('180s')
-    expect(describeAiclawTaskState(makeTaskEntry({ state: 'UNKNOWN_AFTER_RESTART' }), baseMs).label).toContain(
+    expect(describeBotTaskState(makeTaskEntry({ state: 'UNKNOWN_AFTER_RESTART' }), baseMs).label).toContain(
       '重启待确认'
     )
-    expect(describeAiclawTaskState(makeTaskEntry({ state: 'COMPLETED' }), baseMs).label).toBe('已完成')
-    expect(describeAiclawTaskState(makeTaskEntry({ state: 'NO_REPLY' }), baseMs).label).toBe('无回复')
+    expect(describeBotTaskState(makeTaskEntry({ state: 'COMPLETED' }), baseMs).label).toBe('已完成')
+    expect(describeBotTaskState(makeTaskEntry({ state: 'NO_REPLY' }), baseMs).label).toBe('无回复')
     expect(
-      describeAiclawTaskState(
+      describeBotTaskState(
         makeTaskEntry({ state: 'FAILED', failureCode: 'TOOL_ERR', failureSummary: 'timeout' }),
         baseMs
       )
     ).toMatchObject({ label: '执行失败', detail: 'TOOL_ERR: timeout' })
-    expect(describeAiclawTaskState(makeTaskEntry({ state: 'CANCELLED' }), baseMs).label).toBe('已取消')
-    expect(describeAiclawTaskState(makeTaskEntry({ state: 'REJECTED_PERMISSION' }), baseMs).label).toBe('权限已变更')
+    expect(describeBotTaskState(makeTaskEntry({ state: 'CANCELLED' }), baseMs).label).toBe('已取消')
+    expect(describeBotTaskState(makeTaskEntry({ state: 'REJECTED_PERMISSION' }), baseMs).label).toBe('权限已变更')
 
-    // 并发收敛测试：status + refresh + WS chat.task.updated 乱序不回退终态，FAILED/CANCELLED/NO_REPLY 零气泡
     const platform = createPlatformContainer({ mode: 'mock', runtimePlatform: 'web' })
     const sessionStore = useV2SessionStore()
     const chatStore = useV2ChatStore()
-    const aiclawStore = useV2AiclawStore()
+    const botStore = useV2BotStore()
     sessionStore.bindPlatform(platform)
 
     let resolveSlowRefresh!: (val: unknown) => void
@@ -489,7 +530,7 @@ describe('v2 #545 AiclawPanel, Task Status, Group Busy, Manual Refresh & Safe Ma
       senderType: 'HUMAN',
       kind: 'TEXT',
       body: { text: '@bots run' },
-      mentions: ['ac_1', 'ac_2', 'ac_3', 'ac_4'],
+      mentions: ['bot_1', 'bot_2', 'bot_3', 'bot_4'],
       inReplyTo: null,
       committedAt: '2026-12-13T08:00:00.000Z'
     }
@@ -510,17 +551,17 @@ describe('v2 #545 AiclawPanel, Task Status, Group Busy, Manual Refresh & Safe Ma
           roomLastSeq: '1',
           readSeq: '1',
           messages: [triggerMsg],
-          activeRuns: [{ messageId: 'm_trig', targetAiclawId: 'ac_1', state: 'BUSY' }],
+          activeRuns: [{ messageId: 'm_trig', targetBotId: 'bot_1', state: 'BUSY' }],
           hasMore: false
         }
       }
-      if (req.method === 'POST' && req.path === '/api/v2/rooms/grp_conv/aiclaw-tasks/status') {
+      if (req.method === 'POST' && req.path === '/api/v2/rooms/grp_conv/bot-tasks/status') {
         return {
           items: [
             {
               deliveryId: 'd_1',
               messageId: 'm_trig',
-              targetAiclawId: 'ac_1',
+              targetBotId: 'bot_1',
               state: 'RUNNING',
               version: '2',
               runId: 'run_1'
@@ -528,7 +569,7 @@ describe('v2 #545 AiclawPanel, Task Status, Group Busy, Manual Refresh & Safe Ma
             {
               deliveryId: 'd_2',
               messageId: 'm_trig',
-              targetAiclawId: 'ac_2',
+              targetBotId: 'bot_2',
               state: 'RUNNING',
               version: '2',
               runId: 'run_2'
@@ -536,7 +577,7 @@ describe('v2 #545 AiclawPanel, Task Status, Group Busy, Manual Refresh & Safe Ma
             {
               deliveryId: 'd_3',
               messageId: 'm_trig',
-              targetAiclawId: 'ac_3',
+              targetBotId: 'bot_3',
               state: 'RUNNING',
               version: '2',
               runId: 'run_3'
@@ -544,12 +585,12 @@ describe('v2 #545 AiclawPanel, Task Status, Group Busy, Manual Refresh & Safe Ma
             {
               deliveryId: 'd_4',
               messageId: 'm_trig',
-              targetAiclawId: 'ac_4',
+              targetBotId: 'bot_4',
               state: 'RUNNING',
               version: '2',
               runId: 'run_4'
             }
-          ] satisfies AiclawTaskViewDto[]
+          ] satisfies BotTaskViewDto[]
         }
       }
       if (req.method === 'POST' && req.path === '/api/v2/rooms/grp_conv/runs/run_1/refresh') {
@@ -584,8 +625,7 @@ describe('v2 #545 AiclawPanel, Task Status, Group Busy, Manual Refresh & Safe Ma
     await chatStore.selectRoom('grp_conv')
     await flushPromises()
 
-    // 发起慢 refresh(run_1)，在途期间 WS 先把 ac_1 推到 COMPLETED 终态
-    const refresh1 = aiclawStore.refreshTaskRun('grp_conv', 'run_1', { messageId: 'm_trig', targetAiclawId: 'ac_1' })
+    const refresh1 = botStore.refreshTaskRun('grp_conv', 'run_1', { messageId: 'm_trig', targetBotId: 'bot_1' })
     platform.mockControls!.simulateIncomingFrame({
       v: 2,
       type: 'chat.task.updated',
@@ -596,7 +636,7 @@ describe('v2 #545 AiclawPanel, Task Status, Group Busy, Manual Refresh & Safe Ma
         task: {
           deliveryId: 'd_1',
           messageId: 'm_trig',
-          targetAiclawId: 'ac_1',
+          targetBotId: 'bot_1',
           state: 'COMPLETED',
           version: '5',
           runId: 'run_1',
@@ -604,7 +644,6 @@ describe('v2 #545 AiclawPanel, Task Status, Group Busy, Manual Refresh & Safe Ma
         }
       }
     })
-    // 迟到的旧状态 refresh 返回 RUNNING：绝不能把 COMPLETED 回退为 RUNNING！
     resolveSlowRefresh({
       runId: 'run_1',
       state: 'RUNNING',
@@ -613,9 +652,8 @@ describe('v2 #545 AiclawPanel, Task Status, Group Busy, Manual Refresh & Safe Ma
       terminal: false
     })
     await refresh1
-    expect(aiclawStore.tasksByRoom.grp_conv['m_trig::ac_1'].state).toBe('COMPLETED')
+    expect(botStore.tasksByRoom.grp_conv['m_trig::bot_1'].state).toBe('COMPLETED')
 
-    // 乱序低版本 WS 帧也不回退
     platform.mockControls!.simulateIncomingFrame({
       v: 2,
       type: 'chat.task.updated',
@@ -626,18 +664,17 @@ describe('v2 #545 AiclawPanel, Task Status, Group Busy, Manual Refresh & Safe Ma
         task: {
           deliveryId: 'd_1',
           messageId: 'm_trig',
-          targetAiclawId: 'ac_1',
+          targetBotId: 'bot_1',
           state: 'QUEUED',
           version: '1',
           runId: 'run_1'
         }
       }
     })
-    expect(aiclawStore.tasksByRoom.grp_conv['m_trig::ac_1'].state).toBe('COMPLETED')
+    expect(botStore.tasksByRoom.grp_conv['m_trig::bot_1'].state).toBe('COMPLETED')
 
-    // FAILED / CANCELLED / NO_REPLY 终态绝不产生任何聊天室气泡
     const msgsBefore = (chatStore.messagesByRoom.grp_conv ?? []).length
-    await aiclawStore.refreshTaskRun('grp_conv', 'run_2', { messageId: 'm_trig', targetAiclawId: 'ac_2' })
+    await botStore.refreshTaskRun('grp_conv', 'run_2', { messageId: 'm_trig', targetBotId: 'bot_2' })
     platform.mockControls!.simulateIncomingFrame({
       v: 2,
       type: 'chat.task.updated',
@@ -648,7 +685,7 @@ describe('v2 #545 AiclawPanel, Task Status, Group Busy, Manual Refresh & Safe Ma
         task: {
           deliveryId: 'd_4',
           messageId: 'm_trig',
-          targetAiclawId: 'ac_4',
+          targetBotId: 'bot_4',
           state: 'CANCELLED',
           version: '4',
           runId: 'run_4'
@@ -665,19 +702,18 @@ describe('v2 #545 AiclawPanel, Task Status, Group Busy, Manual Refresh & Safe Ma
         task: {
           deliveryId: 'd_5',
           messageId: 'm_trig',
-          targetAiclawId: 'ac_5',
+          targetBotId: 'bot_5',
           state: 'NO_REPLY',
           version: '2',
           runId: 'run_5'
         }
       }
     })
-    expect(aiclawStore.tasksByRoom.grp_conv['m_trig::ac_2'].state).toBe('FAILED')
-    expect(aiclawStore.tasksByRoom.grp_conv['m_trig::ac_4'].state).toBe('CANCELLED')
-    expect(aiclawStore.tasksByRoom.grp_conv['m_trig::ac_5'].state).toBe('NO_REPLY')
+    expect(botStore.tasksByRoom.grp_conv['m_trig::bot_2'].state).toBe('FAILED')
+    expect(botStore.tasksByRoom.grp_conv['m_trig::bot_4'].state).toBe('CANCELLED')
+    expect(botStore.tasksByRoom.grp_conv['m_trig::bot_5'].state).toBe('NO_REPLY')
     expect((chatStore.messagesByRoom.grp_conv ?? []).length).toBe(msgsBefore)
 
-    // 渲染 V2ChatPane：触发人（isSelf=true）可见任务状态条与手动刷新按钮，点击触发 refresh-task 事件
     const triggerWrapper = mount(V2ChatPane, {
       props: {
         room: makeRoomView({ roomId: 'grp_conv' }),
@@ -690,14 +726,14 @@ describe('v2 #545 AiclawPanel, Task Status, Group Busy, Manual Refresh & Safe Ma
             makeTaskEntry({
               roomId: 'grp_conv',
               messageId: 'm_trig',
-              targetAiclawId: 'ac_1',
+              targetBotId: 'bot_1',
               state: 'UNKNOWN_AFTER_RESTART',
               runId: 'run_1'
             }),
             makeTaskEntry({
               roomId: 'grp_conv',
               messageId: 'm_trig',
-              targetAiclawId: 'ac_2',
+              targetBotId: 'bot_2',
               state: 'FAILED',
               runId: 'run_2',
               failureCode: 'RUNTIME_ERR',
@@ -707,40 +743,38 @@ describe('v2 #545 AiclawPanel, Task Status, Group Busy, Manual Refresh & Safe Ma
         }
       }
     })
-    expect(triggerWrapper.get('[data-testid="v2-task-state-m_trig-ac_1"]').text()).toContain('重启待确认')
-    expect(triggerWrapper.get('[data-testid="v2-task-state-m_trig-ac_2"]').text()).toBe('执行失败')
-    // 终态 FAILED 不显示手动刷新按钮，非终态 UNKNOWN_AFTER_RESTART 显示并触发事件
-    expect(triggerWrapper.find('[data-testid="v2-task-refresh-m_trig-ac_2"]').exists()).toBe(false)
-    await triggerWrapper.get('[data-testid="v2-task-refresh-m_trig-ac_1"]').trigger('click')
+    expect(triggerWrapper.get('[data-testid="v2-task-state-m_trig-bot_1"]').text()).toContain('重启待确认')
+    expect(triggerWrapper.get('[data-testid="v2-task-state-m_trig-bot_2"]').text()).toBe('执行失败')
+    expect(triggerWrapper.find('[data-testid="v2-task-refresh-m_trig-bot_2"]').exists()).toBe(false)
+    await triggerWrapper.get('[data-testid="v2-task-refresh-m_trig-bot_1"]').trigger('click')
     expect(triggerWrapper.emitted('refresh-task')?.[0]?.[0]).toEqual({
       roomId: 'grp_conv',
       runId: 'run_1',
       messageId: 'm_trig',
-      targetAiclawId: 'ac_1'
+      targetBotId: 'bot_1'
     })
     triggerWrapper.unmount()
 
-    // V1 刷新边界：已 COMPLETED 但原回复被裁剪出窗时，给出清晰查看提示
-    await aiclawStore.refreshTaskRun('grp_conv', 'run_3', { messageId: 'm_trig', targetAiclawId: 'ac_3' })
-    expect(aiclawStore.tasksByRoom.grp_conv['m_trig::ac_3'].state).toBe('COMPLETED')
-    expect(aiclawStore.tasksByRoom.grp_conv['m_trig::ac_3'].refreshNotice).toContain('该回复已发布')
+    await botStore.refreshTaskRun('grp_conv', 'run_3', { messageId: 'm_trig', targetBotId: 'bot_3' })
+    expect(botStore.tasksByRoom.grp_conv['m_trig::bot_3'].state).toBe('COMPLETED')
+    expect(botStore.tasksByRoom.grp_conv['m_trig::bot_3'].refreshNotice).toContain('该回复已发布')
   })
 
   it('hydrates group busy indicator from activeRuns + chat.run.status BUSY/DONE with zero runId/deliveryId leak', async () => {
     const platform = createPlatformContainer({ mode: 'mock', runtimePlatform: 'web' })
     const sessionStore = useV2SessionStore()
     const chatStore = useV2ChatStore()
-    const aiclawStore = useV2AiclawStore()
+    const botStore = useV2BotStore()
     sessionStore.bindPlatform(platform)
 
     const room = makeRoomSummary({ roomId: 'grp_busy', memberEpoch: '1' })
     const members: RoomMemberDto[] = [
       {
-        userId: 'ac_bot_1',
-        role: 'MEMBER',
+        userId: 'bot_1',
+        role: 'BOT',
         memberEpoch: '1',
         nicknameInRoom: null,
-        user: { id: 'ac_bot_1', username: 'ac_bot_1', displayName: '小爪助手', avatarUrl: null, accountType: 'AICLAW' }
+        user: { id: 'bot_1', username: 'bot_1', displayName: '小爪助手', avatarUrl: null, accountType: 'BOT' }
       }
     ]
 
@@ -767,12 +801,12 @@ describe('v2 #545 AiclawPanel, Task Status, Group Busy, Manual Refresh & Safe Ma
               senderType: 'HUMAN',
               kind: 'TEXT',
               body: { text: '@bot help' },
-              mentions: ['ac_bot_1'],
+              mentions: ['bot_1'],
               inReplyTo: null,
               committedAt: '2026-12-13T08:00:00.000Z'
             }
           ],
-          activeRuns: [{ messageId: 'm_other', targetAiclawId: 'ac_bot_1', state: 'BUSY' }],
+          activeRuns: [{ messageId: 'm_other', targetBotId: 'bot_1', state: 'BUSY' }],
           hasMore: false
         }
       }
@@ -783,12 +817,11 @@ describe('v2 #545 AiclawPanel, Task Status, Group Busy, Manual Refresh & Safe Ma
     await chatStore.selectRoom('grp_busy')
     await flushPromises()
 
-    const busyEntries = aiclawStore.getBusyRunsForRoom('grp_busy')
+    const busyEntries = botStore.getBusyRunsForRoom('grp_busy')
     expect(busyEntries).toHaveLength(1)
     expect('runId' in busyEntries[0]).toBe(false)
     expect('deliveryId' in busyEntries[0]).toBe(false)
 
-    // 渲染 V2ChatPane：非触发人看群忙碌横幅，绝不暴露 runId / deliveryId，且不显示触发人刷新按钮
     const wrapper = mount(V2ChatPane, {
       props: {
         room: makeRoomView({ roomId: 'grp_busy' }),
@@ -815,10 +848,8 @@ describe('v2 #545 AiclawPanel, Task Status, Group Busy, Manual Refresh & Safe Ma
     expect(banner.text()).toContain('小爪助手 处理中…')
     expect(banner.html()).not.toContain('run_secret_999')
     expect(banner.html()).not.toContain('d_secret_888')
-    // 非触发人（isSelf=false）绝不渲染手动刷新按钮
-    expect(wrapper.find('[data-testid="v2-task-refresh-m_other-ac_bot_1"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="v2-task-refresh-m_other-bot_1"]').exists()).toBe(false)
 
-    // WS chat.run.status DONE 清除忙碌态；低版本迟到 BUSY 不能复活
     platform.mockControls!.simulateIncomingFrame({
       v: 2,
       type: 'chat.run.status',
@@ -826,12 +857,12 @@ describe('v2 #545 AiclawPanel, Task Status, Group Busy, Manual Refresh & Safe Ma
         roomId: 'grp_busy',
         memberEpoch: '1',
         messageId: 'm_other',
-        targetAiclawId: 'ac_bot_1',
+        targetBotId: 'bot_1',
         state: 'DONE',
         version: '3'
       }
     })
-    expect(aiclawStore.getBusyRunsForRoom('grp_busy')).toHaveLength(0)
+    expect(botStore.getBusyRunsForRoom('grp_busy')).toHaveLength(0)
 
     platform.mockControls!.simulateIncomingFrame({
       v: 2,
@@ -840,17 +871,17 @@ describe('v2 #545 AiclawPanel, Task Status, Group Busy, Manual Refresh & Safe Ma
         roomId: 'grp_busy',
         memberEpoch: '1',
         messageId: 'm_other',
-        targetAiclawId: 'ac_bot_1',
+        targetBotId: 'bot_1',
         state: 'BUSY',
         version: '2'
       }
     })
-    expect(aiclawStore.getBusyRunsForRoom('grp_busy')).toHaveLength(0)
+    expect(botStore.getBusyRunsForRoom('grp_busy')).toHaveLength(0)
 
     wrapper.unmount()
   })
 
-  it('safely renders AICLAW inline Markdown via DOMPurify, blocks XSS vectors & handles ~256 KiB text while keeping human text plain', () => {
+  it('safely renders BOT inline Markdown via DOMPurify, blocks XSS vectors & handles ~256 KiB text while keeping human text plain', () => {
     const malicious = [
       '# 标题 **加粗** *斜体* `code`',
       '',
@@ -867,7 +898,7 @@ describe('v2 #545 AiclawPanel, Task Status, Group Busy, Manual Refresh & Safe Ma
       '```'
     ].join('\n')
 
-    const html = renderSafeAiclawMarkdown(malicious)
+    const html = renderSafeBotMarkdown(malicious)
     expect(html).toContain('<h1>')
     expect(html).toContain('<strong>加粗</strong>')
     expect(html).toContain('<em>斜体</em>')
@@ -893,16 +924,14 @@ describe('v2 #545 AiclawPanel, Task Status, Group Busy, Manual Refresh & Safe Ma
     expect(anchors).toHaveLength(1)
     expect(anchors[0].getAttribute('href')).toBe('https://example.com/docs')
 
-    // 近 256 KiB 文本边界与超限安全截断
     const nearMax = `${'A'.repeat(250_000)}\n**结尾**`
-    const renderedNearMax = renderSafeAiclawMarkdown(nearMax)
+    const renderedNearMax = renderSafeBotMarkdown(nearMax)
     expect(renderedNearMax).toContain('<strong>结尾</strong>')
 
-    const overMax = '中'.repeat(100_000) // 300,000 bytes > 262,144
-    const renderedOverMax = renderSafeAiclawMarkdown(overMax)
-    expect(new TextEncoder().encode(renderedOverMax).byteLength).toBeLessThanOrEqual(AICLAW_MAX_INLINE_TEXT_BYTES + 64)
+    const overMax = '中'.repeat(100_000)
+    const renderedOverMax = renderSafeBotMarkdown(overMax)
+    expect(new TextEncoder().encode(renderedOverMax).byteLength).toBeLessThanOrEqual(BOT_MAX_INLINE_TEXT_BYTES + 64)
 
-    // V2ChatPane 对比：AICLAW 渲染 Markdown HTML，真人保持纯文本转义
     const wrapper = mount(V2ChatPane, {
       props: {
         room: makeRoomView(),
@@ -915,13 +944,13 @@ describe('v2 #545 AiclawPanel, Task Status, Group Busy, Manual Refresh & Safe Ma
             body: { text: '**not-bold** <script>alert(1)</script>' }
           }),
           makeTimelineItem({
-            key: 'msg:m_ai',
-            messageId: 'm_ai',
-            senderId: 'ac_bot_1',
-            senderType: 'AICLAW',
+            key: 'msg:m_bot',
+            messageId: 'm_bot',
+            senderId: 'bot_1',
+            senderType: 'BOT',
             isSelf: false,
-            text: '**ai-bold** <img src=x onerror=alert(1)>',
-            body: { text: '**ai-bold** <img src=x onerror=alert(1)>' }
+            text: '**bot-bold** <img src=x onerror=alert(1)>',
+            body: { text: '**bot-bold** <img src=x onerror=alert(1)>' }
           })
         ],
         hasMore: false,
@@ -930,14 +959,14 @@ describe('v2 #545 AiclawPanel, Task Status, Group Busy, Manual Refresh & Safe Ma
     })
 
     const humanBubble = wrapper.get('[data-testid="v2-msg-bubble-m_human"]')
-    expect(humanBubble.find('[data-testid="v2-msg-aiclaw-markdown-m_human"]').exists()).toBe(false)
+    expect(humanBubble.find('[data-testid="v2-msg-bot-markdown-m_human"]').exists()).toBe(false)
     expect(humanBubble.text()).toContain('**not-bold**')
     expect(humanBubble.find('strong').exists()).toBe(false)
 
-    const aiMd = wrapper.get('[data-testid="v2-msg-aiclaw-markdown-m_ai"]')
-    expect(aiMd.find('strong').text()).toBe('ai-bold')
-    expect(aiMd.find('img').exists()).toBe(false)
-    expect(aiMd.find('script').exists()).toBe(false)
+    const botMd = wrapper.get('[data-testid="v2-msg-bot-markdown-m_bot"]')
+    expect(botMd.find('strong').text()).toBe('bot-bold')
+    expect(botMd.find('img').exists()).toBe(false)
+    expect(botMd.find('script').exists()).toBe(false)
     wrapper.unmount()
   })
 
@@ -946,33 +975,33 @@ describe('v2 #545 AiclawPanel, Task Status, Group Busy, Manual Refresh & Safe Ma
     const sessionStore = useV2SessionStore()
     const chatStore = useV2ChatStore()
     const contactsStore = useV2ContactsStore()
-    const aiclawStore = useV2AiclawStore()
+    const botStore = useV2BotStore()
     sessionStore.bindPlatform(platform)
 
     const directRoom = makeRoomSummary({
-      roomId: 'dm_ac_1',
+      roomId: 'dm_bot_1',
       roomType: 'DIRECT',
-      peerUserId: 'ac_dm_1',
+      peerUserId: 'bot_dm_1',
       name: '',
       ownerId: null
     })
     const groupRoom = makeRoomSummary({ roomId: 'grp_trig' })
     const sentPayloads: Array<{ path: string; body: unknown }> = []
-    let aiclawDisabled = false
+    let botDisabled = false
 
     platform.mockControls!.setHttpHandler((req) => {
       if (req.method === 'GET' && req.path === '/api/v2/rooms') {
-        return { items: [directRoom, groupRoom], nextCursor: null, aiclawMode: 'ALL' }
+        return { items: [directRoom, groupRoom], nextCursor: null, botMode: 'ALL' }
       }
       if (req.method === 'POST' && req.path === '/api/v2/users/batch') {
         return {
           users: {
-            ac_dm_1: {
-              id: 'ac_dm_1',
-              username: 'ac_dm_1',
+            bot_dm_1: {
+              id: 'bot_dm_1',
+              username: 'bot_dm_1',
               displayName: '私聊小爪',
               avatarUrl: null,
-              accountType: 'AICLAW'
+              accountType: 'BOT'
             }
           }
         }
@@ -982,20 +1011,20 @@ describe('v2 #545 AiclawPanel, Task Status, Group Busy, Manual Refresh & Safe Ma
       if (req.method === 'GET' && req.path === '/api/v2/blocks') return { items: [] }
       if (req.method === 'POST' && req.path.endsWith('/messages')) {
         sentPayloads.push({ path: req.path, body: req.body })
-        if (aiclawDisabled) {
-          throw new V2HttpError(404, 'USER_NOT_FOUND', 'aiclaw 已停用或软删', 'req_404_u')
+        if (botDisabled) {
+          throw new V2HttpError(404, 'USER_NOT_FOUND', 'bot 已停用或软删', 'req_404_u')
         }
         const body = req.body as { clientMessageId: string; body: { text: string }; mentions?: string[] }
-        const target = req.path.includes('dm_ac_1') ? 'ac_dm_1' : (body.mentions?.[0] ?? 'ac_grp_1')
+        const target = req.path.includes('dm_bot_1') ? 'bot_dm_1' : (body.mentions?.[0] ?? 'bot_grp_1')
         return {
           receipt: {
-            messageId: req.path.includes('dm_ac_1') ? 'm_dm_1' : 'm_grp_1',
+            messageId: req.path.includes('dm_bot_1') ? 'm_dm_1' : 'm_grp_1',
             seq: '2',
             clientMessageId: body.clientMessageId,
             committedAt: '2026-12-13T08:01:00.000Z'
           },
           message: {
-            messageId: req.path.includes('dm_ac_1') ? 'm_dm_1' : 'm_grp_1',
+            messageId: req.path.includes('dm_bot_1') ? 'm_dm_1' : 'm_grp_1',
             seq: '2',
             senderId: 'usr_alice_01',
             senderType: 'HUMAN',
@@ -1009,8 +1038,8 @@ describe('v2 #545 AiclawPanel, Task Status, Group Busy, Manual Refresh & Safe Ma
           deliveries: [
             {
               deliveryId: 'd_send_1',
-              messageId: req.path.includes('dm_ac_1') ? 'm_dm_1' : 'm_grp_1',
-              targetAiclawId: target,
+              messageId: req.path.includes('dm_bot_1') ? 'm_dm_1' : 'm_grp_1',
+              targetBotId: target,
               state: 'PENDING_HANDOVER',
               version: '1'
             }
@@ -1022,37 +1051,34 @@ describe('v2 #545 AiclawPanel, Task Status, Group Busy, Manual Refresh & Safe Ma
 
     await sessionStore.login({ username: 'alice', password: 'password123' })
     await flushPromises()
-    expect(contactsStore.usersById.ac_dm_1?.accountType).toBe('AICLAW')
+    expect(contactsStore.usersById.bot_dm_1?.accountType).toBe('BOT')
 
-    // 1) 私聊免 @ 直发即触发
-    await chatStore.sendTextMessage('dm_ac_1', '直接帮我总结一下')
-    const dmReq = sentPayloads.find((p) => p.path === '/api/v2/rooms/dm_ac_1/messages')!
+    await chatStore.sendTextMessage('dm_bot_1', '直接帮我总结一下')
+    const dmReq = sentPayloads.find((p) => p.path === '/api/v2/rooms/dm_bot_1/messages')!
     expect('mentions' in (dmReq.body as Record<string, unknown>)).toBe(false)
-    expect(aiclawStore.tasksByRoom.dm_ac_1['m_dm_1::ac_dm_1']?.state).toBe('PENDING_HANDOVER')
+    expect(botStore.tasksByRoom.dm_bot_1['m_dm_1::bot_dm_1']?.state).toBe('PENDING_HANDOVER')
 
-    // 2) 群聊显式 @aiclaw 触发
-    await chatStore.sendTextMessage('grp_trig', '请分析日志', { mentions: ['ac_grp_1'] })
+    await chatStore.sendTextMessage('grp_trig', '请分析日志', { mentions: ['bot_grp_1'] })
     const grpReq = sentPayloads.find((p) => p.path === '/api/v2/rooms/grp_trig/messages')!
-    expect((grpReq.body as { mentions?: string[] }).mentions).toEqual(['ac_grp_1'])
-    expect(aiclawStore.tasksByRoom.grp_trig['m_grp_1::ac_grp_1']?.state).toBe('PENDING_HANDOVER')
+    expect((grpReq.body as { mentions?: string[] }).mentions).toEqual(['bot_grp_1'])
+    expect(botStore.tasksByRoom.grp_trig['m_grp_1::bot_grp_1']?.state).toBe('PENDING_HANDOVER')
 
-    // 3) aiclaw 停用/软删返回 404 USER_NOT_FOUND：抛出明确错误，绝不留幽灵 outbox 气泡或错乱任务条
-    aiclawDisabled = true
-    const taskCountBefore = Object.keys(aiclawStore.tasksByRoom.dm_ac_1).length
-    await expect(chatStore.sendTextMessage('dm_ac_1', '停用后发送')).rejects.toMatchObject({
+    botDisabled = true
+    const taskCountBefore = Object.keys(botStore.tasksByRoom.dm_bot_1).length
+    await expect(chatStore.sendTextMessage('dm_bot_1', '停用后发送')).rejects.toMatchObject({
       status: 404,
       code: 'USER_NOT_FOUND'
     })
-    expect(chatStore.outboxByRoom.dm_ac_1 ?? []).toHaveLength(0)
-    expect(await platform.storage.listOutboxItems('dm_ac_1', sessionStore.sessionEpoch)).toHaveLength(0)
-    expect(Object.keys(aiclawStore.tasksByRoom.dm_ac_1)).toHaveLength(taskCountBefore)
+    expect(chatStore.outboxByRoom.dm_bot_1 ?? []).toHaveLength(0)
+    expect(await platform.storage.listOutboxItems('dm_bot_1', sessionStore.sessionEpoch)).toHaveLength(0)
+    expect(Object.keys(botStore.tasksByRoom.dm_bot_1)).toHaveLength(taskCountBefore)
   })
 
   it('enforces T10 runtime revocation, kick eviction & higher-memberEpoch rejoin isolation for tasks, refresh, busy & history', async () => {
     const platform = createPlatformContainer({ mode: 'mock', runtimePlatform: 'web' })
     const sessionStore = useV2SessionStore()
     const chatStore = useV2ChatStore()
-    const aiclawStore = useV2AiclawStore()
+    const botStore = useV2BotStore()
     sessionStore.bindPlatform(platform)
 
     let roomsOnServer: RoomSummaryDto[] = [makeRoomSummary({ roomId: 'grp_t10', memberEpoch: '1' })]
@@ -1078,20 +1104,20 @@ describe('v2 #545 AiclawPanel, Task Status, Group Busy, Manual Refresh & Safe Ma
           roomLastSeq: '5',
           readSeq: '5',
           messages: [],
-          activeRuns: currentEpoch === '1' ? [{ messageId: 'm_old', targetAiclawId: 'ac_1', state: 'BUSY' }] : [],
+          activeRuns: currentEpoch === '1' ? [{ messageId: 'm_old', targetBotId: 'bot_1', state: 'BUSY' }] : [],
           hasMore: false
         }
       }
-      if (req.method === 'POST' && req.path === '/api/v2/rooms/grp_t10/aiclaw-tasks/status') {
+      if (req.method === 'POST' && req.path === '/api/v2/rooms/grp_t10/bot-tasks/status') {
         return inFlightStatusPromise
       }
       if (req.method === 'POST' && req.path === '/api/v2/rooms/grp_t10/runs/run_revoked/refresh') {
         throw new V2HttpError(404, 'RUN_NOT_FOUND', '成员代次已失效', 'req_run_404')
       }
-      if (req.method === 'GET' && req.path === '/api/v2/aiclaw/ac_1/history/sessions') {
-        return { items: [{ sessionRef: 'sess_t10', roomId: 'grp_t10' }], nextCursor: null }
+      if (req.method === 'GET' && req.path === '/api/v2/bots/bot_1/history/sessions') {
+        return { items: [{ roomKey: 'rk_t10', roomId: 'grp_t10' }], nextCursor: null }
       }
-      if (req.method === 'GET' && req.path === '/api/v2/aiclaw/ac_1/history/sessions/sess_t10/records') {
+      if (req.method === 'GET' && req.path === '/api/v2/bots/bot_1/history/turns') {
         return { items: [{ runId: 'run_old', state: 'COMPLETED', text: '[REDACTED]' }], nextCursor: null }
       }
       return {}
@@ -1101,8 +1127,7 @@ describe('v2 #545 AiclawPanel, Task Status, Group Busy, Manual Refresh & Safe Ma
     await chatStore.selectRoom('grp_t10')
     await flushPromises()
 
-    // 挂起一个旧代次任务状态查询 + 打开该房间关联历史 + 写入旧代次任务
-    aiclawStore.handleTaskUpdatedFrame(
+    botStore.handleTaskUpdatedFrame(
       {
         roomId: 'grp_t10',
         memberEpoch: '1',
@@ -1110,7 +1135,7 @@ describe('v2 #545 AiclawPanel, Task Status, Group Busy, Manual Refresh & Safe Ma
         task: {
           deliveryId: 'd_old',
           messageId: 'm_old',
-          targetAiclawId: 'ac_1',
+          targetBotId: 'bot_1',
           state: 'RUNNING',
           version: '2',
           runId: 'run_old'
@@ -1118,14 +1143,13 @@ describe('v2 #545 AiclawPanel, Task Status, Group Busy, Manual Refresh & Safe Ma
       },
       sessionStore.sessionEpoch
     )
-    await aiclawStore.loadHistorySessions('ac_1', { reset: true })
-    await aiclawStore.loadHistoryRecords('ac_1', 'sess_t10', { reset: true })
-    expect(aiclawStore.historyRecords).toHaveLength(1)
-    expect(aiclawStore.getBusyRunsForRoom('grp_t10')).toHaveLength(1)
+    await botStore.loadHistorySessions('bot_1', { reset: true })
+    await botStore.loadHistoryTurns('bot_1', 'rk_t10', { reset: true })
+    expect(botStore.historyTurns).toHaveLength(1)
+    expect(botStore.getBusyRunsForRoom('grp_t10')).toHaveLength(1)
 
-    const oldStatusReq = aiclawStore.syncRoomTaskStatuses('grp_t10', ['m_old'])
+    const oldStatusReq = botStore.syncRoomTaskStatuses('grp_t10', ['m_old'])
 
-    // 群主踢人：rooms.changed(MEMBER_REMOVED) + 服务端房间列表不再含 grp_t10
     roomsOnServer = []
     platform.mockControls!.simulateIncomingFrame({
       v: 2,
@@ -1134,19 +1158,17 @@ describe('v2 #545 AiclawPanel, Task Status, Group Busy, Manual Refresh & Safe Ma
     })
     await flushPromises()
 
-    // 旧房间任务状态、忙碌提示与关联历史记录瞬间清空
-    expect(aiclawStore.tasksByRoom.grp_t10).toBeUndefined()
-    expect(aiclawStore.getBusyRunsForRoom('grp_t10')).toEqual([])
-    expect(aiclawStore.selectedHistorySessionRef).toBeNull()
-    expect(aiclawStore.historyRecords).toEqual([])
+    expect(botStore.tasksByRoom.grp_t10).toBeUndefined()
+    expect(botStore.getBusyRunsForRoom('grp_t10')).toEqual([])
+    expect(botStore.selectedHistoryRoomKey).toBeNull()
+    expect(botStore.historyTurns).toEqual([])
 
-    // 在途旧状态查询返回必须被丢弃
     resolveInFlightStatus({
       items: [
         {
           deliveryId: 'd_old',
           messageId: 'm_old',
-          targetAiclawId: 'ac_1',
+          targetBotId: 'bot_1',
           state: 'RUNNING',
           version: '3',
           runId: 'run_old'
@@ -1154,9 +1176,8 @@ describe('v2 #545 AiclawPanel, Task Status, Group Busy, Manual Refresh & Safe Ma
       ]
     })
     await oldStatusReq
-    expect(aiclawStore.tasksByRoom.grp_t10).toBeUndefined()
+    expect(botStore.tasksByRoom.grp_t10).toBeUndefined()
 
-    // 迟到的旧 memberEpoch="1" WS 帧必须被阻断
     platform.mockControls!.simulateIncomingFrame({
       v: 2,
       type: 'chat.task.updated',
@@ -1167,7 +1188,7 @@ describe('v2 #545 AiclawPanel, Task Status, Group Busy, Manual Refresh & Safe Ma
         task: {
           deliveryId: 'd_old',
           messageId: 'm_old',
-          targetAiclawId: 'ac_1',
+          targetBotId: 'bot_1',
           state: 'COMPLETED',
           version: '9',
           runId: 'run_old'
@@ -1181,22 +1202,21 @@ describe('v2 #545 AiclawPanel, Task Status, Group Busy, Manual Refresh & Safe Ma
         roomId: 'grp_t10',
         memberEpoch: '1',
         messageId: 'm_old',
-        targetAiclawId: 'ac_1',
+        targetBotId: 'bot_1',
         state: 'BUSY',
         version: '9'
       }
     })
-    expect(aiclawStore.tasksByRoom.grp_t10).toBeUndefined()
-    expect(aiclawStore.getBusyRunsForRoom('grp_t10')).toEqual([])
+    expect(botStore.tasksByRoom.grp_t10).toBeUndefined()
+    expect(botStore.getBusyRunsForRoom('grp_t10')).toEqual([])
 
-    // 高代次 memberEpoch="2" 重邀回房：仅接受新代次状态；404 RUN_NOT_FOUND 后定向 status 缺项收敛清除私有非终态与条目忙碌标
     roomsOnServer = [makeRoomSummary({ roomId: 'grp_t10', memberEpoch: '2', membershipVersion: '3' })]
     await chatStore.syncRooms()
     platform.mockControls!.setHttpHandler((req) => {
       if (req.method === 'POST' && req.path === '/api/v2/rooms/grp_t10/runs/run_revoked/refresh') {
         throw new V2HttpError(404, 'RUN_NOT_FOUND', '成员代次已失效', 'req_run_404')
       }
-      if (req.method === 'POST' && req.path === '/api/v2/rooms/grp_t10/aiclaw-tasks/status') {
+      if (req.method === 'POST' && req.path === '/api/v2/rooms/grp_t10/bot-tasks/status') {
         return { items: [] }
       }
       return {}
@@ -1211,43 +1231,42 @@ describe('v2 #545 AiclawPanel, Task Status, Group Busy, Manual Refresh & Safe Ma
         task: {
           deliveryId: 'd_new',
           messageId: 'm_new',
-          targetAiclawId: 'ac_1',
+          targetBotId: 'bot_1',
           state: 'RUNNING',
           version: '1',
           runId: 'run_revoked'
         }
       }
     })
-    expect(aiclawStore.tasksByRoom.grp_t10['m_new::ac_1']?.state).toBe('RUNNING')
+    expect(botStore.tasksByRoom.grp_t10['m_new::bot_1']?.state).toBe('RUNNING')
 
     await expect(
-      aiclawStore.refreshTaskRun('grp_t10', 'run_revoked', { messageId: 'm_new', targetAiclawId: 'ac_1' })
+      botStore.refreshTaskRun('grp_t10', 'run_revoked', { messageId: 'm_new', targetBotId: 'bot_1' })
     ).rejects.toMatchObject({ status: 404, code: 'RUN_NOT_FOUND' })
-    expect(aiclawStore.tasksByRoom.grp_t10).toBeUndefined()
-    expect(aiclawStore.getBusyRunsForRoom('grp_t10')).toEqual([])
+    expect(botStore.tasksByRoom.grp_t10).toBeUndefined()
+    expect(botStore.getBusyRunsForRoom('grp_t10')).toEqual([])
     expect(chatStore.roomsById.grp_t10).toBeDefined()
 
-    // 404 ROOM_FORBIDDEN 触发立即本地撤房与任务瞬清
     platform.mockControls!.setHttpHandler((req) => {
-      if (req.method === 'POST' && req.path === '/api/v2/rooms/grp_t10/aiclaw-tasks/status') {
+      if (req.method === 'POST' && req.path === '/api/v2/rooms/grp_t10/bot-tasks/status') {
         throw new V2HttpError(404, 'ROOM_FORBIDDEN', '无权访问房间', 'req_404_rf')
       }
       return {}
     })
-    await aiclawStore.syncRoomTaskStatuses('grp_t10', ['m_new'])
+    await botStore.syncRoomTaskStatuses('grp_t10', ['m_new'])
     expect(chatStore.roomsById.grp_t10).toBeUndefined()
-    expect(aiclawStore.tasksByRoom.grp_t10).toBeUndefined()
+    expect(botStore.tasksByRoom.grp_t10).toBeUndefined()
   })
 
-  it('discards in-flight Aiclaw history & instance callbacks from stale sessionEpoch on T01 account switch', async () => {
+  it('discards in-flight Bot history & list callbacks from stale sessionEpoch on T01 account switch', async () => {
     const platform = createPlatformContainer({ mode: 'mock', runtimePlatform: 'web' })
     const sessionStore = useV2SessionStore()
-    const aiclawStore = useV2AiclawStore()
+    const botStore = useV2BotStore()
     sessionStore.bindPlatform(platform)
 
-    let resolveAliceInstances!: (v: unknown) => void
-    const aliceInstancesPromise = new Promise((r) => {
-      resolveAliceInstances = r
+    let resolveAliceBots!: (v: unknown) => void
+    const aliceBotsPromise = new Promise((r) => {
+      resolveAliceBots = r
     })
     let callCount = 0
 
@@ -1256,17 +1275,22 @@ describe('v2 #545 AiclawPanel, Task Status, Group Busy, Manual Refresh & Safe Ma
       if (req.method === 'GET' && req.path === '/api/v2/contacts') return { items: [], nextCursor: null }
       if (req.method === 'GET' && req.path === '/api/v2/notifications') return { items: [], nextCursor: null }
       if (req.method === 'GET' && req.path === '/api/v2/blocks') return { items: [] }
-      if (req.method === 'GET' && req.path === '/api/v2/aiclaw/instances') {
+      if (req.method === 'GET' && req.path === '/api/v2/bots') {
         callCount += 1
-        if (callCount === 1) return aliceInstancesPromise
+        if (callCount === 1) return aliceBotsPromise
         return {
           items: [
             {
-              aiclawId: 'ac_bob_only',
+              botId: 'bot_bob_only',
+              hostId: 'h_bob',
               displayName: 'Bob Bot',
               avatarUrl: null,
               persona: null,
+              frameworkId: null,
+              modelId: null,
+              reasoningEffort: null,
               configVersion: '1',
+              contextGeneration: '1',
               enabled: true
             }
           ]
@@ -1276,30 +1300,34 @@ describe('v2 #545 AiclawPanel, Task Status, Group Busy, Manual Refresh & Safe Ma
     })
 
     await sessionStore.login({ username: 'alice', password: 'password123' })
-    const pendingAlice = aiclawStore.loadInstances()
+    const pendingAlice = botStore.loadBots()
 
-    // 切号到 bob，随后让 alice 的在途请求迟到返回
     await sessionStore.login({ username: 'bob', password: 'password123' })
-    resolveAliceInstances({
+    resolveAliceBots({
       items: [
         {
-          aiclawId: 'ac_alice_stale',
+          botId: 'bot_alice_stale',
+          hostId: 'h_alice',
           displayName: 'Alice Stale',
           avatarUrl: null,
           persona: null,
+          frameworkId: null,
+          modelId: null,
+          reasoningEffort: null,
           configVersion: '1',
+          contextGeneration: '1',
           enabled: true
         }
       ]
     })
     await pendingAlice
-    expect(aiclawStore.instances).toEqual([])
+    expect(botStore.bots).toEqual([])
 
-    await aiclawStore.loadInstances()
-    expect(aiclawStore.instances.map((i) => i.aiclawId)).toEqual(['ac_bob_only'])
+    await botStore.loadBots()
+    expect(botStore.bots.map((b) => b.botId)).toEqual(['bot_bob_only'])
   })
 
-  it('mounts AiclawPanel inside single main V2ShellView window on both desktop and mobile without opening any extra Tauri window', async () => {
+  it('mounts BotManagementPanel on desktop and minimal placeholder on mobile inside single main V2ShellView window without opening any extra Tauri window', async () => {
     for (const runtimePlatform of ['tauri-windows', 'web'] as const) {
       setActivePinia(createPinia())
       resetV2CoreContextForTest()
@@ -1312,7 +1340,8 @@ describe('v2 #545 AiclawPanel, Task Status, Group Busy, Manual Refresh & Safe Ma
         if (req.path === '/api/v2/contacts') return { items: [], nextCursor: null }
         if (req.path === '/api/v2/notifications') return { items: [], nextCursor: null }
         if (req.path === '/api/v2/blocks') return { items: [] }
-        if (req.path === '/api/v2/aiclaw/instances') return { items: [] }
+        if (req.path === '/api/v2/hosts') return { items: [] }
+        if (req.path === '/api/v2/bots') return { items: [] }
         return {}
       })
 
@@ -1330,12 +1359,17 @@ describe('v2 #545 AiclawPanel, Task Status, Group Busy, Manual Refresh & Safe Ma
       const wrapper = mount(V2ShellView, { global: { plugins: [router] } })
       await flushPromises()
 
-      const triggerSelector =
-        runtimePlatform === 'tauri-windows' ? '[data-testid="v2-nav-aiclaw"]' : '[data-testid="v2-tab-aiclaw"]'
-      await wrapper.get(triggerSelector).trigger('click')
-      await flushPromises()
-
-      expect(wrapper.find('[data-testid="v2-aiclaw-panel"]').exists()).toBe(true)
+      if (runtimePlatform === 'tauri-windows') {
+        await wrapper.get('[data-testid="v2-nav-bot"]').trigger('click')
+        await flushPromises()
+        expect(wrapper.find('[data-testid="v2-bot-panel"]').exists()).toBe(true)
+      } else {
+        await wrapper.get('[data-testid="v2-tab-bot"]').trigger('click')
+        await flushPromises()
+        expect(wrapper.get('[data-testid="v2-mobile-bot-placeholder"]').text()).toBe(
+          '移动端 Host/Bot 两级管理正在适配，请在桌面端操作'
+        )
+      }
       expect(platform.mockControls!.getWindowEvents()).toEqual([])
       wrapper.unmount()
     }

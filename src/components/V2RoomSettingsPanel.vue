@@ -59,7 +59,7 @@
         <h4 class="text-12px font-600 m-0 text-#374151">对方信息与单向备注</h4>
         <div class="text-12px text-#111827">
           {{ room.peerUser?.displayName || room.displayName }}
-          <span v-if="room.peerUser?.username && !isAiclawAccount(room.peerUser)" class="text-#6b7280">
+          <span v-if="room.peerUser?.username && !isBotAccount(room.peerUser)" class="text-#6b7280">
             (@{{ room.peerUser.username }})
           </span>
         </div>
@@ -179,7 +179,7 @@
         </div>
       </div>
 
-      <!-- 邀请新成员（真人发送邀请，合法 aiclaw 直接加入） -->
+      <!-- 邀请新成员（真人发送邀请，合法 Bot 直接加入） -->
       <div class="border border-solid border-#e5e7eb rounded-8px p-10px flex flex-col gap-6px">
         <h4 class="text-12px font-600 m-0 text-#374151">邀请成员入群</h4>
         <div class="flex gap-6px">
@@ -187,7 +187,7 @@
             v-model="inviteUserIdInput"
             type="text"
             class="flex-1 rounded-6px border border-solid border-#d1d5db px-8px py-5px text-12px"
-            :placeholder="effectiveAiclawMode === 'ALL' ? '输入目标账号 ID（真人或 aiclaw）' : '输入目标真人账号 ID'"
+            :placeholder="effectiveBotMode === 'ALL' ? '输入目标账号 ID（真人或 Bot）' : '输入目标真人账号 ID'"
             data-testid="v2-group-invite-input"
             aria-label="输入被邀请账号 ID" />
           <button
@@ -208,10 +208,8 @@
             :data-testid="`v2-group-quick-invite-${candidate.id}`"
             @click="submitInvite(candidate.id)">
             <span>+ {{ candidate.label }}</span>
-            <span
-              v-if="candidate.isAiclaw"
-              class="px-3px py-0.5px rounded-3px bg-#f3e8ff text-#6b21a8 text-9px font-600">
-              AI
+            <span v-if="candidate.isBot" class="px-3px py-0.5px rounded-3px bg-#f3e8ff text-#6b21a8 text-9px font-600">
+              Bot
             </span>
           </button>
         </div>
@@ -247,21 +245,17 @@
                   群主
                 </span>
                 <span
-                  v-if="isAiclawAccount(member.user)"
+                  v-if="isBotAccount(member.user)"
                   class="ml-4px px-4px py-1px rounded-4px bg-#f3e8ff text-#6b21a8 text-10px"
-                  :data-testid="`v2-group-member-ai-badge-${member.userId}`">
-                  AI
+                  :data-testid="`v2-group-member-bot-badge-${member.userId}`">
+                  Bot
                 </span>
               </div>
-              <div
-                v-if="!isAiclawAccount(member.user) || member.nicknameInRoom"
-                class="text-10px text-#6b7280 truncate">
-                <template v-if="!isAiclawAccount(member.user)">@{{ member.user.username }}</template>
+              <div v-if="!isBotAccount(member.user) || member.nicknameInRoom" class="text-10px text-#6b7280 truncate">
+                <template v-if="!isBotAccount(member.user)">@{{ member.user.username }}</template>
                 <span v-if="member.nicknameInRoom">
                   {{
-                    isAiclawAccount(member.user)
-                      ? `原名 ${member.user.displayName}`
-                      : `· 原名 ${member.user.displayName}`
+                    isBotAccount(member.user) ? `原名 ${member.user.displayName}` : `· 原名 ${member.user.displayName}`
                   }}
                 </span>
               </div>
@@ -331,14 +325,14 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { copyTextToClipboard } from '@/core/clipboard'
 import { getV2CoreContext } from '@/core/context'
-import { useV2AiclawStore } from '@/core/stores/aiclaw'
+import { useV2BotStore } from '@/core/stores/bot'
 import { useV2ChatStore } from '@/core/stores/chat'
 import { useV2ContactsStore } from '@/core/stores/contacts'
 import { useV2SessionStore } from '@/core/stores/session'
 import {
-  type AiclawMode,
-  formatAiclawPolicyDeniedError,
-  isAiclawAccount,
+  type BotMode,
+  formatBotPolicyDeniedError,
+  isBotAccount,
   resolveRoomDisplayName,
   type V2RoomView
 } from '@/core/types'
@@ -347,7 +341,7 @@ import { V2HttpError } from '@/platform/contracts/http'
 
 const props = defineProps<{
   room: V2RoomView
-  aiclawMode?: AiclawMode
+  botMode?: BotMode
 }>()
 
 const emit = defineEmits<{
@@ -358,16 +352,16 @@ const emit = defineEmits<{
 const sessionStore = useV2SessionStore()
 const chatStore = useV2ChatStore()
 const contactsStore = useV2ContactsStore()
-const aiclawStore = useV2AiclawStore()
+const botStore = useV2BotStore()
 
 interface QuickInviteCandidate {
   id: string
   label: string
-  isAiclaw: boolean
+  isBot: boolean
 }
 
-const effectiveAiclawMode = computed<AiclawMode>(() => props.aiclawMode ?? chatStore.aiclawMode)
-const ownedAiclawIds = computed(() => new Set(aiclawStore.instances.map((item) => item.aiclawId)))
+const effectiveBotMode = computed<BotMode>(() => props.botMode ?? chatStore.botMode)
+const ownedBotIdSet = computed(() => new Set(botStore.ownedBotIds))
 
 const feedback = ref<string | null>(null)
 const groupNameInput = ref(props.room.name)
@@ -385,32 +379,32 @@ const members = computed(() => chatStore.membersByRoom[props.room.roomId] ?? [])
 const memberIdSet = computed(() => new Set(members.value.map((member) => member.userId)))
 
 const quickInviteCandidates = computed<QuickInviteCandidate[]>(() => {
-  const allowAiclaw = effectiveAiclawMode.value === 'ALL'
+  const allowBot = effectiveBotMode.value === 'ALL'
   const seen = new Set<string>()
   const result: QuickInviteCandidate[] = []
 
   for (const contact of contactsStore.contacts) {
     const id = contact.user.id
     if (!id || seen.has(id) || memberIdSet.value.has(id)) continue
-    const isAi = isAiclawAccount(contact.user) || ownedAiclawIds.value.has(id)
-    if (!allowAiclaw && isAi) continue
+    const isBot = isBotAccount(contact.user) || ownedBotIdSet.value.has(id)
+    if (!allowBot && isBot) continue
     seen.add(id)
     result.push({
       id,
       label: contact.remark || contact.user.displayName,
-      isAiclaw: isAi
+      isBot
     })
   }
 
-  if (allowAiclaw) {
-    for (const inst of aiclawStore.enabledInstances) {
-      const id = inst.aiclawId
+  if (allowBot) {
+    for (const bot of botStore.enabledBots) {
+      const id = bot.botId
       if (!id || seen.has(id) || memberIdSet.value.has(id)) continue
       seen.add(id)
       result.push({
         id,
-        label: inst.displayName,
-        isAiclaw: true
+        label: bot.displayName,
+        isBot: true
       })
     }
   }
@@ -418,15 +412,15 @@ const quickInviteCandidates = computed<QuickInviteCandidate[]>(() => {
   return result
 })
 
-const ensureOwnAiclawsLoaded = () => {
+const ensureOwnBotsLoaded = () => {
   if (
     props.room.roomType === 'GROUP' &&
     sessionStore.isAuthenticated &&
-    !aiclawStore.instancesLoaded &&
-    aiclawStore.instances.length === 0 &&
-    !aiclawStore.loadingInstances
+    !botStore.botsLoaded &&
+    botStore.bots.length === 0 &&
+    !botStore.loadingBots
   ) {
-    void aiclawStore.loadInstances().catch(() => {})
+    void botStore.loadBots().catch(() => {})
   }
 }
 const serverMyNickname = computed(
@@ -452,7 +446,7 @@ watch(
     inviteUserIdInput.value = ''
     if (props.room.roomType === 'GROUP') {
       void chatStore.loadRoomMembers(props.room.roomId, { reset: true }).catch(() => {})
-      ensureOwnAiclawsLoaded()
+      ensureOwnBotsLoaded()
     }
   }
 )
@@ -480,7 +474,7 @@ watch(serverMyNickname, (nextVal) => {
 onMounted(() => {
   if (props.room.roomType === 'GROUP') {
     void chatStore.loadRoomMembers(props.room.roomId, { reset: true }).catch(() => {})
-    ensureOwnAiclawsLoaded()
+    ensureOwnBotsLoaded()
   }
 })
 
@@ -493,8 +487,8 @@ const formatError = (error: unknown): string => {
     if (error.code === 'GROUP_OWNER_CANNOT_LEAVE') return '群主无法退出或移出自己（409 GROUP_OWNER_CANNOT_LEAVE）'
     if (error.code === 'MEMBER_EPOCH_STALE') return '成员代次已过期，已自动刷新会话状态'
     if (error.code === 'MEMBER_NOT_FOUND') return '该用户不是群成员（404 MEMBER_NOT_FOUND）'
-    if (error.status === 403 && error.code === 'AICLAW_POLICY_DENIED') {
-      return formatAiclawPolicyDeniedError(error.message)
+    if (error.status === 403 && error.code === 'BOT_POLICY_DENIED') {
+      return formatBotPolicyDeniedError(error.message)
     }
     if (error.code === 'USER_BLOCKED') return '存在屏蔽关系，无法执行此操作（403 USER_BLOCKED）'
     return `${error.code}: ${error.message}`

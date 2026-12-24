@@ -129,13 +129,13 @@
               </span>
             </div>
 
-            <!-- TEXT 正文（AICLAW 最终 INLINE 回复走安全 Markdown 净化渲染，真人消息保持纯文本转义） -->
+            <!-- TEXT 正文（Bot 最终 INLINE 回复走安全 Markdown 净化渲染，真人消息保持纯文本转义） -->
             <template v-if="item.kind === 'TEXT'">
               <div
-                v-if="item.senderType === 'AICLAW'"
-                class="v2-aiclaw-markdown whitespace-normal break-words"
-                :data-testid="`v2-msg-aiclaw-markdown-${item.messageId ?? item.clientMessageId}`"
-                v-html="renderSafeAiclawMarkdown(item.text)" />
+                v-if="item.senderType === 'BOT'"
+                class="v2-bot-markdown whitespace-normal break-words"
+                :data-testid="`v2-msg-bot-markdown-${item.messageId ?? item.clientMessageId}`"
+                v-html="renderSafeBotMarkdown(item.text)" />
               <template v-else>{{ item.text }}</template>
             </template>
 
@@ -250,7 +250,9 @@
           </div>
 
           <div class="flex items-center gap-6px mt-3px text-11px text-#6b7280">
-            <span v-if="showMessageSeq && item.seq" :data-testid="`v2-msg-seq-${item.messageId ?? item.clientMessageId}`">
+            <span
+              v-if="showMessageSeq && item.seq"
+              :data-testid="`v2-msg-seq-${item.messageId ?? item.clientMessageId}`">
               seq {{ item.seq }}
             </span>
             <button
@@ -288,33 +290,33 @@
             </template>
           </div>
 
-          <!-- 触发消息下方：每目标 Aiclaw 任务状态条与触发人手动刷新按钮 -->
+          <!-- 触发消息下方：每目标 Bot 任务状态条与触发人手动刷新按钮 -->
           <div
             v-if="getTasksForItem(item).length > 0"
             class="flex flex-col gap-4px mt-4px max-w-82%"
             :data-testid="`v2-msg-tasks-${item.messageId}`">
             <div
               v-for="task in getTasksForItem(item)"
-              :key="`${task.messageId}::${task.targetAiclawId}`"
+              :key="`${task.messageId}::${task.targetBotId}`"
               class="flex flex-col gap-2px px-8px py-4px rounded-6px border border-solid text-11px"
               :class="taskToneClass(task)"
-              :data-testid="`v2-task-item-${task.messageId}-${task.targetAiclawId}`">
+              :data-testid="`v2-task-item-${task.messageId}-${task.targetBotId}`">
               <div class="flex items-center gap-6px flex-wrap">
-                <span class="font-600">{{ resolveSenderLabel(task.targetAiclawId) }}</span>
-                <span :data-testid="`v2-task-state-${task.messageId}-${task.targetAiclawId}`">
+                <span class="font-600">{{ resolveSenderLabel(task.targetBotId) }}</span>
+                <span :data-testid="`v2-task-state-${task.messageId}-${task.targetBotId}`">
                   {{ formatTaskDisplay(task).label }}
                 </span>
                 <span
                   v-if="formatTaskDisplay(task).detail"
                   class="opacity-85 break-all"
-                  :data-testid="`v2-task-detail-${task.messageId}-${task.targetAiclawId}`">
+                  :data-testid="`v2-task-detail-${task.messageId}-${task.targetBotId}`">
                   ({{ formatTaskDisplay(task).detail }})
                 </span>
                 <button
-                  v-if="item.isSelf && isAiclawRefreshableTask(task)"
+                  v-if="item.isSelf && isBotRefreshableTask(task)"
                   type="button"
                   class="px-6px py-1px rounded-4px border border-solid border-current bg-#ffffff/80 text-11px cursor-pointer disabled:opacity-50"
-                  :data-testid="`v2-task-refresh-${task.messageId}-${task.targetAiclawId}`"
+                  :data-testid="`v2-task-refresh-${task.messageId}-${task.targetBotId}`"
                   aria-label="手动刷新任务状态"
                   :disabled="task.refreshing"
                   @click="emitRefreshTask(task)">
@@ -324,7 +326,7 @@
               <div
                 v-if="task.refreshNotice"
                 class="text-10px opacity-90 break-words"
-                :data-testid="`v2-task-notice-${task.messageId}-${task.targetAiclawId}`">
+                :data-testid="`v2-task-notice-${task.messageId}-${task.targetBotId}`">
                 {{ task.refreshNotice }}
               </div>
             </div>
@@ -367,7 +369,7 @@
 
         <!-- 待引用消息预览条 -->
         <div
-          v-if="activeReplyTarget && !isAiclawDirectOff"
+          v-if="activeReplyTarget && !isBotDirectOff"
           class="flex items-center justify-between gap-8px px-8px py-5px rounded-6px bg-#f3f4f6 text-12px text-#374151"
           data-testid="v2-composer-reply-bar">
           <span class="truncate">
@@ -422,10 +424,10 @@
         </div>
 
         <div
-          v-if="isAiclawDirectOff"
+          v-if="isBotDirectOff"
           class="px-10px py-8px rounded-8px bg-#fef3c7 text-#92400e text-12px border border-solid border-#fcd34d"
-          data-testid="v2-aiclaw-policy-banner">
-          当前策略已暂停向 AIClaw 发送新消息，仍可查看历史消息与既有附件。
+          data-testid="v2-bot-policy-banner">
+          当前策略已暂停向 Bot 发送新消息，仍可查看历史消息与既有附件。
         </div>
 
         <!-- 附件与 @ 工具栏 -->
@@ -459,7 +461,7 @@
           </button>
         </div>
 
-        <div v-if="!isAiclawDirectOff" class="flex items-end gap-8px">
+        <div v-if="!isBotDirectOff" class="flex items-end gap-8px">
           <textarea
             v-model="draft"
             rows="2"
@@ -495,16 +497,17 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { showMessageSeq } from '@/config/runtimeConfig'
 import { getV2CoreContext } from '@/core/context'
 import { createImeComposerGuard } from '@/core/ime'
-import { renderSafeAiclawMarkdown } from '@/core/markdown'
+import { renderSafeBotMarkdown } from '@/core/markdown'
 import { isSeqAfterJoinBoundary, resolveQuotedMessagePreview } from '@/core/seq'
-import { describeAiclawTaskState, type V2AiclawTaskEntry, type V2RoomBusyEntry } from '@/core/stores/aiclaw'
+import { describeBotTaskState, type V2BotTaskEntry, type V2RoomBusyEntry } from '@/core/stores/bot'
 import type { V2InFlightUpload } from '@/core/stores/chat'
 import {
-  AICLAW_POLICY_DENIED_FALLBACK,
-  type AiclawMode,
   type AttachmentMessageBody,
-  isAiclawRefreshableTask,
+  BOT_POLICY_DENIED_FALLBACK,
+  type BotMode,
   isAttachmentMessageBody,
+  isBotAccount,
+  isBotRefreshableTask,
   normalizeMentions,
   type RoomMemberDto,
   resolveRoomDisplayName,
@@ -528,10 +531,10 @@ const props = defineProps<{
   currentUserId?: string
   blockedUserIds?: string[]
   inFlightUploads?: V2InFlightUpload[]
-  tasksByMessageId?: Record<string, V2AiclawTaskEntry[]>
+  tasksByMessageId?: Record<string, V2BotTaskEntry[]>
   busyRuns?: V2RoomBusyEntry[]
-  aiclawMode?: AiclawMode
-  aiclawInstanceIds?: string[]
+  botMode?: BotMode
+  botIds?: string[]
   nowMs?: number
 }>()
 
@@ -548,7 +551,7 @@ const emit = defineEmits<{
   (e: 'discard', clientMessageId: string): void
   (e: 'load-earlier'): void
   (e: 'mark-read'): void
-  (e: 'refresh-task', payload: { roomId: string; runId: string; messageId: string; targetAiclawId: string }): void
+  (e: 'refresh-task', payload: { roomId: string; runId: string; messageId: string; targetBotId: string }): void
 }>()
 
 const draft = ref('')
@@ -611,25 +614,25 @@ watch(
 const visibleBusyRuns = computed<V2RoomBusyEntry[]>(() => {
   if (!props.room || !props.busyRuns) return []
   return props.busyRuns.filter(
-    (run) => run.roomId === props.room!.roomId && run.state === 'BUSY' && !blockedSet.value.has(run.targetAiclawId)
+    (run) => run.roomId === props.room!.roomId && run.state === 'BUSY' && !blockedSet.value.has(run.targetBotId)
   )
 })
 
 const busySummaryText = computed(() => {
-  const names = Array.from(new Set(visibleBusyRuns.value.map((run) => resolveSenderLabel(run.targetAiclawId))))
+  const names = Array.from(new Set(visibleBusyRuns.value.map((run) => resolveSenderLabel(run.targetBotId))))
   return names.join('、')
 })
 
-const getTasksForItem = (item: V2TimelineItem): V2AiclawTaskEntry[] => {
+const getTasksForItem = (item: V2TimelineItem): V2BotTaskEntry[] => {
   if (!item.messageId || !props.tasksByMessageId) return []
   return props.tasksByMessageId[item.messageId] ?? []
 }
 
-const formatTaskDisplay = (task: V2AiclawTaskEntry) => {
-  return describeAiclawTaskState(task, effectiveNowMs.value)
+const formatTaskDisplay = (task: V2BotTaskEntry) => {
+  return describeBotTaskState(task, effectiveNowMs.value)
 }
 
-const taskToneClass = (task: V2AiclawTaskEntry): string => {
+const taskToneClass = (task: V2BotTaskEntry): string => {
   const tone = formatTaskDisplay(task).tone
   if (tone === 'success') return 'bg-#f0fdf4 border-#bbf7d0 text-#166534'
   if (tone === 'warning') return 'bg-#fffbeb border-#fde68a text-#92400e'
@@ -638,13 +641,13 @@ const taskToneClass = (task: V2AiclawTaskEntry): string => {
   return 'bg-#f3f4f6 border-#e5e7eb text-#4b5563'
 }
 
-const emitRefreshTask = (task: V2AiclawTaskEntry) => {
+const emitRefreshTask = (task: V2BotTaskEntry) => {
   if (!props.room || !task.runId) return
   emit('refresh-task', {
     roomId: props.room.roomId,
     runId: task.runId,
     messageId: task.messageId,
-    targetAiclawId: task.targetAiclawId
+    targetBotId: task.targetBotId
   })
 }
 
@@ -672,8 +675,8 @@ const roomUploads = computed(() => {
   return props.inFlightUploads.filter((u) => u.roomId === props.room!.roomId)
 })
 
-const effectiveAiclawMode = computed<AiclawMode>(() => props.aiclawMode ?? 'DIRECT_ONLY')
-const ownedAiclawIdSet = computed(() => new Set(props.aiclawInstanceIds ?? []))
+const effectiveBotMode = computed<BotMode>(() => props.botMode ?? 'DIRECT_ONLY')
+const ownedBotIdSet = computed(() => new Set(props.botIds ?? []))
 
 const membersByUserId = computed<Record<string, RoomMemberDto>>(() => {
   const map: Record<string, RoomMemberDto> = {}
@@ -683,26 +686,27 @@ const membersByUserId = computed<Record<string, RoomMemberDto>>(() => {
   return map
 })
 
-const isPositiveAiclawUser = (userId: string | null | undefined, user?: PublicUser | null): boolean => {
+const isPositiveBotUser = (userId: string | null | undefined, user?: PublicUser | null): boolean => {
   if (!userId) return false
-  if (user?.accountType === 'AICLAW') return true
-  if (props.usersById?.[userId]?.accountType === 'AICLAW') return true
-  if (membersByUserId.value[userId]?.user.accountType === 'AICLAW') return true
-  return ownedAiclawIdSet.value.has(userId)
+  if (isBotAccount(user)) return true
+  if (isBotAccount(props.usersById?.[userId])) return true
+  if (isBotAccount(membersByUserId.value[userId]?.user)) return true
+  if (isBotAccount({ id: userId })) return true
+  return ownedBotIdSet.value.has(userId)
 }
 
-const isDirectAiclawRoom = computed(() => {
+const isDirectBotRoom = computed(() => {
   if (!props.room || props.room.roomType !== 'DIRECT' || !props.room.peerUserId) return false
-  return isPositiveAiclawUser(props.room.peerUserId, props.room.peerUser)
+  return isPositiveBotUser(props.room.peerUserId, props.room.peerUser)
 })
 
-const isAiclawDirectOff = computed(() => isDirectAiclawRoom.value && effectiveAiclawMode.value === 'OFF')
-const canUploadAttachment = computed(() => !(isDirectAiclawRoom.value && effectiveAiclawMode.value !== 'ALL'))
+const isBotDirectOff = computed(() => isDirectBotRoom.value && effectiveBotMode.value === 'OFF')
+const canUploadAttachment = computed(() => !(isDirectBotRoom.value && effectiveBotMode.value !== 'ALL'))
 
 const mentionableMembers = computed(() => {
   return (props.members ?? []).filter((m) => {
     if (m.userId === props.currentUserId || blockedSet.value.has(m.userId)) return false
-    if (effectiveAiclawMode.value !== 'ALL' && isPositiveAiclawUser(m.userId, m.user)) return false
+    if (effectiveBotMode.value !== 'ALL' && isPositiveBotUser(m.userId, m.user)) return false
     return true
   })
 })
@@ -763,12 +767,12 @@ const isRetryableOutboxError = (errorCode: string | null): boolean => {
     errorCode !== 'ATTACHMENT_ALREADY_BOUND' &&
     errorCode !== 'ATTACHMENT_EXPIRED' &&
     errorCode !== 'USER_NOT_FOUND' &&
-    errorCode !== 'AICLAW_POLICY_DENIED'
+    errorCode !== 'BOT_POLICY_DENIED'
   )
 }
 
 const formatOutboxError = (errorCode: string | null): string => {
-  if (errorCode === 'AICLAW_POLICY_DENIED') return AICLAW_POLICY_DENIED_FALLBACK
+  if (errorCode === 'BOT_POLICY_DENIED') return BOT_POLICY_DENIED_FALLBACK
   if (errorCode === 'SEND_KEY_CONFLICT') return '发送键冲突 (409 SEND_KEY_CONFLICT)'
   if (errorCode === 'SEND_IN_PROGRESS') return '消息正在处理中，请稍后重试 (503 SEND_IN_PROGRESS)'
   if (errorCode === 'MESSAGE_CACHE_UNAVAILABLE') return '消息缓存暂不可用，请稍后重试 (503 MESSAGE_CACHE_UNAVAILABLE)'
@@ -777,7 +781,7 @@ const formatOutboxError = (errorCode: string | null): string => {
   if (errorCode === 'ATTACHMENT_NOT_FOUND') return '附件不存在或无权绑定 (404 ATTACHMENT_NOT_FOUND)'
   if (errorCode === 'MEMBER_EPOCH_STALE') return '成员代次已变更，请刷新后重发 (409 MEMBER_EPOCH_STALE)'
   if (errorCode === 'USER_BLOCKED') return '因屏蔽关系无法发送 (403 USER_BLOCKED)'
-  if (errorCode === 'USER_NOT_FOUND') return '该 Aiclaw 实例已停用或已删除 (404 USER_NOT_FOUND)'
+  if (errorCode === 'USER_NOT_FOUND') return '该 Bot 已停用或已删除 (404 USER_NOT_FOUND)'
   if (errorCode === 'ROOM_FORBIDDEN') return '无权访问该房间 (404 ROOM_FORBIDDEN)'
   return `发送失败 (${errorCode || 'NETWORK_ERROR'})`
 }
@@ -1077,9 +1081,9 @@ const removeMention = (userId: string) => {
 }
 
 const getDirectAttachmentBlockedError = (): string => {
-  return isAiclawDirectOff.value
-    ? '当前策略已暂停向 AIClaw 发送消息或附件（AICLAW_POLICY_DENIED）'
-    : '当前策略仅支持向 AIClaw 发送文本消息，暂不支持上传图片或文件（AICLAW_POLICY_DENIED）'
+  return isBotDirectOff.value
+    ? '当前策略已暂停向 Bot 发送消息或附件（BOT_POLICY_DENIED）'
+    : '当前策略仅支持向 Bot 发送文本消息，暂不支持上传图片或文件（BOT_POLICY_DENIED）'
 }
 
 const handleDragOver = () => {
@@ -1162,7 +1166,7 @@ const handleDropFiles = (event: DragEvent) => {
 }
 
 const submitDraft = () => {
-  if (isAiclawDirectOff.value) return
+  if (isBotDirectOff.value) return
   const text = draft.value
   if (!text.trim()) return
   const inReplyTo = activeReplyTarget.value?.messageId ?? undefined
@@ -1194,77 +1198,77 @@ const handleKeydown = (event: KeyboardEvent) => {
 </script>
 
 <style scoped>
-.v2-aiclaw-markdown {
+.v2-bot-markdown {
   line-height: 1.6;
 }
 
-.v2-aiclaw-markdown :deep(p) {
+.v2-bot-markdown :deep(p) {
   margin: 0 0 6px;
   white-space: pre-wrap;
 }
 
-.v2-aiclaw-markdown :deep(p:last-child) {
+.v2-bot-markdown :deep(p:last-child) {
   margin-bottom: 0;
 }
 
-.v2-aiclaw-markdown :deep(h1),
-.v2-aiclaw-markdown :deep(h2),
-.v2-aiclaw-markdown :deep(h3),
-.v2-aiclaw-markdown :deep(h4),
-.v2-aiclaw-markdown :deep(h5),
-.v2-aiclaw-markdown :deep(h6) {
+.v2-bot-markdown :deep(h1),
+.v2-bot-markdown :deep(h2),
+.v2-bot-markdown :deep(h3),
+.v2-bot-markdown :deep(h4),
+.v2-bot-markdown :deep(h5),
+.v2-bot-markdown :deep(h6) {
   margin: 6px 0 4px;
   font-weight: 600;
   line-height: 1.35;
 }
 
-.v2-aiclaw-markdown :deep(h1) {
+.v2-bot-markdown :deep(h1) {
   font-size: 18px;
 }
 
-.v2-aiclaw-markdown :deep(h2) {
+.v2-bot-markdown :deep(h2) {
   font-size: 16px;
 }
 
-.v2-aiclaw-markdown :deep(h3) {
+.v2-bot-markdown :deep(h3) {
   font-size: 15px;
 }
 
-.v2-aiclaw-markdown :deep(h4) {
+.v2-bot-markdown :deep(h4) {
   font-size: 14px;
 }
 
-.v2-aiclaw-markdown :deep(h5) {
+.v2-bot-markdown :deep(h5) {
   font-size: 13px;
 }
 
-.v2-aiclaw-markdown :deep(h6) {
+.v2-bot-markdown :deep(h6) {
   font-size: 12px;
 }
 
-.v2-aiclaw-markdown :deep(strong) {
+.v2-bot-markdown :deep(strong) {
   font-weight: 600;
 }
 
-.v2-aiclaw-markdown :deep(em) {
+.v2-bot-markdown :deep(em) {
   font-style: italic;
 }
 
-.v2-aiclaw-markdown :deep(ul),
-.v2-aiclaw-markdown :deep(ol) {
+.v2-bot-markdown :deep(ul),
+.v2-bot-markdown :deep(ol) {
   margin: 4px 0 6px;
   padding-left: 18px;
 }
 
-.v2-aiclaw-markdown :deep(ul) {
+.v2-bot-markdown :deep(ul) {
   list-style-type: disc;
 }
 
-.v2-aiclaw-markdown :deep(ol) {
+.v2-bot-markdown :deep(ol) {
   list-style-type: decimal;
 }
 
-.v2-aiclaw-markdown :deep(blockquote) {
+.v2-bot-markdown :deep(blockquote) {
   margin: 4px 0 6px;
   padding: 4px 8px;
   border-left: 3px solid #cbd5e1;
@@ -1272,7 +1276,7 @@ const handleKeydown = (event: KeyboardEvent) => {
   color: #475569;
 }
 
-.v2-aiclaw-markdown :deep(pre.v2-md-pre) {
+.v2-bot-markdown :deep(pre.v2-md-pre) {
   margin: 6px 0;
   padding: 8px;
   border-radius: 6px;
@@ -1285,7 +1289,7 @@ const handleKeydown = (event: KeyboardEvent) => {
   line-height: 1.5;
 }
 
-.v2-aiclaw-markdown :deep(code.v2-md-inline-code) {
+.v2-bot-markdown :deep(code.v2-md-inline-code) {
   padding: 1px 4px;
   border-radius: 4px;
   background: #f1f5f9;
@@ -1293,12 +1297,12 @@ const handleKeydown = (event: KeyboardEvent) => {
   font-size: 12px;
 }
 
-.v2-aiclaw-markdown :deep(a) {
+.v2-bot-markdown :deep(a) {
   color: #2563eb;
   text-decoration: underline;
 }
 
-.v2-aiclaw-markdown :deep(table) {
+.v2-bot-markdown :deep(table) {
   display: block;
   max-width: 100%;
   overflow-x: auto;
@@ -1307,8 +1311,8 @@ const handleKeydown = (event: KeyboardEvent) => {
   font-size: 12px;
 }
 
-.v2-aiclaw-markdown :deep(th),
-.v2-aiclaw-markdown :deep(td) {
+.v2-bot-markdown :deep(th),
+.v2-bot-markdown :deep(td) {
   border: 1px solid #cbd5e1;
   padding: 4px 6px;
 }

@@ -5,15 +5,15 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import V2ChatPane from '@/components/V2ChatPane.vue'
 import V2RoomSettingsPanel from '@/components/V2RoomSettingsPanel.vue'
 import { resetV2CoreContextForTest } from '@/core/context'
-import { useV2AiclawStore } from '@/core/stores/aiclaw'
+import { useV2BotStore } from '@/core/stores/bot'
 import { useV2ChatStore } from '@/core/stores/chat'
 import { useV2ContactsStore } from '@/core/stores/contacts'
 import { useV2SessionStore } from '@/core/stores/session'
 import {
-  type AiclawInstanceDto,
-  type AiclawMode,
+  type BotDetail,
+  type BotMode,
   type ContactItemDto,
-  normalizeAiclawMode,
+  normalizeBotMode,
   type RoomMemberDto,
   type RoomSummaryDto,
   type V2RoomView,
@@ -187,26 +187,26 @@ function makeFakeXhrFactory(status: number, bodyText: string) {
   return { factory, getSendCount: () => sendCount }
 }
 
-describe('v2 #553 Contract v1 aiclawMode policy gates & 403 denial handling', () => {
+describe('v2 #553/#602 Contract botMode policy gates & 403 denial handling', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     resetV2CoreContextForTest()
   })
 
   afterEach(() => {
-    useV2AiclawStore().stopRoomTaskPolling()
+    useV2BotStore().stopRoomTaskPolling()
     useV2SessionStore().resetForTest()
     resetV2CoreContextForTest()
     vi.restoreAllMocks()
   })
 
-  it('normalizes page-0 aiclawMode, ignores pagination cursors, preserves on failure, and resets on logout', async () => {
-    expect(normalizeAiclawMode('DIRECT_ONLY')).toBe('DIRECT_ONLY')
-    expect(normalizeAiclawMode('OFF')).toBe('OFF')
-    expect(normalizeAiclawMode('ALL')).toBe('ALL')
-    expect(normalizeAiclawMode(undefined)).toBe('DIRECT_ONLY')
-    expect(normalizeAiclawMode(null)).toBe('DIRECT_ONLY')
-    expect(normalizeAiclawMode('UNKNOWN_VALUE')).toBe('DIRECT_ONLY')
+  it('normalizes page-0 botMode, ignores pagination cursors, preserves on failure, and resets on logout', async () => {
+    expect(normalizeBotMode('DIRECT_ONLY')).toBe('DIRECT_ONLY')
+    expect(normalizeBotMode('OFF')).toBe('OFF')
+    expect(normalizeBotMode('ALL')).toBe('ALL')
+    expect(normalizeBotMode(undefined)).toBe('DIRECT_ONLY')
+    expect(normalizeBotMode(null)).toBe('DIRECT_ONLY')
+    expect(normalizeBotMode('UNKNOWN_VALUE')).toBe('DIRECT_ONLY')
 
     const platform = createPlatformContainer({ mode: 'mock', runtimePlatform: 'web' })
     const sessionStore = useV2SessionStore()
@@ -225,26 +225,26 @@ describe('v2 #553 Contract v1 aiclawMode policy gates & 403 denial handling', ()
             return {
               items: [makeRoomSummary({ roomId: 'r_p0' })],
               nextCursor: 'cur_page_1',
-              aiclawMode: 'OFF'
+              botMode: 'OFF'
             }
           }
           // Cursor page attempts to send a different mode (or omit); must NOT overwrite page-0 value
           return {
             items: [makeRoomSummary({ roomId: 'r_p1' })],
             nextCursor: null,
-            aiclawMode: 'ALL'
+            botMode: 'ALL'
           }
         }
         if (modeScenario === 'fail_page0') {
           throw new V2HttpError(503, 'SERVICE_UNAVAILABLE', 'rooms unavailable', 'req_503')
         }
         if (modeScenario === 'all') {
-          return { items: [makeRoomSummary({ roomId: 'r_p0' })], nextCursor: null, aiclawMode: 'ALL' }
+          return { items: [makeRoomSummary({ roomId: 'r_p0' })], nextCursor: null, botMode: 'ALL' }
         }
         if (modeScenario === 'missing') {
           return { items: [makeRoomSummary({ roomId: 'r_p0' })], nextCursor: null }
         }
-        return { items: [makeRoomSummary({ roomId: 'r_p0' })], nextCursor: null, aiclawMode: 'FUTURE_MODE' }
+        return { items: [makeRoomSummary({ roomId: 'r_p0' })], nextCursor: null, botMode: 'FUTURE_MODE' }
       }
       if (req.path === '/api/v2/contacts') return { items: [], nextCursor: null }
       if (req.path === '/api/v2/notifications') return { items: [], nextCursor: null }
@@ -253,11 +253,11 @@ describe('v2 #553 Contract v1 aiclawMode policy gates & 403 denial handling', ()
     })
 
     // Default initial value before sync
-    expect(chatStore.aiclawMode).toBe('DIRECT_ONLY')
+    expect(chatStore.botMode).toBe('DIRECT_ONLY')
 
     await sessionStore.login({ username: 'alice', password: 'password123' })
     await flushPromises()
-    expect(chatStore.aiclawMode).toBe('OFF')
+    expect(chatStore.botMode).toBe('OFF')
     expect(Object.keys(chatStore.roomsById)).toEqual(['r_p0', 'r_p1'])
     // Zero extra policy/config HTTP requests
     expect(requestedPaths.every((p) => !p.includes('policy') && !p.includes('config'))).toBe(true)
@@ -265,39 +265,39 @@ describe('v2 #553 Contract v1 aiclawMode policy gates & 403 denial handling', ()
     // Fetch failure preserves current known session value ('OFF')
     modeScenario = 'fail_page0'
     await expect(chatStore.syncRooms()).rejects.toMatchObject({ status: 503 })
-    expect(chatStore.aiclawMode).toBe('OFF')
+    expect(chatStore.botMode).toBe('OFF')
 
     // Page-0 ALL updates to ALL
     modeScenario = 'all'
     await chatStore.syncRooms()
-    expect(chatStore.aiclawMode).toBe('ALL')
+    expect(chatStore.botMode).toBe('ALL')
 
-    // Missing aiclawMode in successful page-0 normalizes to DIRECT_ONLY
+    // Missing botMode in successful page-0 normalizes to DIRECT_ONLY
     modeScenario = 'missing'
     await chatStore.syncRooms()
-    expect(chatStore.aiclawMode).toBe('DIRECT_ONLY')
+    expect(chatStore.botMode).toBe('DIRECT_ONLY')
 
     // Set to ALL then verify unknown value normalizes to DIRECT_ONLY
     modeScenario = 'all'
     await chatStore.syncRooms()
-    expect(chatStore.aiclawMode).toBe('ALL')
+    expect(chatStore.botMode).toBe('ALL')
     modeScenario = 'unknown'
     await chatStore.syncRooms()
-    expect(chatStore.aiclawMode).toBe('DIRECT_ONLY')
+    expect(chatStore.botMode).toBe('DIRECT_ONLY')
 
     // Set to OFF then verify logout / epoch reset restores DIRECT_ONLY
     modeScenario = 'paginated_off'
     await chatStore.syncRooms()
-    expect(chatStore.aiclawMode).toBe('OFF')
+    expect(chatStore.botMode).toBe('OFF')
     await sessionStore.logout('user')
-    expect(chatStore.aiclawMode).toBe('DIRECT_ONLY')
+    expect(chatStore.botMode).toBe('DIRECT_ONLY')
   })
 
-  it('enforces DIRECT_ONLY, OFF, and ALL UI gates for AI DIRECT rooms and GROUP rooms while keeping existing attachment reads and human flows intact', async () => {
+  it('enforces DIRECT_ONLY, OFF, and ALL UI gates for Bot DIRECT rooms and GROUP rooms while keeping existing attachment reads and human flows intact', async () => {
     const platform = createPlatformContainer({ mode: 'mock', runtimePlatform: 'web' })
     const sessionStore = useV2SessionStore()
     const contactsStore = useV2ContactsStore()
-    const aiclawStore = useV2AiclawStore()
+    const botStore = useV2BotStore()
     sessionStore.bindPlatform(platform)
 
     const resolvePreviewSpy = vi.spyOn(platform.file, 'resolveAttachmentPreviewUrl').mockResolvedValue({
@@ -306,40 +306,45 @@ describe('v2 #553 Contract v1 aiclawMode policy gates & 403 denial handling', ()
     })
     const openOrSaveSpy = vi.spyOn(platform.file, 'openOrSaveAttachment').mockResolvedValue(undefined)
 
-    const aiUser = makeUser({ id: 'ac_bot_1', username: 'ac_bot_1', displayName: '小爪1', accountType: 'AICLAW' })
-    const aiOwnerOnlyUser = makeUser({
-      id: 'ac_owner_only',
-      username: 'ac_owner_only',
+    const botUser = makeUser({ id: 'bot_1', username: 'bot_1', displayName: '小爪1', accountType: 'BOT' })
+    const botOwnerOnlyUser = makeUser({
+      id: 'owner_bot_only',
+      username: 'owner_bot_only',
       displayName: '主人实例',
-      // Deliberately omit AICLAW accountType to verify fallback via aiclawStore.instances
+      // Deliberately omit BOT accountType and bot_ prefix to verify fallback via ownedBotIds
       accountType: 'HUMAN'
     })
     const bobUser = makeUser({ id: 'usr_bob_02', username: 'bob', displayName: 'Bob', accountType: 'HUMAN' })
 
-    const ownedInstances: AiclawInstanceDto[] = [
+    const ownedBots: BotDetail[] = [
       {
-        aiclawId: 'ac_owner_only',
+        botId: 'owner_bot_only',
+        hostId: 'h_1',
         displayName: '主人实例',
         avatarUrl: null,
         persona: null,
+        frameworkId: null,
+        modelId: null,
+        reasoningEffort: null,
         configVersion: '1',
+        contextGeneration: '1',
         enabled: true
       }
     ]
     const contactsList: ContactItemDto[] = [
       { user: bobUser, remark: null },
-      { user: aiUser, remark: null },
-      { user: aiOwnerOnlyUser, remark: null }
+      { user: botUser, remark: null },
+      { user: botOwnerOnlyUser, remark: null }
     ]
 
     platform.mockControls!.setHttpHandler((req) => {
       if (req.method === 'GET' && req.path === '/api/v2/rooms') {
-        return { items: [makeRoomSummary({ roomId: 'grp_1' })], nextCursor: null, aiclawMode: 'DIRECT_ONLY' }
+        return { items: [makeRoomSummary({ roomId: 'grp_1' })], nextCursor: null, botMode: 'DIRECT_ONLY' }
       }
       if (req.method === 'GET' && req.path === '/api/v2/contacts') return { items: contactsList, nextCursor: null }
       if (req.method === 'GET' && req.path === '/api/v2/notifications') return { items: [], nextCursor: null }
       if (req.method === 'GET' && req.path === '/api/v2/blocks') return { items: [] }
-      if (req.method === 'GET' && req.path === '/api/v2/aiclaw/instances') return { items: ownedInstances }
+      if (req.method === 'GET' && req.path === '/api/v2/bots') return { items: ownedBots }
       if (req.method === 'GET' && req.path === '/api/v2/rooms/grp_1/members') {
         return { roomId: 'grp_1', membershipVersion: '1', items: [], nextCursor: null }
       }
@@ -347,29 +352,29 @@ describe('v2 #553 Contract v1 aiclawMode policy gates & 403 denial handling', ()
     })
 
     await sessionStore.login({ username: 'alice', password: 'password123' })
-    await aiclawStore.loadInstances()
+    await botStore.loadBots()
     await flushPromises()
     expect(contactsStore.contacts).toHaveLength(3)
 
-    // 1) AI DIRECT room in DIRECT_ONLY
-    const aiDirectRoom = makeRoomView({
-      roomId: 'dm_ai_1',
+    // 1) Bot DIRECT room in DIRECT_ONLY
+    const botDirectRoom = makeRoomView({
+      roomId: 'dm_bot_1',
       roomType: 'DIRECT',
-      peerUserId: 'ac_bot_1',
-      peerUser: aiUser,
+      peerUserId: 'bot_1',
+      peerUser: botUser,
       displayName: '小爪1'
     })
-    const dmTimeline = makeTimelineAttachmentItems('dm_ai_1')
+    const dmTimeline = makeTimelineAttachmentItems('dm_bot_1')
 
     const dmDirectOnly = mount(V2ChatPane, {
       props: {
-        room: aiDirectRoom,
+        room: botDirectRoom,
         timeline: dmTimeline,
         hasMore: false,
         loadingHistory: false,
         currentUserId: 'usr_alice_01',
-        aiclawMode: 'DIRECT_ONLY',
-        aiclawInstanceIds: ['ac_owner_only']
+        botMode: 'DIRECT_ONLY',
+        botIds: ['owner_bot_only']
       }
     })
 
@@ -377,7 +382,7 @@ describe('v2 #553 Contract v1 aiclawMode policy gates & 403 denial handling', ()
     expect(dmDirectOnly.find('[data-testid="v2-composer-send"]').exists()).toBe(true)
     expect(dmDirectOnly.find('[data-testid="v2-composer-pick-image"]').exists()).toBe(false)
     expect(dmDirectOnly.find('[data-testid="v2-composer-pick-file"]').exists()).toBe(false)
-    expect(dmDirectOnly.find('[data-testid="v2-aiclaw-policy-banner"]').exists()).toBe(false)
+    expect(dmDirectOnly.find('[data-testid="v2-bot-policy-banner"]').exists()).toBe(false)
 
     // Text send still works
     await dmDirectOnly.get('[data-testid="v2-composer-input"]').setValue('你好小爪')
@@ -393,13 +398,13 @@ describe('v2 #553 Contract v1 aiclawMode policy gates & 403 denial handling', ()
       dataTransfer: { files: [sampleFile] }
     })
     expect(dmDirectOnly.emitted('upload-file')).toBeUndefined()
-    expect(dmDirectOnly.get('[data-testid="v2-chat-send-error"]').text()).toContain('AICLAW_POLICY_DENIED')
+    expect(dmDirectOnly.get('[data-testid="v2-chat-send-error"]').text()).toContain('BOT_POLICY_DENIED')
 
     await dmDirectOnly.get('[data-testid="v2-composer-input"]').trigger('paste', {
       clipboardData: { files: [sampleFile] }
     })
     expect(dmDirectOnly.emitted('upload-file')).toBeUndefined()
-    expect(dmDirectOnly.get('[data-testid="v2-chat-send-error"]').text()).toContain('AICLAW_POLICY_DENIED')
+    expect(dmDirectOnly.get('[data-testid="v2-chat-send-error"]').text()).toContain('BOT_POLICY_DENIED')
 
     // Existing IMAGE / FILE read/download controls stay 100% enabled
     await dmDirectOnly.get('[data-testid="v2-attachment-load-att_img_1"]').trigger('click')
@@ -410,19 +415,19 @@ describe('v2 #553 Contract v1 aiclawMode policy gates & 403 denial handling', ()
     expect(openOrSaveSpy).toHaveBeenCalledWith('att_file_1', expect.any(Number), expect.anything())
     dmDirectOnly.unmount()
 
-    // 2) AI DIRECT room in OFF mode (read-only banner, composer hidden, existing reads enabled)
+    // 2) Bot DIRECT room in OFF mode (read-only banner, composer hidden, existing reads enabled)
     const dmOff = mount(V2ChatPane, {
       props: {
-        room: aiDirectRoom,
+        room: botDirectRoom,
         timeline: dmTimeline,
         hasMore: false,
         loadingHistory: false,
         currentUserId: 'usr_alice_01',
-        aiclawMode: 'OFF',
-        aiclawInstanceIds: ['ac_owner_only']
+        botMode: 'OFF',
+        botIds: ['owner_bot_only']
       }
     })
-    expect(dmOff.find('[data-testid="v2-aiclaw-policy-banner"]').exists()).toBe(true)
+    expect(dmOff.find('[data-testid="v2-bot-policy-banner"]').exists()).toBe(true)
     expect(dmOff.find('[data-testid="v2-composer-input"]').exists()).toBe(false)
     expect(dmOff.find('[data-testid="v2-composer-send"]').exists()).toBe(false)
     expect(dmOff.find('[data-testid="v2-composer-pick-image"]').exists()).toBe(false)
@@ -431,23 +436,23 @@ describe('v2 #553 Contract v1 aiclawMode policy gates & 403 denial handling', ()
       dataTransfer: { files: [sampleFile] }
     })
     expect(dmOff.emitted('upload-file')).toBeUndefined()
-    expect(dmOff.get('[data-testid="v2-chat-send-error"]').text()).toContain('AICLAW_POLICY_DENIED')
+    expect(dmOff.get('[data-testid="v2-chat-send-error"]').text()).toContain('BOT_POLICY_DENIED')
     expect(dmOff.find('[data-testid="v2-attachment-load-att_img_1"]').exists()).toBe(true)
     expect(dmOff.find('[data-testid="v2-attachment-open-att_file_1"]').exists()).toBe(true)
     dmOff.unmount()
 
-    // 3) AI DIRECT room in ALL mode restores image/file pickers & drop/paste upload
+    // 3) Bot DIRECT room in ALL mode restores image/file pickers & drop/paste upload
     const dmAll = mount(V2ChatPane, {
       props: {
-        room: aiDirectRoom,
+        room: botDirectRoom,
         timeline: dmTimeline,
         hasMore: false,
         loadingHistory: false,
         currentUserId: 'usr_alice_01',
-        aiclawMode: 'ALL'
+        botMode: 'ALL'
       }
     })
-    expect(dmAll.find('[data-testid="v2-aiclaw-policy-banner"]').exists()).toBe(false)
+    expect(dmAll.find('[data-testid="v2-bot-policy-banner"]').exists()).toBe(false)
     expect(dmAll.find('[data-testid="v2-composer-pick-image"]').exists()).toBe(true)
     expect(dmAll.find('[data-testid="v2-composer-pick-file"]').exists()).toBe(true)
     await dmAll.get('[data-testid="v2-chat-pane"]').trigger('drop', {
@@ -467,20 +472,20 @@ describe('v2 #553 Contract v1 aiclawMode policy gates & 403 denial handling', ()
         user: makeUser({ id: 'usr_alice_01', username: 'alice', displayName: 'Alice' })
       },
       { userId: 'usr_bob_02', role: 'MEMBER', memberEpoch: '1', nicknameInRoom: null, user: bobUser },
-      { userId: 'ac_bot_1', role: 'MEMBER', memberEpoch: '1', nicknameInRoom: null, user: aiUser },
-      { userId: 'ac_owner_only', role: 'MEMBER', memberEpoch: '1', nicknameInRoom: null, user: aiOwnerOnlyUser }
+      { userId: 'bot_1', role: 'BOT', memberEpoch: '1', nicknameInRoom: null, user: botUser },
+      { userId: 'owner_bot_only', role: 'MEMBER', memberEpoch: '1', nicknameInRoom: null, user: botOwnerOnlyUser }
     ]
 
-    for (const restrictedMode of ['DIRECT_ONLY', 'OFF'] as AiclawMode[]) {
+    for (const restrictedMode of ['DIRECT_ONLY', 'OFF'] as BotMode[]) {
       const settings = mount(V2RoomSettingsPanel, {
-        props: { room: groupRoomView, aiclawMode: restrictedMode }
+        props: { room: groupRoomView, botMode: restrictedMode }
       })
       expect(settings.get('[data-testid="v2-group-invite-input"]').attributes('placeholder')).toBe(
         '输入目标真人账号 ID'
       )
       expect(settings.find('[data-testid="v2-group-quick-invite-usr_bob_02"]').exists()).toBe(true)
-      expect(settings.find('[data-testid="v2-group-quick-invite-ac_bot_1"]').exists()).toBe(false)
-      expect(settings.find('[data-testid="v2-group-quick-invite-ac_owner_only"]').exists()).toBe(false)
+      expect(settings.find('[data-testid="v2-group-quick-invite-bot_1"]').exists()).toBe(false)
+      expect(settings.find('[data-testid="v2-group-quick-invite-owner_bot_only"]').exists()).toBe(false)
       expect(settings.find('[data-testid="v2-group-invite-submit"]').exists()).toBe(true)
       settings.unmount()
 
@@ -492,8 +497,8 @@ describe('v2 #553 Contract v1 aiclawMode policy gates & 403 denial handling', ()
           loadingHistory: false,
           members: groupMembers,
           currentUserId: 'usr_alice_01',
-          aiclawMode: restrictedMode,
-          aiclawInstanceIds: ['ac_owner_only']
+          botMode: restrictedMode,
+          botIds: ['owner_bot_only']
         }
       })
       // GROUP text & IMAGE/FILE upload stay enabled
@@ -502,8 +507,8 @@ describe('v2 #553 Contract v1 aiclawMode policy gates & 403 denial handling', ()
       expect(groupPane.find('[data-testid="v2-composer-pick-file"]').exists()).toBe(true)
       await groupPane.get('[data-testid="v2-mention-toggle"]').trigger('click')
       expect(groupPane.find('[data-testid="v2-mention-option-usr_bob_02"]').exists()).toBe(true)
-      expect(groupPane.find('[data-testid="v2-mention-option-ac_bot_1"]').exists()).toBe(false)
-      expect(groupPane.find('[data-testid="v2-mention-option-ac_owner_only"]').exists()).toBe(false)
+      expect(groupPane.find('[data-testid="v2-mention-option-bot_1"]').exists()).toBe(false)
+      expect(groupPane.find('[data-testid="v2-mention-option-owner_bot_only"]').exists()).toBe(false)
       await groupPane.get('[data-testid="v2-mention-option-usr_bob_02"]').trigger('click')
       await groupPane.get('[data-testid="v2-composer-input"]').setValue('群里正常聊')
       await groupPane.get('[data-testid="v2-composer-send"]').trigger('click')
@@ -516,15 +521,15 @@ describe('v2 #553 Contract v1 aiclawMode policy gates & 403 denial handling', ()
       groupPane.unmount()
     }
 
-    // ALL mode restores AI quick-invite and @AI picker option
+    // ALL mode restores Bot quick-invite and @Bot picker option
     const settingsAll = mount(V2RoomSettingsPanel, {
-      props: { room: groupRoomView, aiclawMode: 'ALL' }
+      props: { room: groupRoomView, botMode: 'ALL' }
     })
     expect(settingsAll.get('[data-testid="v2-group-invite-input"]').attributes('placeholder')).toBe(
-      '输入目标账号 ID（真人或 aiclaw）'
+      '输入目标账号 ID（真人或 Bot）'
     )
-    expect(settingsAll.find('[data-testid="v2-group-quick-invite-ac_bot_1"]').exists()).toBe(true)
-    expect(settingsAll.find('[data-testid="v2-group-quick-invite-ac_owner_only"]').exists()).toBe(true)
+    expect(settingsAll.find('[data-testid="v2-group-quick-invite-bot_1"]').exists()).toBe(true)
+    expect(settingsAll.find('[data-testid="v2-group-quick-invite-owner_bot_only"]').exists()).toBe(true)
     settingsAll.unmount()
 
     const groupPaneAll = mount(V2ChatPane, {
@@ -535,17 +540,17 @@ describe('v2 #553 Contract v1 aiclawMode policy gates & 403 denial handling', ()
         loadingHistory: false,
         members: groupMembers,
         currentUserId: 'usr_alice_01',
-        aiclawMode: 'ALL',
-        aiclawInstanceIds: ['ac_owner_only']
+        botMode: 'ALL',
+        botIds: ['owner_bot_only']
       }
     })
     await groupPaneAll.get('[data-testid="v2-mention-toggle"]').trigger('click')
-    expect(groupPaneAll.find('[data-testid="v2-mention-option-ac_bot_1"]').exists()).toBe(true)
-    expect(groupPaneAll.find('[data-testid="v2-mention-option-ac_owner_only"]').exists()).toBe(true)
+    expect(groupPaneAll.find('[data-testid="v2-mention-option-bot_1"]').exists()).toBe(true)
+    expect(groupPaneAll.find('[data-testid="v2-mention-option-owner_bot_only"]').exists()).toBe(true)
     groupPaneAll.unmount()
   })
 
-  it('does not restrict unknown peer identity client-side and handles 403 AICLAW_POLICY_DENIED cleanly across invite, text send, upload stage, and message-bind stage without retry, logout, or room removal', async () => {
+  it('does not restrict unknown peer identity client-side and handles 403 BOT_POLICY_DENIED cleanly across invite, text send, upload stage, and message-bind stage without retry, logout, or room removal', async () => {
     const platform = createPlatformContainer({ mode: 'mock', runtimePlatform: 'web' })
     const sessionStore = useV2SessionStore()
     const chatStore = useV2ChatStore()
@@ -563,12 +568,12 @@ describe('v2 #553 Contract v1 aiclawMode policy gates & 403 denial handling', ()
     let inviteCalls = 0
     let textSendCalls = 0
     let bindSendCalls = 0
-    let inviteServerMessage = '当前策略禁止邀请 AIClaw 入群'
+    let inviteServerMessage = '当前策略禁止邀请 Bot 入群'
     let messageDenyStage: 'text' | 'bind' = 'text'
 
     platform.mockControls!.setHttpHandler((req) => {
       if (req.method === 'GET' && req.path === '/api/v2/rooms') {
-        return { items: [unknownDm, groupRoom], nextCursor: null, aiclawMode: 'OFF' }
+        return { items: [unknownDm, groupRoom], nextCursor: null, botMode: 'OFF' }
       }
       if (req.method === 'GET' && req.path === '/api/v2/contacts') return { items: [], nextCursor: null }
       if (req.method === 'GET' && req.path === '/api/v2/notifications') return { items: [], nextCursor: null }
@@ -603,15 +608,15 @@ describe('v2 #553 Contract v1 aiclawMode policy gates & 403 denial handling', ()
       }
       if (req.method === 'POST' && req.path === '/api/v2/rooms/grp_policy/invites') {
         inviteCalls += 1
-        throw new V2HttpError(403, 'AICLAW_POLICY_DENIED', inviteServerMessage, 'req_inv_403')
+        throw new V2HttpError(403, 'BOT_POLICY_DENIED', inviteServerMessage, 'req_inv_403')
       }
       if (req.method === 'POST' && req.path === '/api/v2/rooms/dm_unknown/messages') {
         if (messageDenyStage === 'text') {
           textSendCalls += 1
-          throw new V2HttpError(403, 'AICLAW_POLICY_DENIED', '当前策略已暂停向 AIClaw 发送消息', 'req_txt_403')
+          throw new V2HttpError(403, 'BOT_POLICY_DENIED', '当前策略已暂停向 Bot 发送消息', 'req_txt_403')
         }
         bindSendCalls += 1
-        throw new V2HttpError(403, 'AICLAW_POLICY_DENIED', '当前策略禁止向 AIClaw 发送附件消息', 'req_bind_403')
+        throw new V2HttpError(403, 'BOT_POLICY_DENIED', '当前策略禁止向 Bot 发送附件消息', 'req_bind_403')
       }
       return {}
     })
@@ -629,7 +634,7 @@ describe('v2 #553 Contract v1 aiclawMode policy gates & 403 denial handling', ()
     await sessionStore.login({ username: 'alice', password: 'password123' })
     await flushPromises()
     const epochBefore = sessionStore.sessionEpoch
-    expect(chatStore.aiclawMode).toBe('OFF')
+    expect(chatStore.botMode).toBe('OFF')
 
     const shell = mount(V2ShellView, { global: { plugins: [router] } })
     await flushPromises()
@@ -637,28 +642,28 @@ describe('v2 #553 Contract v1 aiclawMode policy gates & 403 denial handling', ()
     // 1) Unknown peer identity in DIRECT room under OFF mode: NOT restricted client-side
     await chatStore.selectRoom('dm_unknown')
     await flushPromises()
-    expect(shell.find('[data-testid="v2-aiclaw-policy-banner"]').exists()).toBe(false)
+    expect(shell.find('[data-testid="v2-bot-policy-banner"]').exists()).toBe(false)
     expect(shell.find('[data-testid="v2-composer-input"]').exists()).toBe(true)
     expect(shell.find('[data-testid="v2-composer-pick-image"]').exists()).toBe(true)
     expect(shell.find('[data-testid="v2-composer-pick-file"]').exists()).toBe(true)
 
-    // 2) Text send rejected by server with 403 AICLAW_POLICY_DENIED
+    // 2) Text send rejected by server with 403 BOT_POLICY_DENIED
     messageDenyStage = 'text'
     await shell.get('[data-testid="v2-composer-input"]').setValue('探测未知身份')
     await shell.get('[data-testid="v2-composer-send"]').trigger('click')
     await flushPromises()
     expect(textSendCalls).toBe(1)
-    expect(shell.get('[data-testid="v2-chat-send-error"]').text()).toContain('当前策略已暂停向 AIClaw 发送消息')
-    expect(shell.get('[data-testid="v2-chat-send-error"]').text()).toContain('AICLAW_POLICY_DENIED')
+    expect(shell.get('[data-testid="v2-chat-send-error"]').text()).toContain('当前策略已暂停向 Bot 发送消息')
+    expect(shell.get('[data-testid="v2-chat-send-error"]').text()).toContain('BOT_POLICY_DENIED')
     expect(chatStore.outboxByRoom.dm_unknown).toHaveLength(1)
     expect(chatStore.outboxByRoom.dm_unknown[0].status).toBe('FAILED')
-    expect(chatStore.outboxByRoom.dm_unknown[0].errorCode).toBe('AICLAW_POLICY_DENIED')
+    expect(chatStore.outboxByRoom.dm_unknown[0].errorCode).toBe('BOT_POLICY_DENIED')
     const failedTextId = chatStore.outboxByRoom.dm_unknown[0].clientMessageId
     // Non-retryable in UI & store
     expect(shell.find(`[data-testid="v2-msg-retry-${failedTextId}"]`).exists()).toBe(false)
     await expect(chatStore.retryOutboxMessage('dm_unknown', failedTextId)).rejects.toMatchObject({
       status: 403,
-      code: 'AICLAW_POLICY_DENIED'
+      code: 'BOT_POLICY_DENIED'
     })
     expect(textSendCalls).toBe(1)
     // Reconnect ws.ready MUST NOT auto-retry failed outbox item
@@ -670,11 +675,11 @@ describe('v2 #553 Contract v1 aiclawMode policy gates & 403 denial handling', ()
     expect(sessionStore.status).toBe('authenticated')
     expect(chatStore.roomsById.dm_unknown).toBeDefined()
 
-    // 3) Upload stage 403 AICLAW_POLICY_DENIED (POST /api/v2/rooms/:roomId/attachments) -> zero follow-up /messages call
+    // 3) Upload stage 403 BOT_POLICY_DENIED (POST /api/v2/rooms/:roomId/attachments) -> zero follow-up /messages call
     let uploadStageCalls = 0
     const uploadSpy = vi.spyOn(platform.file, 'uploadRoomAttachment').mockImplementation(async () => {
       uploadStageCalls += 1
-      throw new V2HttpError(403, 'AICLAW_POLICY_DENIED', '当前策略禁止向 AIClaw 上传附件', 'req_up_403')
+      throw new V2HttpError(403, 'BOT_POLICY_DENIED', '当前策略禁止向 Bot 上传附件', 'req_up_403')
     })
     const testFile = new File(['abc'], 'spec.txt', { type: 'text/plain' })
     const outboxBeforeUpload = (chatStore.outboxByRoom.dm_unknown ?? []).length
@@ -689,12 +694,12 @@ describe('v2 #553 Contract v1 aiclawMode policy gates & 403 denial handling', ()
     expect(bindSendCalls).toBe(bindCallsBeforeUpload)
     expect(chatStore.outboxByRoom.dm_unknown ?? []).toHaveLength(outboxBeforeUpload)
     expect(Object.keys(chatStore.inFlightUploads)).toHaveLength(0)
-    expect(shell.get('[data-testid="v2-chat-send-error"]').text()).toContain('当前策略禁止向 AIClaw 上传附件')
-    expect(shell.get('[data-testid="v2-chat-send-error"]').text()).toContain('AICLAW_POLICY_DENIED')
+    expect(shell.get('[data-testid="v2-chat-send-error"]').text()).toContain('当前策略禁止向 Bot 上传附件')
+    expect(shell.get('[data-testid="v2-chat-send-error"]').text()).toContain('BOT_POLICY_DENIED')
     expect(sessionStore.sessionEpoch).toBe(epochBefore)
     expect(chatStore.roomsById.dm_unknown).toBeDefined()
 
-    // 4) Message send/bind stage 403 AICLAW_POLICY_DENIED (upload 201, POST /messages 403)
+    // 4) Message send/bind stage 403 BOT_POLICY_DENIED (upload 201, POST /messages 403)
     messageDenyStage = 'bind'
     uploadSpy.mockResolvedValueOnce({
       attachmentId: 'att_bound_deny_1',
@@ -709,11 +714,11 @@ describe('v2 #553 Contract v1 aiclawMode policy gates & 403 denial handling', ()
     })
     await flushPromises()
     expect(bindSendCalls).toBe(1)
-    expect(shell.get('[data-testid="v2-chat-send-error"]').text()).toContain('当前策略禁止向 AIClaw 发送附件消息')
-    expect(shell.get('[data-testid="v2-chat-send-error"]').text()).toContain('AICLAW_POLICY_DENIED')
+    expect(shell.get('[data-testid="v2-chat-send-error"]').text()).toContain('当前策略禁止向 Bot 发送附件消息')
+    expect(shell.get('[data-testid="v2-chat-send-error"]').text()).toContain('BOT_POLICY_DENIED')
     const bindFailedOutbox = chatStore.outboxByRoom.dm_unknown.find((i) => i.kind === 'FILE')!
     expect(bindFailedOutbox.status).toBe('FAILED')
-    expect(bindFailedOutbox.errorCode).toBe('AICLAW_POLICY_DENIED')
+    expect(bindFailedOutbox.errorCode).toBe('BOT_POLICY_DENIED')
     expect(shell.find(`[data-testid="v2-msg-retry-${bindFailedOutbox.clientMessageId}"]`).exists()).toBe(false)
     // WS reconnect does NOT resend failed attachment bind
     platform.mockControls!.simulateIncomingFrame({ v: 2, type: 'ws.ready', payload: { connectionEpoch: 'conn_3' } })
@@ -723,25 +728,25 @@ describe('v2 #553 Contract v1 aiclawMode policy gates & 403 denial handling', ()
     expect(sessionStore.status).toBe('authenticated')
     expect(chatStore.roomsById.dm_unknown).toBeDefined()
 
-    // 5) Manual group invite 403 AICLAW_POLICY_DENIED (both non-empty server message and empty fallback)
+    // 5) Manual group invite 403 BOT_POLICY_DENIED (both non-empty server message and empty fallback)
     await chatStore.selectRoom('grp_policy')
     await flushPromises()
     await shell.get('[data-testid="v2-chat-settings-toggle"]').trigger('click')
     await flushPromises()
-    await shell.get('[data-testid="v2-group-invite-input"]').setValue('ac_unknown_id')
+    await shell.get('[data-testid="v2-group-invite-input"]').setValue('bot_unknown_id')
     await shell.get('[data-testid="v2-group-invite-submit"]').trigger('click')
     await flushPromises()
     expect(inviteCalls).toBe(1)
-    expect(shell.get('[data-testid="v2-settings-feedback"]').text()).toContain('当前策略禁止邀请 AIClaw 入群')
-    expect(shell.get('[data-testid="v2-settings-feedback"]').text()).toContain('AICLAW_POLICY_DENIED')
+    expect(shell.get('[data-testid="v2-settings-feedback"]').text()).toContain('当前策略禁止邀请 Bot 入群')
+    expect(shell.get('[data-testid="v2-settings-feedback"]').text()).toContain('BOT_POLICY_DENIED')
 
     inviteServerMessage = ''
-    await shell.get('[data-testid="v2-group-invite-input"]').setValue('ac_unknown_id_2')
+    await shell.get('[data-testid="v2-group-invite-input"]').setValue('bot_unknown_id_2')
     await shell.get('[data-testid="v2-group-invite-submit"]').trigger('click')
     await flushPromises()
     expect(inviteCalls).toBe(2)
     expect(shell.get('[data-testid="v2-settings-feedback"]').text()).toContain(
-      '当前策略已限制该 AIClaw 操作（AICLAW_POLICY_DENIED）'
+      '当前策略已限制该 Bot 操作（BOT_POLICY_DENIED）'
     )
     expect(sessionStore.sessionEpoch).toBe(epochBefore)
     expect(sessionStore.status).toBe('authenticated')
@@ -750,7 +755,7 @@ describe('v2 #553 Contract v1 aiclawMode policy gates & 403 denial handling', ()
     shell.unmount()
   })
 
-  it('guarantees webHttpPort and webFilePort never retry or trigger CSRF/logout on 403 AICLAW_POLICY_DENIED', async () => {
+  it('guarantees webHttpPort and webFilePort never retry or trigger CSRF/logout on 403 BOT_POLICY_DENIED', async () => {
     const epochCtrl = new SessionEpochController()
     epochCtrl.bump('login')
     const refreshCsrfSpy = vi.fn(async () => ({ accountId: 'u1', sessionId: 's1', csrfToken: 'csrf_new' }))
@@ -764,7 +769,7 @@ describe('v2 #553 Contract v1 aiclawMode policy gates & 403 denial handling', ()
       return new Response(
         JSON.stringify({
           requestId: 'req_http_403',
-          error: { code: 'AICLAW_POLICY_DENIED', message: 'policy denied' }
+          error: { code: 'BOT_POLICY_DENIED', message: 'policy denied' }
         }),
         { status: 403, headers: { 'Content-Type': 'application/json' } }
       )
@@ -782,7 +787,7 @@ describe('v2 #553 Contract v1 aiclawMode policy gates & 403 denial handling', ()
 
     await expect(
       httpPort.request({ method: 'POST', path: '/api/v2/rooms/r1/messages', body: { text: 'hi' } })
-    ).rejects.toMatchObject({ status: 403, code: 'AICLAW_POLICY_DENIED', message: 'policy denied' })
+    ).rejects.toMatchObject({ status: 403, code: 'BOT_POLICY_DENIED', message: 'policy denied' })
 
     expect(fetchCalls).toBe(1)
     expect(refreshCsrfSpy).not.toHaveBeenCalled()
@@ -795,7 +800,7 @@ describe('v2 #553 Contract v1 aiclawMode policy gates & 403 denial handling', ()
       403,
       JSON.stringify({
         requestId: 'req_upload_403',
-        error: { code: 'AICLAW_POLICY_DENIED', message: 'upload denied by policy' }
+        error: { code: 'BOT_POLICY_DENIED', message: 'upload denied by policy' }
       })
     )
     const filePort = createWebFilePort({
@@ -814,11 +819,11 @@ describe('v2 #553 Contract v1 aiclawMode policy gates & 403 denial handling', ()
     const webFile = new File(['data'], 'test.txt', { type: 'text/plain' })
     await expect(
       filePort.uploadRoomAttachment({
-        roomId: 'dm_ai_1',
+        roomId: 'dm_bot_1',
         file: { id: 'f1', name: 'test.txt', mimeType: 'text/plain', byteSize: 4, webFile },
         sessionEpoch: epochCtrl.current
       })
-    ).rejects.toMatchObject({ status: 403, code: 'AICLAW_POLICY_DENIED', message: 'upload denied by policy' })
+    ).rejects.toMatchObject({ status: 403, code: 'BOT_POLICY_DENIED', message: 'upload denied by policy' })
 
     expect(getSendCount()).toBe(1)
     expect(refreshCsrfSpy).not.toHaveBeenCalled()
@@ -827,16 +832,16 @@ describe('v2 #553 Contract v1 aiclawMode policy gates & 403 denial handling', ()
     expect(epochCtrl.current).toBe(1)
   })
 
-  it('preserves stale @AI and mixed [human, ai] selectedMentions across mode switches and submits unmodified mentions for server 403 rejection', async () => {
+  it('preserves stale @Bot and mixed [human, bot] selectedMentions across mode switches and submits unmodified mentions for server 403 rejection', async () => {
     const platform = createPlatformContainer({ mode: 'mock', runtimePlatform: 'web' })
     const sessionStore = useV2SessionStore()
     const chatStore = useV2ChatStore()
     sessionStore.bindPlatform(platform)
 
-    let currentMode: AiclawMode = 'ALL'
+    let currentMode: BotMode = 'ALL'
     const groupRoom = makeRoomSummary({ roomId: 'grp_stale', roomType: 'GROUP', name: '混合提及群' })
     const bobUser = makeUser({ id: 'usr_bob_02', username: 'bob', displayName: 'Bob', accountType: 'HUMAN' })
-    const aiUser = makeUser({ id: 'ac_bot_1', username: 'ac_bot_1', displayName: '小爪1', accountType: 'AICLAW' })
+    const botUser = makeUser({ id: 'bot_1', username: 'bot_1', displayName: '小爪1', accountType: 'BOT' })
     const members: RoomMemberDto[] = [
       {
         userId: 'usr_alice_01',
@@ -846,14 +851,14 @@ describe('v2 #553 Contract v1 aiclawMode policy gates & 403 denial handling', ()
         user: makeUser({ id: 'usr_alice_01', username: 'alice', displayName: 'Alice' })
       },
       { userId: 'usr_bob_02', role: 'MEMBER', memberEpoch: '1', nicknameInRoom: null, user: bobUser },
-      { userId: 'ac_bot_1', role: 'MEMBER', memberEpoch: '1', nicknameInRoom: null, user: aiUser }
+      { userId: 'bot_1', role: 'BOT', memberEpoch: '1', nicknameInRoom: null, user: botUser }
     ]
 
     const postedMentions: Array<string[] | undefined> = []
 
     platform.mockControls!.setHttpHandler((req) => {
       if (req.method === 'GET' && req.path === '/api/v2/rooms') {
-        return { items: [groupRoom], nextCursor: null, aiclawMode: currentMode }
+        return { items: [groupRoom], nextCursor: null, botMode: currentMode }
       }
       if (req.method === 'GET' && req.path === '/api/v2/contacts') return { items: [], nextCursor: null }
       if (req.method === 'GET' && req.path === '/api/v2/notifications') return { items: [], nextCursor: null }
@@ -876,7 +881,7 @@ describe('v2 #553 Contract v1 aiclawMode policy gates & 403 denial handling', ()
       if (req.method === 'POST' && req.path === '/api/v2/rooms/grp_stale/messages') {
         const body = req.body as { mentions?: string[] }
         postedMentions.push(body.mentions)
-        throw new V2HttpError(403, 'AICLAW_POLICY_DENIED', '群聊不允许提及 AIClaw', 'req_stale_403')
+        throw new V2HttpError(403, 'BOT_POLICY_DENIED', '群聊不允许提及 Bot', 'req_stale_403')
       }
       return {}
     })
@@ -900,37 +905,37 @@ describe('v2 #553 Contract v1 aiclawMode policy gates & 403 denial handling', ()
     await chatStore.selectRoom('grp_stale')
     await flushPromises()
 
-    // Select both HUMAN and AICLAW in ALL mode
+    // Select both HUMAN and BOT in ALL mode
     await shell.get('[data-testid="v2-mention-toggle"]').trigger('click')
     await shell.get('[data-testid="v2-mention-option-usr_bob_02"]').trigger('click')
     await shell.get('[data-testid="v2-mention-toggle"]').trigger('click')
-    await shell.get('[data-testid="v2-mention-option-ac_bot_1"]').trigger('click')
+    await shell.get('[data-testid="v2-mention-option-bot_1"]').trigger('click')
     expect(shell.find('[data-testid="v2-mention-chip-usr_bob_02"]').exists()).toBe(true)
-    expect(shell.find('[data-testid="v2-mention-chip-ac_bot_1"]').exists()).toBe(true)
+    expect(shell.find('[data-testid="v2-mention-chip-bot_1"]').exists()).toBe(true)
 
     // Switch mode to DIRECT_ONLY: stale selectedMentions MUST NOT be silently stripped
     currentMode = 'DIRECT_ONLY'
     await chatStore.syncRooms()
     await flushPromises()
-    expect(chatStore.aiclawMode).toBe('DIRECT_ONLY')
+    expect(chatStore.botMode).toBe('DIRECT_ONLY')
     expect(shell.find('[data-testid="v2-mention-chip-usr_bob_02"]').exists()).toBe(true)
-    expect(shell.find('[data-testid="v2-mention-chip-ac_bot_1"]').exists()).toBe(true)
+    expect(shell.find('[data-testid="v2-mention-chip-bot_1"]').exists()).toBe(true)
 
-    // Picker hides AI for new selections, while existing selection stays intact
+    // Picker hides Bot for new selections, while existing selection stays intact
     await shell.get('[data-testid="v2-mention-toggle"]').trigger('click')
     expect(shell.find('[data-testid="v2-mention-option-usr_bob_02"]').exists()).toBe(true)
-    expect(shell.find('[data-testid="v2-mention-option-ac_bot_1"]').exists()).toBe(false)
+    expect(shell.find('[data-testid="v2-mention-option-bot_1"]').exists()).toBe(false)
 
-    // Submit sends exact original mixed mentions unmodified; server rejects with 403 AICLAW_POLICY_DENIED
+    // Submit sends exact original mixed mentions unmodified; server rejects with 403 BOT_POLICY_DENIED
     await shell.get('[data-testid="v2-composer-input"]').setValue('请两位一起看下')
     await shell.get('[data-testid="v2-composer-send"]').trigger('click')
     await flushPromises()
 
-    expect(postedMentions).toEqual([['usr_bob_02', 'ac_bot_1']])
-    expect(shell.get('[data-testid="v2-chat-send-error"]').text()).toContain('群聊不允许提及 AIClaw')
-    expect(shell.get('[data-testid="v2-chat-send-error"]').text()).toContain('AICLAW_POLICY_DENIED')
+    expect(postedMentions).toEqual([['usr_bob_02', 'bot_1']])
+    expect(shell.get('[data-testid="v2-chat-send-error"]').text()).toContain('群聊不允许提及 Bot')
+    expect(shell.get('[data-testid="v2-chat-send-error"]').text()).toContain('BOT_POLICY_DENIED')
     expect(chatStore.outboxByRoom.grp_stale).toHaveLength(1)
-    expect(chatStore.outboxByRoom.grp_stale[0].errorCode).toBe('AICLAW_POLICY_DENIED')
+    expect(chatStore.outboxByRoom.grp_stale[0].errorCode).toBe('BOT_POLICY_DENIED')
     expect(
       shell.find(`[data-testid="v2-msg-retry-${chatStore.outboxByRoom.grp_stale[0].clientMessageId}"]`).exists()
     ).toBe(false)
@@ -959,23 +964,23 @@ describe('v2 #553 Contract v1 aiclawMode policy gates & 403 denial handling', ()
     const platform = createPlatformContainer({ mode: 'mock', runtimePlatform: 'web' })
     const sessionStore = useV2SessionStore()
     const chatStore = useV2ChatStore()
-    const aiclawStore = useV2AiclawStore()
+    const botStore = useV2BotStore()
     sessionStore.bindPlatform(platform)
 
-    const aiUser = makeUser({ id: 'ac_dm_1', username: 'ac_dm_1', displayName: '私聊小爪', accountType: 'AICLAW' })
+    const botUser = makeUser({ id: 'bot_dm_1', username: 'bot_dm_1', displayName: '私聊小爪', accountType: 'BOT' })
     const dmRoom = makeRoomSummary({
       roomId: 'dm_fail_1',
       roomType: 'DIRECT',
-      peerUserId: 'ac_dm_1',
+      peerUserId: 'bot_dm_1',
       name: '',
       ownerId: null
     })
 
     platform.mockControls!.setHttpHandler((req) => {
       if (req.method === 'GET' && req.path === '/api/v2/rooms') {
-        return { items: [dmRoom], nextCursor: null, aiclawMode: 'DIRECT_ONLY' }
+        return { items: [dmRoom], nextCursor: null, botMode: 'DIRECT_ONLY' }
       }
-      if (req.method === 'POST' && req.path === '/api/v2/users/batch') return { users: { ac_dm_1: aiUser } }
+      if (req.method === 'POST' && req.path === '/api/v2/users/batch') return { users: { bot_dm_1: botUser } }
       if (req.method === 'GET' && req.path === '/api/v2/contacts') return { items: [], nextCursor: null }
       if (req.method === 'GET' && req.path === '/api/v2/notifications') return { items: [], nextCursor: null }
       if (req.method === 'GET' && req.path === '/api/v2/blocks') return { items: [] }
@@ -999,17 +1004,17 @@ describe('v2 #553 Contract v1 aiclawMode policy gates & 403 denial handling', ()
               committedAt: '2026-12-21T08:00:00.000Z'
             }
           ],
-          activeRuns: [{ messageId: 'm_oversize_1', targetAiclawId: 'ac_dm_1', state: 'BUSY' }],
+          activeRuns: [{ messageId: 'm_oversize_1', targetBotId: 'bot_dm_1', state: 'BUSY' }],
           hasMore: false
         }
       }
-      if (req.method === 'POST' && req.path === '/api/v2/rooms/dm_fail_1/aiclaw-tasks/status') {
+      if (req.method === 'POST' && req.path === '/api/v2/rooms/dm_fail_1/bot-tasks/status') {
         return {
           items: [
             {
               deliveryId: 'd_ov_1',
               messageId: 'm_oversize_1',
-              targetAiclawId: 'ac_dm_1',
+              targetBotId: 'bot_dm_1',
               state: 'RUNNING',
               version: '2',
               runId: 'run_ov_1'
@@ -1039,7 +1044,7 @@ describe('v2 #553 Contract v1 aiclawMode policy gates & 403 denial handling', ()
     await flushPromises()
 
     // Running state shows busy banner
-    expect(aiclawStore.getBusyRunsForRoom('dm_fail_1')).toHaveLength(1)
+    expect(botStore.getBusyRunsForRoom('dm_fail_1')).toHaveLength(1)
     expect(shell.find('[data-testid="v2-room-busy-banner"]').exists()).toBe(true)
 
     // Deliver FAILED with mocked oversized-output failureCode & failureSummary via WS
@@ -1053,7 +1058,7 @@ describe('v2 #553 Contract v1 aiclawMode policy gates & 403 denial handling', ()
         task: {
           deliveryId: 'd_ov_1',
           messageId: 'm_oversize_1',
-          targetAiclawId: 'ac_dm_1',
+          targetBotId: 'bot_dm_1',
           state: 'FAILED',
           version: '3',
           runId: 'run_ov_1',
@@ -1065,14 +1070,14 @@ describe('v2 #553 Contract v1 aiclawMode policy gates & 403 denial handling', ()
     await flushPromises()
 
     // Busy banner cleared and failureCode + failureSummary rendered by existing task UI
-    expect(aiclawStore.getBusyRunsForRoom('dm_fail_1')).toHaveLength(0)
-    expect(aiclawStore.busyByRoom.dm_fail_1).toBeUndefined()
+    expect(botStore.getBusyRunsForRoom('dm_fail_1')).toHaveLength(0)
+    expect(botStore.busyByRoom.dm_fail_1).toBeUndefined()
     expect(shell.find('[data-testid="v2-room-busy-banner"]').exists()).toBe(false)
-    expect(shell.get('[data-testid="v2-task-state-m_oversize_1-ac_dm_1"]').text()).toBe('执行失败')
-    const detailText = shell.get('[data-testid="v2-task-detail-m_oversize_1-ac_dm_1"]').text()
+    expect(shell.get('[data-testid="v2-task-state-m_oversize_1-bot_dm_1"]').text()).toBe('执行失败')
+    const detailText = shell.get('[data-testid="v2-task-detail-m_oversize_1-bot_dm_1"]').text()
     expect(detailText).toContain('REPLY_TOO_LARGE')
     expect(detailText).toContain('回复内容超过 256 KiB 限制，已终止投递')
-    expect(shell.find('[data-testid="v2-task-refresh-m_oversize_1-ac_dm_1"]').exists()).toBe(false)
+    expect(shell.find('[data-testid="v2-task-refresh-m_oversize_1-bot_dm_1"]').exists()).toBe(false)
 
     shell.unmount()
   })

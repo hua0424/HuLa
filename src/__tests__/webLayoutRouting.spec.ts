@@ -278,7 +278,8 @@ describe('#588 Web Desktop/Mobile auto layout routing, route family closure & ma
         if (req.path === '/api/v2/contacts') return { items: [], nextCursor: null }
         if (req.path === '/api/v2/notifications') return { items: [], nextCursor: null }
         if (req.path === '/api/v2/blocks') return { items: [] }
-        if (req.path === '/api/v2/aiclaw/instances') return { items: [] }
+        if (req.path === '/api/v2/hosts') return { items: [] }
+        if (req.path === '/api/v2/bots') return { items: [] }
         return {}
       })
 

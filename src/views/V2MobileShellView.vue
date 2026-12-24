@@ -41,7 +41,7 @@
           v-if="activeTab === 'chat' && chatStore.activeRoom && settingsOpen"
           class="w-full border-l-0"
           :room="chatStore.activeRoom"
-          :aiclaw-mode="chatStore.aiclawMode"
+          :bot-mode="chatStore.botMode"
           @close="settingsOpen = false"
           @left-room="settingsOpen = false" />
         <V2ChatPane
@@ -59,8 +59,8 @@
           :in-flight-uploads="allInFlightUploads"
           :tasks-by-message-id="activeRoomTasksByMessage"
           :busy-runs="activeRoomBusyRuns"
-          :aiclaw-mode="chatStore.aiclawMode"
-          :aiclaw-instance-ids="ownedAiclawIds"
+          :bot-mode="chatStore.botMode"
+          :bot-ids="ownedBotIds"
           @back="handleMobileBack"
           @send="handleSend"
           @upload-file="handleUploadFile"
@@ -85,7 +85,12 @@
           @create-group="handleCreateGroup" />
         <V2ContactsPane v-else-if="activeTab === 'contacts'" @start-direct="handleStartDirect" />
         <V2NotificationsPane v-else-if="activeTab === 'notifications'" />
-        <V2AiclawPanel v-else-if="activeTab === 'aiclaw'" />
+        <section
+          v-else-if="activeTab === 'bot'"
+          class="flex-1 flex items-center justify-center p-20px text-center text-13px text-#475569"
+          data-testid="v2-mobile-bot-placeholder">
+          移动端 Host/Bot 两级管理正在适配，请在桌面端操作
+        </section>
         <V2ProfilePane v-else @logout="handleLogout" @password-changed="handlePasswordChanged" />
       </div>
 
@@ -126,11 +131,11 @@
         <button
           type="button"
           class="flex-1 py-10px border-0 bg-transparent text-13px cursor-pointer"
-          :class="activeTab === 'aiclaw' ? 'text-#2563eb font-600' : 'text-#6b7280'"
-          data-testid="v2-tab-aiclaw"
-          aria-label="Aiclaw 管理标签"
-          @click="activeTab = 'aiclaw'">
-          Aiclaw
+          :class="activeTab === 'bot' ? 'text-#2563eb font-600' : 'text-#6b7280'"
+          data-testid="v2-tab-bot"
+          aria-label="Bot 管理标签"
+          @click="activeTab = 'bot'">
+          Bot
         </button>
         <button
           type="button"
@@ -147,7 +152,6 @@
 </template>
 
 <script setup lang="ts">
-import V2AiclawPanel from '@/components/V2AiclawPanel.vue'
 import V2ChatPane from '@/components/V2ChatPane.vue'
 import V2ContactsPane from '@/components/V2ContactsPane.vue'
 import V2NotificationsPane from '@/components/V2NotificationsPane.vue'
@@ -177,7 +181,7 @@ const {
   activeRoomBlockedUserIds,
   activeRoomTasksByMessage,
   activeRoomBusyRuns,
-  ownedAiclawIds,
+  ownedBotIds,
   handleSelectRoom,
   handleMobileBack,
   handleStartDirect,

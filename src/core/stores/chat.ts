@@ -21,20 +21,21 @@ import {
   sortRooms
 } from '@/core/seq'
 import { V2_STORE_OPTIONS } from '@/core/storeOptions'
-import { useV2AiclawStore } from '@/core/stores/aiclaw'
+import { useV2BotStore } from '@/core/stores/bot'
 import { useV2ContactsStore } from '@/core/stores/contacts'
 import {
-  AICLAW_POLICY_DENIED_FALLBACK,
-  type AiclawMode,
+  BOT_POLICY_DENIED_FALLBACK,
+  type BotMode,
   type ChatMessageFramePayload,
   type ChatReadUpdatedFramePayload,
   type CreateGroupResponseDto,
   formatMessagePreviewText,
-  isAiclawTerminalState,
+  isBotAccount,
+  isBotTerminalState,
   isSupportedImageMime,
   type LeaveRoomResponseDto,
   type NicknameInRoomResponseDto,
-  normalizeAiclawMode,
+  normalizeBotMode,
   normalizeMentions,
   outboxToCommittedRecord,
   type RemoveRoomMemberResponseDto,
@@ -139,7 +140,7 @@ export const useV2ChatStore = defineStore(
   'v2-chat',
   () => {
     const roomsById = ref<Record<string, LocalRoomRecord>>({})
-    const aiclawMode = ref<AiclawMode>('DIRECT_ONLY')
+    const botMode = ref<BotMode>('DIRECT_ONLY')
     const activeRoomId = ref<string | null>(null)
     const messagesByRoom = ref<Record<string, LocalMessageRecord[]>>({})
     const outboxByRoom = ref<Record<string, LocalOutboxRecord[]>>({})
@@ -724,7 +725,7 @@ export const useV2ChatStore = defineStore(
       cancelRoomUploads(roomId)
       roomLoadGenByRoom.delete(roomId)
       membersLoadGenByRoom.delete(roomId)
-      useV2AiclawStore().clearRoomState(roomId, epochFence)
+      useV2BotStore().clearRoomState(roomId, epochFence)
 
       const nextMessages = { ...messagesByRoom.value }
       delete nextMessages[roomId]
@@ -819,7 +820,7 @@ export const useV2ChatStore = defineStore(
           const resp = await ctx.api.listRooms({ cursor, limit: 50 }, epoch)
           ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Chat.syncRooms')
           if (page === 0 && !cursor && gen === syncRoomsGen) {
-            aiclawMode.value = normalizeAiclawMode(resp.data.aiclawMode)
+            botMode.value = normalizeBotMode(resp.data.botMode)
           }
           fetched.push(...resp.data.items)
           const nextCursor = resp.data.nextCursor
@@ -1104,18 +1105,20 @@ export const useV2ChatStore = defineStore(
             return { messages: [], hasMore: false }
           }
           if (!options.beforeSeq) {
-            const aiclawStore = useV2AiclawStore()
-            aiclawStore.hydrateRoomActiveRuns(roomId, resp.data.memberEpoch, resp.data.activeRuns ?? [], epoch)
+            const botStore = useV2BotStore()
+            botStore.hydrateRoomActiveRuns(roomId, resp.data.memberEpoch, resp.data.activeRuns ?? [], epoch)
 
             const currentUserId = getCurrentUserId()
             const roomSnapshot = roomsById.value[roomId]
             const peerUser = roomSnapshot?.peerUserId ? useV2ContactsStore().usersById[roomSnapshot.peerUserId] : null
-            const isDirectAiclaw = roomSnapshot?.roomType === 'DIRECT' && peerUser?.accountType === 'AICLAW'
+            const isDirectBot =
+              roomSnapshot?.roomType === 'DIRECT' &&
+              (isBotAccount(peerUser) || isBotAccount({ id: roomSnapshot.peerUserId }))
             const activeRunMsgIds = new Set((resp.data.activeRuns ?? []).map((r) => r.messageId))
-            const trackedRoomTasks = aiclawStore.tasksByRoom[roomId]
+            const trackedRoomTasks = botStore.tasksByRoom[roomId]
             const trackedNonTerminalMsgIds = trackedRoomTasks
               ? Object.values(trackedRoomTasks)
-                  .filter((t) => !isAiclawTerminalState(t.state))
+                  .filter((t) => !isBotTerminalState(t.state))
                   .map((t) => t.messageId)
               : []
             const candidateIds = Array.from(
@@ -1124,7 +1127,7 @@ export const useV2ChatStore = defineStore(
                   .filter(
                     (m) =>
                       m.senderId === currentUserId &&
-                      (isDirectAiclaw ||
+                      (isDirectBot ||
                         (Array.isArray(m.mentions) && m.mentions.length > 0) ||
                         activeRunMsgIds.has(m.messageId) ||
                         Boolean(
@@ -1136,7 +1139,7 @@ export const useV2ChatStore = defineStore(
               ])
             )
             if (candidateIds.length > 0) {
-              void aiclawStore.syncRoomTaskStatuses(roomId, candidateIds, epoch).catch(() => {})
+              void botStore.syncRoomTaskStatuses(roomId, candidateIds, epoch).catch(() => {})
             }
           }
           const hasHistoryStartSeqField =
@@ -1418,7 +1421,7 @@ export const useV2ChatStore = defineStore(
         }
 
         if (Array.isArray(resp.data.deliveries) && resp.data.deliveries.length > 0) {
-          useV2AiclawStore().ingestMessageDeliveries(
+          useV2BotStore().ingestMessageDeliveries(
             outboxItem.roomId,
             outboxItem.memberEpoch,
             committed.messageId,
@@ -1483,7 +1486,7 @@ export const useV2ChatStore = defineStore(
           throw error
         }
 
-        // aiclaw 实例已停用或软删：服务端返回 404 USER_NOT_FOUND，立即移除待发气泡不留幽灵消息或错乱任务条
+        // Bot 已停用或软删：服务端返回 404 USER_NOT_FOUND，立即移除待发气泡不留幽灵消息或错乱任务条
         if (error instanceof V2HttpError && error.status === 404 && error.code === 'USER_NOT_FOUND') {
           outboxByRoom.value = {
             ...outboxByRoom.value,
@@ -1948,8 +1951,8 @@ export const useV2ChatStore = defineStore(
       if (!existing) {
         throw new Error(`找不到待重试消息: ${clientMessageId}`)
       }
-      if (existing.errorCode === 'AICLAW_POLICY_DENIED') {
-        throw new V2HttpError(403, 'AICLAW_POLICY_DENIED', AICLAW_POLICY_DENIED_FALLBACK, 'local-policy-denied')
+      if (existing.errorCode === 'BOT_POLICY_DENIED') {
+        throw new V2HttpError(403, 'BOT_POLICY_DENIED', BOT_POLICY_DENIED_FALLBACK, 'local-policy-denied')
       }
       return await executeOutboxSend(existing, epoch)
     }
@@ -2242,8 +2245,8 @@ export const useV2ChatStore = defineStore(
         if (
           (reason === 'MEMBER_REMOVED' || reason === 'MEMBER_LEFT') &&
           ctx.platform.sessionEpoch.isCurrent(epoch) &&
-          (useV2AiclawStore().getBusyRunsForRoom(payload.roomId).length > 0 ||
-            Object.keys(useV2AiclawStore().getTasksByMessageForRoom(payload.roomId)).length > 0)
+          (useV2BotStore().getBusyRunsForRoom(payload.roomId).length > 0 ||
+            Object.keys(useV2BotStore().getTasksByMessageForRoom(payload.roomId)).length > 0)
         ) {
           await loadRoomMessagesPage(payload.roomId, { limit: 50, expectedEpoch: epoch }).catch(() => {})
         }
@@ -2331,7 +2334,7 @@ export const useV2ChatStore = defineStore(
       uploadAbortControllers.clear()
       inFlightHistoryByKey.clear()
       roomsById.value = {}
-      aiclawMode.value = 'DIRECT_ONLY'
+      botMode.value = 'DIRECT_ONLY'
       activeRoomId.value = null
       messagesByRoom.value = {}
       outboxByRoom.value = {}
@@ -2354,7 +2357,7 @@ export const useV2ChatStore = defineStore(
 
     return {
       roomsById,
-      aiclawMode,
+      botMode,
       activeRoomId,
       messagesByRoom,
       outboxByRoom,
