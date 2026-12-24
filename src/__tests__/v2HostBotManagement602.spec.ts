@@ -7,7 +7,7 @@ import V2ContactsPane from '@/components/V2ContactsPane.vue'
 import V2RoomSettingsPanel from '@/components/V2RoomSettingsPanel.vue'
 import { HOST_RPC_TIMEOUT_MS } from '@/core/api'
 import { resetV2CoreContextForTest } from '@/core/context'
-import { makeHostFrameworkKey, useV2BotStore } from '@/core/stores/bot'
+import { formatHostRpcError, makeHostFrameworkKey, useV2BotStore } from '@/core/stores/bot'
 import { useV2ChatStore } from '@/core/stores/chat'
 import { useV2SessionStore } from '@/core/stores/session'
 import type {
@@ -666,5 +666,88 @@ describe('v2 #602 Host->Bot two-tier desktop management, 3-level cascading confi
       'bot_internal_placeholder'
     )
     contactsWrapper.unmount()
+  })
+
+  it('4) formatHostRpcError prioritizes FRAMEWORK_UNAVAILABLE over generic HTTP 503 HOST_OFFLINE', () => {
+    const err = new V2HttpError(503, 'FRAMEWORK_UNAVAILABLE', 'codex binary missing on host', 'req_fw_503')
+    const formatted = formatHostRpcError(err)
+    expect(formatted).toBe('目标框架当前不可用 (FRAMEWORK_UNAVAILABLE): codex binary missing on host')
+    expect(formatted).not.toContain('Host 当前离线')
+  })
+
+  it('5) scanHost completing while loadFrameworkModels is in-flight clears loadingModelsByKey and unlocks model select & refresh after stale response resolves', async () => {
+    const platform = createPlatformContainer({ mode: 'mock', runtimePlatform: 'tauri-windows' })
+    const sessionStore = useV2SessionStore()
+    const botStore = useV2BotStore()
+    sessionStore.bindPlatform(platform)
+
+    const host = makeHost({ hostId: 'h_race_1' })
+    let resolveStaleModels!: (value: unknown) => void
+    const staleModelsPromise = new Promise((resolve) => {
+      resolveStaleModels = resolve
+    })
+
+    platform.mockControls!.setHttpHandler((req) => {
+      if (req.path === '/api/v2/rooms') return { items: [], nextCursor: null }
+      if (req.path === '/api/v2/contacts') return { items: [], nextCursor: null }
+      if (req.path === '/api/v2/notifications') return { items: [], nextCursor: null }
+      if (req.path === '/api/v2/blocks') return { items: [] }
+      if (req.method === 'GET' && req.path === '/api/v2/hosts') return { items: [host] }
+      if (req.method === 'GET' && req.path === '/api/v2/bots') return { items: [] }
+      if (req.method === 'GET' && req.path === '/api/v2/hosts/h_race_1/frameworks/claude-code/models') {
+        return staleModelsPromise
+      }
+      if (req.method === 'POST' && req.path === '/api/v2/hosts/h_race_1/scan') {
+        return {
+          hostId: 'h_race_1',
+          osPlatform: 'win32',
+          osArch: 'x64',
+          frameworks: host.frameworks,
+          catalogVersion: '4',
+          scannedAt: '2026-12-24T12:10:00.000Z'
+        }
+      }
+      return {}
+    })
+
+    await sessionStore.login({ username: 'alice', password: 'password123' })
+    const wrapper = mount(V2BotManagementPanel)
+    await flushPromises()
+
+    // Open create form (enabled checkbox hidden in create mode) and trigger in-flight model fetch
+    await wrapper.get('[data-testid="v2-bot-open-create"]').trigger('click')
+    expect(wrapper.find('[data-testid="v2-bot-form-enabled"]').exists()).toBe(false)
+
+    await wrapper.get('[data-testid="v2-bot-form-framework"]').setValue('claude-code')
+    await flushPromises()
+
+    const key = makeHostFrameworkKey('h_race_1', 'claude-code')
+    expect(botStore.loadingModelsByKey[key]).toBe(true)
+    expect((wrapper.get('[data-testid="v2-bot-form-model"]').element as HTMLSelectElement).disabled).toBe(true)
+    expect((wrapper.get('[data-testid="v2-bot-models-refresh"]').element as HTMLButtonElement).disabled).toBe(true)
+
+    // Complete scanHost while model fetch is still in-flight -> clears loading immediately
+    await wrapper.get('[data-testid="v2-selected-host-scan"]').trigger('click')
+    await flushPromises()
+    expect(botStore.loadingModelsByKey[key]).toBeFalsy()
+    expect((wrapper.get('[data-testid="v2-bot-form-model"]').element as HTMLSelectElement).disabled).toBe(false)
+    expect((wrapper.get('[data-testid="v2-bot-models-refresh"]').element as HTMLButtonElement).disabled).toBe(false)
+
+    // Resolve the stale model fetch afterward -> stays unlocked and does not pollute cache
+    resolveStaleModels({
+      hostId: 'h_race_1',
+      frameworkId: 'claude-code',
+      models: [{ id: 'stale-model', label: 'Stale Model' }],
+      cached: false,
+      fetchedAt: '2026-12-24T12:09:00.000Z'
+    })
+    await flushPromises()
+
+    expect(botStore.loadingModelsByKey[key]).toBeFalsy()
+    expect(botStore.modelsCacheByHostFramework[key]).toBeUndefined()
+    expect((wrapper.get('[data-testid="v2-bot-form-model"]').element as HTMLSelectElement).disabled).toBe(false)
+    expect((wrapper.get('[data-testid="v2-bot-models-refresh"]').element as HTMLButtonElement).disabled).toBe(false)
+
+    wrapper.unmount()
   })
 })

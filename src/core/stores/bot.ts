@@ -156,12 +156,6 @@ function isValidServerTaskItem(item: unknown): item is BotTaskViewDto {
 
 export function formatHostRpcError(error: unknown): string {
   if (error instanceof V2HttpError) {
-    if (error.status === 503 || error.code === 'HOST_OFFLINE') {
-      return `Host 当前离线，请先启动并连接 Host (503 ${error.code || 'HOST_OFFLINE'})`
-    }
-    if (error.status === 504 || error.code === 'HOST_SCAN_TIMEOUT') {
-      return `Host 扫描或模型拉取超时 (504 ${error.code || 'HOST_SCAN_TIMEOUT'})，请稍后重试`
-    }
     if (error.code === 'FRAMEWORK_UNAVAILABLE') {
       return `目标框架当前不可用 (${error.code}): ${error.message}`
     }
@@ -170,6 +164,12 @@ export function formatHostRpcError(error: unknown): string {
     }
     if (error.code === 'INVALID_RUNTIME_OPTION') {
       return `模型或思考强度配置无效 (${error.code}): ${error.message}`
+    }
+    if (error.status === 503 || error.code === 'HOST_OFFLINE') {
+      return `Host 当前离线，请先启动并连接 Host (503 ${error.code || 'HOST_OFFLINE'})`
+    }
+    if (error.status === 504 || error.code === 'HOST_SCAN_TIMEOUT') {
+      return `Host 扫描或模型拉取超时 (504 ${error.code || 'HOST_SCAN_TIMEOUT'})，请稍后重试`
     }
     return `${error.code}: ${error.message}`
   }
@@ -427,6 +427,18 @@ export const useV2BotStore = defineStore(
       }
       if (errChanged) {
         modelsErrorByKey.value = nextErrors
+      }
+
+      const nextLoading = { ...loadingModelsByKey.value }
+      let loadingChanged = false
+      for (const key of Object.keys(nextLoading)) {
+        if (key.startsWith(prefix)) {
+          delete nextLoading[key]
+          loadingChanged = true
+        }
+      }
+      if (loadingChanged) {
+        loadingModelsByKey.value = nextLoading
       }
 
       for (const key of Array.from(modelsReqGenByKey.keys())) {

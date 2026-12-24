@@ -516,6 +516,7 @@
                   class="rounded-6px border border-solid border-#d1d5db bg-#ffffff px-8px py-6px text-12px text-#111827"
                   data-testid="v2-bot-form-effort"
                   aria-label="选择思考强度">
+                  <option value="">默认</option>
                   <option v-for="level in availableEffortLevels" :key="level" :value="level">
                     {{ level }}
                   </option>
@@ -538,7 +539,9 @@
                 aria-label="Bot 人设配置" />
             </label>
 
-            <label class="inline-flex items-center gap-6px text-12px text-#374151 cursor-pointer">
+            <label
+              v-if="formMode === 'edit'"
+              class="inline-flex items-center gap-6px text-12px text-#374151 cursor-pointer">
               <input v-model="formEnabled" type="checkbox" data-testid="v2-bot-form-enabled" aria-label="启用该 Bot" />
               <span>启用 Bot</span>
             </label>
