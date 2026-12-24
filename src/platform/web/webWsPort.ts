@@ -201,7 +201,10 @@ export function createWebWsPort(options: CreateWebWsPortOptions): WsPort {
       clearTimeout(reconnectTimer)
       reconnectTimer = null
     }
-    if ((inFlightConnect && inFlightConnect.epoch === epoch) || (socket && state === 'AUTHENTICATING')) {
+    if (
+      (inFlightConnect && inFlightConnect.epoch === epoch) ||
+      (socket && (state === 'CONNECTING' || state === 'AUTHENTICATING'))
+    ) {
       return
     }
     void startSingleFlightConnect(epoch).catch(() => {
@@ -470,7 +473,11 @@ export function createWebWsPort(options: CreateWebWsPortOptions): WsPort {
       if (inFlightConnect && inFlightConnect.epoch === sessionEpoch) {
         return await inFlightConnect.promise
       }
-      if (activeEpoch === sessionEpoch && socket && (state === 'READY' || state === 'AUTHENTICATING')) {
+      if (
+        activeEpoch === sessionEpoch &&
+        socket &&
+        (state === 'READY' || state === 'CONNECTING' || state === 'AUTHENTICATING')
+      ) {
         return
       }
       clearTimers()

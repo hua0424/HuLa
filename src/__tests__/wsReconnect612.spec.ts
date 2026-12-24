@@ -161,6 +161,16 @@ describe('v2/#612 client WS reconnect state machine', () => {
       expect(ticketAttempts).toBe(4)
       expect(sockets).toHaveLength(1)
 
+      // MF-1: while state === 'CONNECTING' (socket created, onopen not yet fired),
+      // visibilitychange / online / manual connect must not close socket or fetch a duplicate ticket
+      expect(sessionStore.wsState).toBe('CONNECTING')
+      document.dispatchEvent(new Event('visibilitychange'))
+      window.dispatchEvent(new Event('online'))
+      await sessionStore.connectWs()
+      expect(ticketAttempts).toBe(4)
+      expect(sockets).toHaveLength(1)
+      expect(sockets[0].closedWith).toBeNull()
+
       resyncSpy.mockClear()
       refreshNotifSpy.mockClear()
       calibrateTasksSpy.mockClear()

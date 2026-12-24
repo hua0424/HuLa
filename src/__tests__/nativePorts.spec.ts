@@ -277,6 +277,41 @@ describe('v2/platform/native ports bridge', () => {
       await vi.advanceTimersByTimeAsync(800)
       expect(ticketSeq).toBe(7)
 
+      // MF-2: late same-epoch v2-ws-closed/DISCONNECTED during in-flight ticket fetch
+      // must not plant an orphan reconnect timer or trigger a duplicate connect after READY
+      let resolveTicket!: (value: {
+        data: { ticket: string; expiresAt: string }
+        requestId: string
+        status: number
+      }) => void
+      vi.mocked(http.request).mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            ticketSeq += 1
+            resolveTicket = resolve as typeof resolveTicket
+          })
+      )
+      const inFlightPromise = ws.connect(epoch1)
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(ticketSeq).toBe(8)
+      expect(ws.getState()).toBe('CONNECTING')
+      emit('v2-ws-state', { epoch: epoch1, state: 'DISCONNECTED' })
+      emit('v2-ws-closed', { epoch: epoch1, code: 1006, reason: 'late old socket close' })
+      expect(ws.getState()).toBe('CONNECTING')
+      resolveTicket({
+        data: { ticket: `t_${ticketSeq}`, expiresAt: '2026-12-10T02:00:00.000Z' },
+        requestId: 'r',
+        status: 200
+      })
+      await inFlightPromise
+      emit('v2-ws-frame', { epoch: epoch1, frame: { v: 2, type: 'ws.ready', payload: { heartbeatIntervalMs: 25000 } } })
+      emit('v2-ws-state', { epoch: epoch1, state: 'READY' })
+      expect(ws.getState()).toBe('READY')
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(ticketSeq).toBe(8)
+      expect(ws.getState()).toBe('READY')
+
       emit('v2-ws-frame', {
         epoch: epoch1,
         frame: { v: 2, type: 'ws.reconnect', payload: { reason: 'SESSION_REVOKED' } }
@@ -284,7 +319,7 @@ describe('v2/platform/native ports bridge', () => {
       expect(ws.getState()).toBe('DISCONNECTED')
       expect(onSessionRevoked).toHaveBeenCalledWith('SESSION_REVOKED', epoch1)
       await vi.advanceTimersByTimeAsync(50)
-      expect(ticketSeq).toBe(7)
+      expect(ticketSeq).toBe(8)
 
       // 显式 disconnect 与 epoch 切号均携带对应 sessionEpoch 参数传给 Rust v2_ws_disconnect
       invoke.mockClear()

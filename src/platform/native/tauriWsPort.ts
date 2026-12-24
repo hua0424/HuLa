@@ -157,8 +157,12 @@ export function createTauriWsPort(options: CreateTauriWsPortOptions): WsPort {
           readyReceivedOnCurrentConn = true
           consecutiveAuthFailures = 0
           reconnectAttempt = 0
+          clearTimer()
         }
-        if (payload.state === 'DISCONNECTED' && reconnectTimer !== null) {
+        if (
+          payload.state === 'DISCONNECTED' &&
+          (reconnectTimer !== null || (inFlightConnect && inFlightConnect.epoch === payload.epoch))
+        ) {
           return
         }
         updateState(payload.state, payload.epoch)
@@ -173,6 +177,7 @@ export function createTauriWsPort(options: CreateTauriWsPortOptions): WsPort {
           readyReceivedOnCurrentConn = true
           consecutiveAuthFailures = 0
           reconnectAttempt = 0
+          clearTimer()
         } else if (frame.type === 'ws.error') {
           const errPayload = frame.payload as WsErrorPayload
           if (errPayload?.code === 'WS_AUTH_FAILED') {
@@ -204,7 +209,11 @@ export function createTauriWsPort(options: CreateTauriWsPortOptions): WsPort {
         if (payload.epoch !== activeEpoch || !options.sessionEpoch.isCurrent(payload.epoch)) {
           return
         }
-        if (stopReconnectForEpoch || reconnectTimer !== null) {
+        if (
+          stopReconnectForEpoch ||
+          reconnectTimer !== null ||
+          (inFlightConnect && inFlightConnect.epoch === payload.epoch)
+        ) {
           return
         }
         const isAuthFailure =
@@ -283,6 +292,7 @@ export function createTauriWsPort(options: CreateTauriWsPortOptions): WsPort {
     if (attemptSeq !== connectSeq || stopReconnectForEpoch) {
       return
     }
+    clearTimer()
     try {
       await bridge.invoke<void>('v2_ws_connect', {
         input: {
