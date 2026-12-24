@@ -1,10 +1,12 @@
-import type { HttpPort } from '@/platform/contracts/http'
-import { V2HttpError } from '@/platform/contracts/http'
+import { type HttpPort, SessionEpochStaleError, V2HttpError } from '@/platform/contracts/http'
 import {
   classifyWsReconnectAction,
+  computeWsDrainDelayMs,
+  computeWsReconnectBackoffMs,
   shouldRetryWsAuthFailure,
   type V2WsFrame,
   type V2WsFrameType,
+  WS_MAX_RECONNECT_DELAY_MS,
   WS_POLICY_VIOLATION_CLOSE_CODE,
   type WsErrorPayload,
   type WsPort,
@@ -40,7 +42,6 @@ interface NativeClosedEvent {
 }
 
 const DEFAULT_AUTH_BACKOFF = (attempt: number) => Math.min(1_000 * attempt, 3_000)
-const MAX_RECONNECT_DELAY_MS = 60_000
 
 function clampReconnectDelayMs(raw: unknown): number {
   if (typeof raw !== 'number' || !Number.isFinite(raw)) {
@@ -48,7 +49,7 @@ function clampReconnectDelayMs(raw: unknown): number {
   }
   const intMs = Math.trunc(raw)
   if (intMs < 0) return 0
-  if (intMs > MAX_RECONNECT_DELAY_MS) return MAX_RECONNECT_DELAY_MS
+  if (intMs > WS_MAX_RECONNECT_DELAY_MS) return WS_MAX_RECONNECT_DELAY_MS
   return intMs
 }
 
@@ -70,6 +71,7 @@ export function createTauriWsPort(options: CreateTauriWsPortOptions): WsPort {
   let activeEpoch: number | null = null
   let listenersReadyPromise: Promise<void> | null = null
   let consecutiveAuthFailures = 0
+  let reconnectAttempt = 0
   let authFailedOnCurrentConn = false
   let stopReconnectForEpoch = false
   let readyReceivedOnCurrentConn = false
@@ -101,7 +103,7 @@ export function createTauriWsPort(options: CreateTauriWsPortOptions): WsPort {
       return
     }
     const safeDelayMs = clampReconnectDelayMs(delayMs)
-    if (safeDelayMs < 0 || safeDelayMs > MAX_RECONNECT_DELAY_MS) {
+    if (safeDelayMs < 0 || safeDelayMs > WS_MAX_RECONNECT_DELAY_MS) {
       return
     }
     updateState('RECONNECTING', epoch)
@@ -111,9 +113,18 @@ export function createTauriWsPort(options: CreateTauriWsPortOptions): WsPort {
         return
       }
       void startSingleFlightConnect(epoch).catch(() => {
-        // 401 已由 HttpPort.onUnauthorized 处理；其他网络错误交由下次显式重连
+        // 401 已由 HttpPort.onUnauthorized 处理；其他错误已在 connectInternal 中排入下一轮指数退避
       })
     }, safeDelayMs)
+  }
+
+  const scheduleBackoffReconnect = (epoch: number) => {
+    if (!options.sessionEpoch.isCurrent(epoch) || stopReconnectForEpoch) {
+      return
+    }
+    const delayMs = computeWsReconnectBackoffMs(reconnectAttempt)
+    reconnectAttempt += 1
+    scheduleReconnect(epoch, delayMs)
   }
 
   const startSingleFlightConnect = async (epoch: number): Promise<void> => {
@@ -145,6 +156,7 @@ export function createTauriWsPort(options: CreateTauriWsPortOptions): WsPort {
         if (payload.state === 'READY') {
           readyReceivedOnCurrentConn = true
           consecutiveAuthFailures = 0
+          reconnectAttempt = 0
         }
         if (payload.state === 'DISCONNECTED' && reconnectTimer !== null) {
           return
@@ -160,6 +172,7 @@ export function createTauriWsPort(options: CreateTauriWsPortOptions): WsPort {
         if (frame.type === 'ws.ready') {
           readyReceivedOnCurrentConn = true
           consecutiveAuthFailures = 0
+          reconnectAttempt = 0
         } else if (frame.type === 'ws.error') {
           const errPayload = frame.payload as WsErrorPayload
           if (errPayload?.code === 'WS_AUTH_FAILED') {
@@ -169,7 +182,8 @@ export function createTauriWsPort(options: CreateTauriWsPortOptions): WsPort {
           const reconnectPayload = frame.payload as WsReconnectPayload
           const action = classifyWsReconnectAction(reconnectPayload?.reason ?? '')
           if (action === 'RECONNECT') {
-            scheduleReconnect(payload.epoch, reconnectPayload.retryAfterMs ?? 1_000)
+            scheduleReconnect(payload.epoch, computeWsDrainDelayMs(reconnectPayload.retryAfterMs))
+            void bridge.invoke('v2_ws_disconnect', { sessionEpoch: payload.epoch }).catch(() => {})
           } else {
             stopReconnectForEpoch = true
             clearTimer()
@@ -205,7 +219,7 @@ export function createTauriWsPort(options: CreateTauriWsPortOptions): WsPort {
             updateState('DISCONNECTED', payload.epoch)
           }
         } else {
-          updateState('DISCONNECTED', payload.epoch)
+          scheduleBackoffReconnect(payload.epoch)
         }
       })
     })()
@@ -249,10 +263,17 @@ export function createTauriWsPort(options: CreateTauriWsPortOptions): WsPort {
         return
       }
       clearTimer()
+      if (error instanceof SessionEpochStaleError || !options.sessionEpoch.isCurrent(epoch)) {
+        return
+      }
       if (error instanceof V2HttpError && error.status === 401) {
         stopReconnectForEpoch = true
+        updateState('DISCONNECTED', epoch)
+        throw error
       }
-      if (options.sessionEpoch.isCurrent(epoch)) {
+      if (!stopReconnectForEpoch) {
+        scheduleBackoffReconnect(epoch)
+      } else {
         updateState('DISCONNECTED', epoch)
       }
       throw error
@@ -278,7 +299,18 @@ export function createTauriWsPort(options: CreateTauriWsPortOptions): WsPort {
         return
       }
       clearTimer()
-      throw normalizeNativeError(error, epoch, options.sessionEpoch.current)
+      const normalized = normalizeNativeError(error, epoch, options.sessionEpoch.current)
+      if (normalized instanceof SessionEpochStaleError || !options.sessionEpoch.isCurrent(epoch)) {
+        throw normalized
+      }
+      authFailedOnCurrentConn = false
+      readyReceivedOnCurrentConn = false
+      if (!stopReconnectForEpoch) {
+        scheduleBackoffReconnect(epoch)
+      } else {
+        updateState('DISCONNECTED', epoch)
+      }
+      throw normalized
     }
   }
 
@@ -291,6 +323,7 @@ export function createTauriWsPort(options: CreateTauriWsPortOptions): WsPort {
     stopReconnectForEpoch = true
     activeEpoch = null
     consecutiveAuthFailures = 0
+    reconnectAttempt = 0
     authFailedOnCurrentConn = false
     readyReceivedOnCurrentConn = false
     updateState('DISCONNECTED', newEpoch)
@@ -315,6 +348,7 @@ export function createTauriWsPort(options: CreateTauriWsPortOptions): WsPort {
       clearTimer()
       stopReconnectForEpoch = false
       consecutiveAuthFailures = 0
+      reconnectAttempt = 0
       await startSingleFlightConnect(sessionEpoch)
     },
 
@@ -326,6 +360,7 @@ export function createTauriWsPort(options: CreateTauriWsPortOptions): WsPort {
       const epoch = activeEpoch ?? options.sessionEpoch.current
       activeEpoch = null
       consecutiveAuthFailures = 0
+      reconnectAttempt = 0
       authFailedOnCurrentConn = false
       readyReceivedOnCurrentConn = false
       updateState('DISCONNECTED', epoch)

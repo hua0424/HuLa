@@ -1,12 +1,15 @@
 import { DEFAULT_V2_WS_PATH } from '@/config/deployment'
-import { type HttpPort, V2HttpError } from '@/platform/contracts/http'
+import { type HttpPort, SessionEpochStaleError, V2HttpError } from '@/platform/contracts/http'
 import {
   classifyWsReconnectAction,
+  computeWsDrainDelayMs,
+  computeWsReconnectBackoffMs,
   shouldRetryWsAuthFailure,
   type V2WsFrame,
   type V2WsFrameType,
   WS_AUTH_TIMEOUT_MS,
   WS_DEFAULT_HEARTBEAT_INTERVAL_MS,
+  WS_MAX_RECONNECT_DELAY_MS,
   WS_POLICY_VIOLATION_CLOSE_CODE,
   type WsErrorPayload,
   type WsPort,
@@ -41,7 +44,6 @@ export interface CreateWebWsPortOptions {
 
 const DEFAULT_AUTH_BACKOFF = (attempt: number) => Math.min(1_000 * attempt, 3_000)
 const DEFAULT_RECONNECT_DELAY_MS = 1_000
-const MAX_RECONNECT_DELAY_MS = 60_000
 const MIN_HEARTBEAT_INTERVAL_MS = 5_000
 const MAX_HEARTBEAT_INTERVAL_MS = 120_000
 
@@ -51,8 +53,12 @@ function clampReconnectDelayMs(raw: unknown): number {
   }
   const intMs = Math.trunc(raw)
   if (intMs < 0) return 0
-  if (intMs > MAX_RECONNECT_DELAY_MS) return MAX_RECONNECT_DELAY_MS
+  if (intMs > WS_MAX_RECONNECT_DELAY_MS) return WS_MAX_RECONNECT_DELAY_MS
   return intMs
+}
+
+function isNavigatorOffline(): boolean {
+  return typeof navigator !== 'undefined' && typeof navigator.onLine === 'boolean' && navigator.onLine === false
 }
 
 function clampHeartbeatIntervalMs(raw: unknown): number {
@@ -92,12 +98,17 @@ export function createWebWsPort(options: CreateWebWsPortOptions): WsPort {
   let heartbeatTimer: ReturnType<typeof setInterval> | null = null
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null
   let consecutiveAuthFailures = 0
+  let reconnectAttempt = 0
   let stopReconnectForEpoch = false
+  let networkOffline = isNavigatorOffline()
+  let browserListenersAttached = false
   let connectSeq = 0
   let inFlightConnect: { epoch: number; seq: number; promise: Promise<void> } | null = null
 
   const frameListeners = new Set<(frame: V2WsFrame, epoch: number) => void>()
   const stateListeners = new Set<(next: WsState, epoch: number) => void>()
+
+  const isOffline = () => networkOffline || isNavigatorOffline()
 
   const clearTimers = () => {
     if (authTimer !== null) {
@@ -143,19 +154,109 @@ export function createWebWsPort(options: CreateWebWsPortOptions): WsPort {
       return
     }
     const safeDelayMs = clampReconnectDelayMs(delayMs)
-    if (safeDelayMs < 0 || safeDelayMs > MAX_RECONNECT_DELAY_MS) {
+    if (safeDelayMs < 0 || safeDelayMs > WS_MAX_RECONNECT_DELAY_MS) {
       return
     }
     setState('RECONNECTING', epoch)
+    if (isOffline()) {
+      return
+    }
     reconnectTimer = setTimeout(() => {
       reconnectTimer = null
-      if (!options.sessionEpoch.isCurrent(epoch) || stopReconnectForEpoch) {
+      if (!options.sessionEpoch.isCurrent(epoch) || stopReconnectForEpoch || isOffline()) {
         return
       }
       void startSingleFlightConnect(epoch).catch(() => {
-        // HTTP 401 已在 connectInternal 中停止重连并交由 HttpPort.onUnauthorized 处理
+        // 401 已在 connectInternal 中停止重连并交由 HttpPort.onUnauthorized 处理；其他错误已排入下一轮指数退避
       })
     }, safeDelayMs)
+  }
+
+  const scheduleBackoffReconnect = (epoch: number) => {
+    if (!options.sessionEpoch.isCurrent(epoch) || stopReconnectForEpoch) {
+      return
+    }
+    if (isOffline()) {
+      clearTimers()
+      setState('RECONNECTING', epoch)
+      return
+    }
+    const delayMs = computeWsReconnectBackoffMs(reconnectAttempt)
+    reconnectAttempt += 1
+    scheduleReconnect(epoch, delayMs)
+  }
+
+  const triggerImmediateReconnect = (resetBackoff: boolean) => {
+    const epoch = activeEpoch
+    if (epoch === null || stopReconnectForEpoch || !options.sessionEpoch.isCurrent(epoch)) {
+      return
+    }
+    if (isOffline() || state === 'READY') {
+      return
+    }
+    if (resetBackoff) {
+      reconnectAttempt = 0
+    }
+    if (reconnectTimer !== null) {
+      clearTimeout(reconnectTimer)
+      reconnectTimer = null
+    }
+    if ((inFlightConnect && inFlightConnect.epoch === epoch) || (socket && state === 'AUTHENTICATING')) {
+      return
+    }
+    void startSingleFlightConnect(epoch).catch(() => {
+      // 401 已停止重连；其他错误已由 connectInternal 排入退避重试
+    })
+  }
+
+  const handleOnline = () => {
+    networkOffline = false
+    triggerImmediateReconnect(true)
+  }
+
+  const handleOffline = () => {
+    networkOffline = true
+    if (reconnectTimer !== null) {
+      clearTimeout(reconnectTimer)
+      reconnectTimer = null
+    }
+  }
+
+  const handleVisibilityChange = () => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+      triggerImmediateReconnect(false)
+    }
+  }
+
+  const attachBrowserListeners = () => {
+    if (browserListenersAttached) return
+    browserListenersAttached = true
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('online', handleOnline)
+      window.addEventListener('offline', handleOffline)
+    }
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', handleVisibilityChange)
+    }
+  }
+
+  const detachBrowserListeners = () => {
+    if (!browserListenersAttached) return
+    browserListenersAttached = false
+    if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+      window.removeEventListener('online', handleOnline)
+      window.removeEventListener('offline', handleOffline)
+    }
+    if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
+    }
+  }
+
+  const stopReconnectPermanently = (epoch: number) => {
+    stopReconnectForEpoch = true
+    detachBrowserListeners()
+    clearTimers()
+    setState('DISCONNECTED', epoch)
   }
 
   const startSingleFlightConnect = async (epoch: number): Promise<void> => {
@@ -198,10 +299,16 @@ export function createWebWsPort(options: CreateWebWsPortOptions): WsPort {
         return
       }
       clearTimers()
-      if (error instanceof V2HttpError && error.status === 401) {
-        stopReconnectForEpoch = true
+      if (error instanceof SessionEpochStaleError || !options.sessionEpoch.isCurrent(epoch)) {
+        return
       }
-      if (options.sessionEpoch.isCurrent(epoch)) {
+      if (error instanceof V2HttpError && error.status === 401) {
+        stopReconnectPermanently(epoch)
+        throw error
+      }
+      if (!stopReconnectForEpoch) {
+        scheduleBackoffReconnect(epoch)
+      } else {
         setState('DISCONNECTED', epoch)
       }
       throw error
@@ -211,7 +318,21 @@ export function createWebWsPort(options: CreateWebWsPortOptions): WsPort {
     if (attemptSeq !== connectSeq || stopReconnectForEpoch) {
       return
     }
-    const ws = wsFactory(resolveUrl())
+    let ws: WebSocketLike
+    try {
+      ws = wsFactory(resolveUrl())
+    } catch (error) {
+      if (attemptSeq !== connectSeq) {
+        return
+      }
+      clearTimers()
+      if (options.sessionEpoch.isCurrent(epoch) && !stopReconnectForEpoch) {
+        scheduleBackoffReconnect(epoch)
+      } else if (options.sessionEpoch.isCurrent(epoch)) {
+        setState('DISCONNECTED', epoch)
+      }
+      throw error
+    }
     socket = ws
 
     let readyOnThisConn = false
@@ -249,6 +370,7 @@ export function createWebWsPort(options: CreateWebWsPortOptions): WsPort {
       if (frame.type === 'ws.ready') {
         readyOnThisConn = true
         consecutiveAuthFailures = 0
+        reconnectAttempt = 0
         if (authTimer !== null) {
           clearTimeout(authTimer)
           authTimer = null
@@ -276,12 +398,10 @@ export function createWebWsPort(options: CreateWebWsPortOptions): WsPort {
         const action = classifyWsReconnectAction(payload.reason ?? '')
         if (action === 'RECONNECT') {
           closeCurrentSocket(1000, 'server_draining')
-          scheduleReconnect(epoch, payload.retryAfterMs ?? 1_000)
+          scheduleReconnect(epoch, computeWsDrainDelayMs(payload.retryAfterMs))
         } else {
-          stopReconnectForEpoch = true
-          clearTimers()
           closeCurrentSocket(1000, payload.reason || 'reconnect_stopped')
-          setState('DISCONNECTED', epoch)
+          stopReconnectPermanently(epoch)
           if (action === 'STOP_AND_CLEAR_SESSION') {
             void options.onSessionRevoked?.(payload.reason, epoch)
           }
@@ -319,10 +439,11 @@ export function createWebWsPort(options: CreateWebWsPortOptions): WsPort {
           scheduleReconnect(epoch, backoffMs(consecutiveAuthFailures))
           return
         }
-        stopReconnectForEpoch = true
+        stopReconnectPermanently(epoch)
+        return
       }
 
-      setState('DISCONNECTED', epoch)
+      scheduleBackoffReconnect(epoch)
     }
   }
 
@@ -331,8 +452,10 @@ export function createWebWsPort(options: CreateWebWsPortOptions): WsPort {
     inFlightConnect = null
     clearTimers()
     stopReconnectForEpoch = true
+    detachBrowserListeners()
     activeEpoch = null
     consecutiveAuthFailures = 0
+    reconnectAttempt = 0
     closeCurrentSocket(1000, 'session_epoch_changed')
     setState('DISCONNECTED', newEpoch)
   })
@@ -352,7 +475,10 @@ export function createWebWsPort(options: CreateWebWsPortOptions): WsPort {
       }
       clearTimers()
       stopReconnectForEpoch = false
+      networkOffline = isNavigatorOffline()
       consecutiveAuthFailures = 0
+      reconnectAttempt = 0
+      attachBrowserListeners()
       await startSingleFlightConnect(sessionEpoch)
     },
 
@@ -361,8 +487,11 @@ export function createWebWsPort(options: CreateWebWsPortOptions): WsPort {
       inFlightConnect = null
       clearTimers()
       stopReconnectForEpoch = true
+      detachBrowserListeners()
       const epoch = activeEpoch ?? options.sessionEpoch.current
       activeEpoch = null
+      consecutiveAuthFailures = 0
+      reconnectAttempt = 0
       closeCurrentSocket(1000, reason)
       setState('DISCONNECTED', epoch)
     },

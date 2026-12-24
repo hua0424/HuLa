@@ -256,13 +256,26 @@ describe('v2/platform/native ports bridge', () => {
       emit('v2-ws-state', { epoch: epoch1, state: 'READY' })
       expect(ws.getState()).toBe('READY')
 
+      invoke.mockClear()
       emit('v2-ws-frame', {
         epoch: epoch1,
         frame: { v: 2, type: 'ws.reconnect', payload: { reason: 'SERVER_DRAINING', retryAfterMs: 20 } }
       })
       expect(ws.getState()).toBe('RECONNECTING')
-      await vi.advanceTimersByTimeAsync(25)
+      // #612: SERVER_DRAINING 须主动关闭旧连接，避免排空窗口残留旧 socket
+      expect(invoke).toHaveBeenCalledWith('v2_ws_disconnect', { sessionEpoch: epoch1 })
+      await vi.advanceTimersByTimeAsync(300)
       expect(ticketSeq).toBe(5)
+
+      // #612: v2_ws_connect 抛错时重置状态并进入退避重连，避免卡死在 CONNECTING
+      invoke.mockRejectedValueOnce(new Error('native connect failed'))
+      emit('v2-ws-closed', { epoch: epoch1, code: 1006, reason: 'network drop' })
+      expect(ws.getState()).toBe('RECONNECTING')
+      await vi.advanceTimersByTimeAsync(600)
+      expect(ticketSeq).toBe(6)
+      expect(ws.getState()).toBe('RECONNECTING')
+      await vi.advanceTimersByTimeAsync(800)
+      expect(ticketSeq).toBe(7)
 
       emit('v2-ws-frame', {
         epoch: epoch1,
@@ -271,7 +284,7 @@ describe('v2/platform/native ports bridge', () => {
       expect(ws.getState()).toBe('DISCONNECTED')
       expect(onSessionRevoked).toHaveBeenCalledWith('SESSION_REVOKED', epoch1)
       await vi.advanceTimersByTimeAsync(50)
-      expect(ticketSeq).toBe(5)
+      expect(ticketSeq).toBe(7)
 
       // 显式 disconnect 与 epoch 切号均携带对应 sessionEpoch 参数传给 Rust v2_ws_disconnect
       invoke.mockClear()

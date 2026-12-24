@@ -4,6 +4,24 @@ export const WS_AUTH_TIMEOUT_MS = 5_000
 export const WS_AUTH_MAX_RETRIES = 2
 export const WS_DEFAULT_HEARTBEAT_INTERVAL_MS = 25_000
 export const WS_POLICY_VIOLATION_CLOSE_CODE = 1008
+export const WS_RECONNECT_BASE_DELAY_MS = 250
+export const WS_RECONNECT_MAX_BACKOFF_MS = 10_000
+export const WS_RECONNECT_JITTER_MS = 250
+export const WS_MAX_RECONNECT_DELAY_MS = 60_000
+
+export function computeWsReconnectBackoffMs(attempt: number): number {
+  const safeAttempt = Math.max(0, Math.min(Math.trunc(attempt), 10))
+  const base = Math.min(WS_RECONNECT_MAX_BACKOFF_MS, WS_RECONNECT_BASE_DELAY_MS * 2 ** safeAttempt)
+  return base + Math.floor(Math.random() * WS_RECONNECT_JITTER_MS)
+}
+
+export function computeWsDrainDelayMs(retryAfterMs: unknown): number {
+  const base =
+    typeof retryAfterMs === 'number' && Number.isFinite(retryAfterMs)
+      ? Math.max(0, Math.min(Math.trunc(retryAfterMs), WS_MAX_RECONNECT_DELAY_MS))
+      : 1_000
+  return Math.min(WS_MAX_RECONNECT_DELAY_MS, base + Math.floor(Math.random() * WS_RECONNECT_JITTER_MS))
+}
 
 export type WsReconnectReason = 'SERVER_DRAINING' | 'CONNECTION_REPLACED' | 'SESSION_REVOKED' | (string & {})
 

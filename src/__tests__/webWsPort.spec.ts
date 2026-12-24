@@ -151,7 +151,7 @@ describe('v2/platform/web/webWsPort (PR #549)', () => {
 
       sock4.triggerMessage({ v: 2, type: 'ws.reconnect', payload: { reason: 'SERVER_DRAINING', retryAfterMs: 30 } })
       expect(ws.getState()).toBe('RECONNECTING')
-      await vi.advanceTimersByTimeAsync(35)
+      await vi.advanceTimersByTimeAsync(300)
       expect(ticketCount).toBe(5)
       expect(sockets).toHaveLength(5)
 

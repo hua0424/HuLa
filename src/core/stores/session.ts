@@ -40,6 +40,7 @@ export const useV2SessionStore = defineStore(
     let unsubscribers: Array<() => void> = []
     let boundPlatform: PlatformContainer | null = null
     let hadReadyInCurrentEpoch = false
+    let needsResyncOnNextReady = false
     let authOpSeq = 0
     let inFlightWsConnect: { epoch: number; promise: Promise<void> } | null = null
 
@@ -66,8 +67,12 @@ export const useV2SessionStore = defineStore(
       if (inFlightWsConnect && inFlightWsConnect.epoch === capturedEpoch) {
         return await inFlightWsConnect.promise
       }
-      const promise = ctx.platform.ws.connect(capturedEpoch).catch(() => {
-        // WS 失败（如 Redis 短时不可用 503）不影响 HTTP 历史读取与发消息
+      const promise = ctx.platform.ws.connect(capturedEpoch).catch((error) => {
+        if (error instanceof SessionEpochStaleError || !ctx.platform.sessionEpoch.isCurrent(capturedEpoch)) {
+          return
+        }
+        // 非 401 建连/取票失败已由 WsPort 排入退避重连，此处标记首连恢复后需补拉，不阻断 HTTP 历史读取
+        needsResyncOnNextReady = true
       })
       const entry = { epoch: capturedEpoch, promise }
       inFlightWsConnect = entry
@@ -115,9 +120,10 @@ export const useV2SessionStore = defineStore(
           connectionEpoch.value = payload.connectionEpoch
           ctx.evidence.recordWsReady({ connectionEpoch: payload.connectionEpoch })
         }
-        const isReconnectReady = hadReadyInCurrentEpoch
+        const shouldResync = hadReadyInCurrentEpoch || needsResyncOnNextReady
         hadReadyInCurrentEpoch = true
-        if (isReconnectReady) {
+        needsResyncOnNextReady = false
+        if (shouldResync) {
           void Promise.allSettled([
             useV2ChatStore().resyncAfterReconnect(epoch),
             useV2ContactsStore().refreshNotifications(epoch),
@@ -207,6 +213,8 @@ export const useV2SessionStore = defineStore(
       }
       unsubscribers = []
       boundPlatform = null
+      hadReadyInCurrentEpoch = false
+      needsResyncOnNextReady = false
       inFlightWsConnect = null
     }
 
@@ -227,6 +235,7 @@ export const useV2SessionStore = defineStore(
         sessionEpoch.value = nextEpoch
         connectionEpoch.value = null
         hadReadyInCurrentEpoch = false
+        needsResyncOnNextReady = false
         inFlightWsConnect = null
         ctx.platform.file.revokeAllObjectUrls()
         clearAllAccountStateSync()
@@ -255,7 +264,14 @@ export const useV2SessionStore = defineStore(
       })
 
       const unsubWsState = ctx.platform.ws.onStateChange((nextState, epoch) => {
-        if (ctx.platform.sessionEpoch.isCurrent(epoch) || nextState === 'DISCONNECTED') {
+        const isCurrentEpoch = ctx.platform.sessionEpoch.isCurrent(epoch)
+        if (isCurrentEpoch) {
+          const prevState = wsState.value
+          if (nextState === 'RECONNECTING' || (nextState === 'DISCONNECTED' && prevState !== 'DISCONNECTED')) {
+            needsResyncOnNextReady = true
+          }
+        }
+        if (isCurrentEpoch || nextState === 'DISCONNECTED') {
           wsState.value = nextState
         }
       })
@@ -459,6 +475,7 @@ export const useV2SessionStore = defineStore(
       busy.value = false
       lastError.value = null
       hadReadyInCurrentEpoch = false
+      needsResyncOnNextReady = false
       authOpSeq = 0
       inFlightWsConnect = null
     }
