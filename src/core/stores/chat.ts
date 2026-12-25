@@ -188,6 +188,9 @@ export const useV2ChatStore = defineStore(
     }
 
     const getBlockedSetForRoom = (roomId: string): Set<string> => {
+      if (roomsById.value[roomId]?.roomType === 'GROUP') {
+        return new Set<string>()
+      }
       const contactsStore = useV2ContactsStore()
       const set = new Set<string>(contactsStore.blockedUserIds)
       const roomHidden = serverHiddenSendersByRoom.value[roomId]
@@ -202,6 +205,9 @@ export const useV2ChatStore = defineStore(
     const getEffectiveBlockedUserIds = (roomId: string | null): string[] => {
       if (!roomId) {
         return [...useV2ContactsStore().blockedUserIds]
+      }
+      if (roomsById.value[roomId]?.roomType === 'GROUP') {
+        return []
       }
       return Array.from(getBlockedSetForRoom(roomId))
     }
@@ -237,6 +243,9 @@ export const useV2ChatStore = defineStore(
         historyStartSeq?: string | null
       }
     ): void => {
+      if (roomsById.value[roomId]?.roomType === 'GROUP') {
+        return
+      }
       const currentUserId = getCurrentUserId()
       const boundedMerged = filterMessagesAfterJoinBoundary(merged, options.joinAfterSeq)
       const incomingIds = new Set(incoming.map((m) => m.messageId))
@@ -347,11 +356,11 @@ export const useV2ChatStore = defineStore(
 
     const onBlockStateChanged = (userId: string, blocked: boolean): void => {
       if (blocked) {
-        // 若正在引用已屏蔽用户的消息，立即清空待回复条
+        // 仅在私聊中清空对已屏蔽用户的待回复条（群聊不受 user_block 影响）
         let replyChanged = false
         const nextPending = { ...pendingReplyByRoom.value }
         for (const [roomId, item] of Object.entries(nextPending)) {
-          if (item?.senderId === userId) {
+          if (roomsById.value[roomId]?.roomType === 'DIRECT' && item?.senderId === userId) {
             delete nextPending[roomId]
             replyChanged = true
           }

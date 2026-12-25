@@ -724,17 +724,35 @@ describe('v2 #541 M2 Group Chat, Preferences, Notifications, Attachments & Soft-
     expect(expiredImgErrorText).not.toContain('72 小时')
     expect(wrapper.find('[data-testid="v2-attachment-retry-att_410"]').exists()).toBe(false)
 
-    // 群设置面板正常挂载并展示群主控件
+    // 群设置面板正常挂载：展示群主控件，不包含群成员拉黑按钮 (#616)，但保留移出按钮与私聊拉黑开关
+    const chatStore = useV2ChatStore()
+    chatStore.membersByRoom = { [room.roomId]: members }
     const settingsWrapper = mount(V2RoomSettingsPanel, { props: { room } })
     expect(settingsWrapper.find('[data-testid="v2-group-name-input"]').exists()).toBe(true)
     expect(settingsWrapper.find('[data-testid="v2-group-my-nickname-input"]').exists()).toBe(true)
     expect(settingsWrapper.find('[data-testid="v2-group-leave"]').exists()).toBe(true)
+    expect(settingsWrapper.find('[data-testid="v2-group-block-usr_bob_02"]').exists()).toBe(false)
+    expect(settingsWrapper.find('[data-testid="v2-group-block-usr_blocked"]').exists()).toBe(false)
+    expect(settingsWrapper.find('[data-testid="v2-group-remove-usr_bob_02"]').exists()).toBe(true)
+
+    const directRoom: V2RoomView = {
+      ...room,
+      roomId: 'dm_ui',
+      roomType: 'DIRECT',
+      peerUserId: 'usr_bob_02',
+      ownerId: null,
+      displayName: 'Bob',
+      peerUser: { id: 'usr_bob_02', username: 'bob', displayName: 'Bob', avatarUrl: null, accountType: 'HUMAN' }
+    }
+    const directSettingsWrapper = mount(V2RoomSettingsPanel, { props: { room: directRoom } })
+    expect(directSettingsWrapper.find('[data-testid="v2-direct-block-toggle"]').exists()).toBe(true)
 
     wrapper.unmount()
     settingsWrapper.unmount()
+    directSettingsWrapper.unmount()
   })
 
-  it('P1-1: hides blocked user cached messages, masks third-party quotes and room previews while preserving T03 local history (self block & symmetric remote block)', async () => {
+  it('P1-1 & #616: keeps blocked users visible in GROUP rooms (timeline, preview, unread, quotes, mentions, pending reply, no reload) while preserving DIRECT block filtering & T03 history', async () => {
     const platform = createPlatformContainer({ mode: 'mock', runtimePlatform: 'web' })
     const sessionStore = useV2SessionStore()
     const chatStore = useV2ChatStore()
@@ -804,31 +822,71 @@ describe('v2 #541 M2 Group Chat, Preferences, Notifications, Attachments & Soft-
       committedAt: '2026-12-12T08:12:00.000Z'
     }
 
+    const dm0SoftTrimmed: ServerMessageDto = { ...m0SoftTrimmed, messageId: 'dm_0_trimmed' }
+    const dm0bAlice: ServerMessageDto = { ...m0bAlice, messageId: 'dm_0b_alice' }
+    const dm1BobSecret: ServerMessageDto = { ...m1BobSecret, messageId: 'dm_1_bob' }
+    const dm2AliceQuote: ServerMessageDto = {
+      ...m2CharlieQuote,
+      messageId: 'dm_2_alice',
+      senderId: 'usr_alice_01',
+      inReplyTo: 'dm_1_bob',
+      body: { text: '艾丽斯引用了鲍勃的消息' }
+    }
+    const dm3BobLatest: ServerMessageDto = { ...m3BobLatest, messageId: 'dm_3_bob' }
+
     let selfBlockedBob = false
     let remoteBlockedByBob = false
+    let groupMsgFetches = 0
+    let directMsgFetches = 0
 
-    const makeCurrentRoomDto = (): RoomSummaryDto => {
-      const hidden = selfBlockedBob || remoteBlockedByBob
-      return makeGroupRoomSummary({
+    const makeGroupDto = (): RoomSummaryDto =>
+      makeGroupRoomSummary({
         roomId: 'grp_blk',
         name: '三人群',
         roomLastSeq: '12',
         readSeq: '12',
-        previewMessage: hidden ? m2CharlieQuote : m3BobLatest,
+        previewMessage: m3BobLatest,
+        visibleUnreadCount: 0
+      })
+
+    const makeDirectDto = (): RoomSummaryDto => {
+      const hidden = selfBlockedBob || remoteBlockedByBob
+      return makeGroupRoomSummary({
+        roomId: 'dm_blk',
+        roomType: 'DIRECT',
+        peerUserId: 'usr_bob_02',
+        ownerId: null,
+        name: 'Bob',
+        roomLastSeq: '12',
+        readSeq: '12',
+        previewMessage: hidden ? dm2AliceQuote : dm3BobLatest,
         visibleUnreadCount: 0
       })
     }
 
     platform.mockControls!.setHttpHandler((req) => {
       if (req.method === 'GET' && req.path === '/api/v2/rooms') {
-        return { items: [makeCurrentRoomDto()], nextCursor: null }
+        return { items: [makeGroupDto(), makeDirectDto()], nextCursor: null }
       }
       if (req.method === 'GET' && req.path === '/api/v2/rooms/grp_blk/messages') {
-        const hidden = selfBlockedBob || remoteBlockedByBob
-        // 模拟服务端软裁（仅返回 seq>=9，不包含本地已缓存的 m0 seq=1）
-        const visible = hidden ? [m0bAlice, m2CharlieQuote] : [m0bAlice, m1BobSecret, m2CharlieQuote, m3BobLatest]
+        groupMsgFetches += 1
         return {
           roomId: 'grp_blk',
+          memberEpoch: '1',
+          membershipVersion: '1',
+          roomLastSeq: '12',
+          readSeq: '12',
+          messages: [m0bAlice, m1BobSecret, m2CharlieQuote, m3BobLatest],
+          activeRuns: [],
+          hasMore: false
+        }
+      }
+      if (req.method === 'GET' && req.path === '/api/v2/rooms/dm_blk/messages') {
+        directMsgFetches += 1
+        const hidden = selfBlockedBob || remoteBlockedByBob
+        const visible = hidden ? [dm0bAlice, dm2AliceQuote] : [dm0bAlice, dm1BobSecret, dm2AliceQuote, dm3BobLatest]
+        return {
+          roomId: 'dm_blk',
           memberEpoch: '1',
           membershipVersion: '1',
           roomLastSeq: '12',
@@ -839,7 +897,12 @@ describe('v2 #541 M2 Group Chat, Preferences, Notifications, Attachments & Soft-
         }
       }
       if (req.method === 'GET' && req.path === '/api/v2/rooms/grp_blk/members') {
-        return { roomId: 'grp_blk', membershipVersion: '1', items: [], nextCursor: null }
+        return {
+          roomId: 'grp_blk',
+          membershipVersion: '1',
+          items: [makeMember({ userId: 'usr_bob_02', nicknameInRoom: '鲍勃在群里' })],
+          nextCursor: null
+        }
       }
       if (req.method === 'GET' && req.path === '/api/v2/blocks') {
         return { items: selfBlockedBob ? [{ userId: 'usr_bob_02', blocked: true }] : [] }
@@ -858,7 +921,7 @@ describe('v2 #541 M2 Group Chat, Preferences, Notifications, Attachments & Soft-
     await flushPromises()
     const epoch = sessionStore.sessionEpoch
 
-    // 预置本地 T03 软裁历史 m0 (seq=1) 到本地持久化存储
+    // 预置本地 T03 软裁历史到群聊与私聊持久化存储
     await platform.storage.upsertMessages(
       [
         {
@@ -873,15 +936,47 @@ describe('v2 #541 M2 Group Chat, Preferences, Notifications, Attachments & Soft-
           inReplyTo: null,
           clientMessageId: null,
           committedAt: m0SoftTrimmed.committedAt
+        },
+        {
+          roomId: 'dm_blk',
+          messageId: dm0SoftTrimmed.messageId,
+          seq: dm0SoftTrimmed.seq,
+          senderId: dm0SoftTrimmed.senderId,
+          senderType: dm0SoftTrimmed.senderType,
+          kind: dm0SoftTrimmed.kind,
+          bodyJson: JSON.stringify(dm0SoftTrimmed.body),
+          mentionsJson: null,
+          inReplyTo: null,
+          clientMessageId: null,
+          committedAt: dm0SoftTrimmed.committedAt
         }
       ],
       epoch
     )
 
+    // 先选中群聊 grp_blk，并同时在群聊和私聊设置对 Bob 的待回复条
     await chatStore.selectRoom('grp_blk')
     await flushPromises()
+    const bobReplyStub = chatStore.activeTimeline.find((i) => i.messageId === 'm_1_bob')!
+    chatStore.pendingReplyByRoom = {
+      grp_blk: bobReplyStub,
+      dm_blk: { ...bobReplyStub, roomId: 'dm_blk', messageId: 'dm_1_bob' }
+    }
 
-    // 拉黑前：5 条消息均可见，会话预览为 Bob 最新刷屏
+    const groupFetchesBeforeBlock = groupMsgFetches
+
+    // 场景 A (#616)：在群聊活跃时拉黑 Bob -> 群聊完全不受 user_block 过滤
+    await contactsStore.setBlocked('usr_bob_02', true)
+    await flushPromises()
+
+    // 1) setBlocked 在活跃房间为 GROUP 时不重新拉取群消息；仅清空 DIRECT 待回复，不清空 GROUP 待回复
+    expect(groupMsgFetches).toBe(groupFetchesBeforeBlock)
+    expect(chatStore.pendingReplyByRoom.grp_blk?.messageId).toBe('m_1_bob')
+    expect(chatStore.pendingReplyByRoom.dm_blk).toBeUndefined()
+    expect(chatStore.getEffectiveBlockedUserIds('grp_blk')).toEqual([])
+    expect(chatStore.getEffectiveBlockedUserIds('dm_blk')).toEqual(['usr_bob_02'])
+
+    // 2) 群聊消息时间线与会话预览完整保留 Bob 消息
     expect(chatStore.activeTimeline.map((i) => i.messageId)).toEqual([
       'm_0_trimmed',
       'm_0b_alice',
@@ -889,88 +984,135 @@ describe('v2 #541 M2 Group Chat, Preferences, Notifications, Attachments & Soft-
       'm_2_charlie',
       'm_3_bob'
     ])
-    expect(chatStore.sortedRooms[0].previewText).toBe('鲍勃最新刷屏正文')
+    expect(chatStore.sortedRooms.find((r) => r.roomId === 'grp_blk')?.previewText).toBe('鲍勃最新刷屏正文')
 
-    // 场景 A：Alice 主动拉黑 Bob
+    // 3) 群聊 WS 实时收到被拉黑用户的新消息：正常计未读、更新预览、触发提醒
+    const bobWsMsg: ServerMessageDto = {
+      messageId: 'm_4_bob_ws',
+      seq: '13',
+      senderId: 'usr_bob_02',
+      senderType: 'HUMAN',
+      kind: 'TEXT',
+      body: { text: '群里照常可见的新消息' },
+      mentions: [],
+      inReplyTo: null,
+      committedAt: '2026-12-12T08:13:00.000Z'
+    }
+    await chatStore.handleIncomingMessage({ roomId: 'grp_blk', memberEpoch: '1', message: bobWsMsg }, epoch)
+    expect(chatStore.sortedRooms.find((r) => r.roomId === 'grp_blk')?.unreadCount).toBe(1)
+    expect(chatStore.sortedRooms.find((r) => r.roomId === 'grp_blk')?.previewText).toBe('群里照常可见的新消息')
+    expect(chatStore.lastIncomingAlert?.messageId).toBe('m_4_bob_ws')
+
+    // 4) V2ChatPane 群聊渲染：Bob 气泡、Charlie 引用 Bob 原文、@ 提及选择器均保持可见
+    const groupPaneWrapper = mount(V2ChatPane, {
+      props: {
+        room: chatStore.activeRoom,
+        timeline: chatStore.activeTimeline,
+        hasMore: false,
+        loadingHistory: false,
+        members: chatStore.membersByRoom.grp_blk,
+        currentUserId: 'usr_alice_01',
+        blockedUserIds: chatStore.getEffectiveBlockedUserIds('grp_blk')
+      }
+    })
+    expect(groupPaneWrapper.find('[data-testid="v2-msg-bubble-m_1_bob"]').exists()).toBe(true)
+    expect(groupPaneWrapper.find('[data-testid="v2-msg-bubble-m_3_bob"]').exists()).toBe(true)
+    expect(groupPaneWrapper.get('[data-testid="v2-msg-quote-m_2_charlie"]').text()).toContain('bob_confidential.pdf')
+    await groupPaneWrapper.get('[data-testid="v2-mention-toggle"]').trigger('click')
+    expect(groupPaneWrapper.find('[data-testid="v2-mention-option-usr_bob_02"]').exists()).toBe(true)
+    groupPaneWrapper.unmount()
+
+    // 解除拉黑准备验证私聊行为
+    await contactsStore.setBlocked('usr_bob_02', false)
+    await flushPromises()
+
+    // 场景 B：私聊 dm_blk 完整保留主动拉黑与对端反向拉黑过滤（含 T03 不删库）
+    await chatStore.selectRoom('dm_blk')
+    await flushPromises()
+    expect(chatStore.activeTimeline.map((i) => i.messageId)).toEqual([
+      'dm_0_trimmed',
+      'dm_0b_alice',
+      'dm_1_bob',
+      'dm_2_alice',
+      'dm_3_bob'
+    ])
+    expect(chatStore.sortedRooms.find((r) => r.roomId === 'dm_blk')?.previewText).toBe('鲍勃最新刷屏正文')
+
+    const directFetchesBeforeBlock = directMsgFetches
     await contactsStore.setBlocked('usr_bob_02', true)
     await flushPromises()
 
-    // 1) Bob 缓存消息从时间线隐藏，Charlie 与 T03 软裁历史不受污染
-    expect(chatStore.activeTimeline.map((i) => i.messageId)).toEqual(['m_0_trimmed', 'm_0b_alice', 'm_2_charlie'])
-    // 2) 会话列表预览收敛为最新可见消息（Charlie），绝不泄露 Bob 正文
-    expect(chatStore.sortedRooms[0].previewText).toBe('查理引用了鲍勃的消息')
-    // 3) V2ChatPane 渲染验证：Bob 气泡隐藏，Charlie 引用栏降级占位且不泄露 Bob 文件名/正文
-    const paneWrapper = mount(V2ChatPane, {
+    expect(directMsgFetches).toBeGreaterThan(directFetchesBeforeBlock)
+    expect(chatStore.activeTimeline.map((i) => i.messageId)).toEqual(['dm_0_trimmed', 'dm_0b_alice', 'dm_2_alice'])
+    expect(chatStore.sortedRooms.find((r) => r.roomId === 'dm_blk')?.previewText).toBe('艾丽斯引用了鲍勃的消息')
+
+    const directPaneWrapper = mount(V2ChatPane, {
       props: {
         room: chatStore.activeRoom,
         timeline: chatStore.activeTimeline,
         hasMore: false,
         loadingHistory: false,
         currentUserId: 'usr_alice_01',
-        blockedUserIds: chatStore.getEffectiveBlockedUserIds('grp_blk')
+        blockedUserIds: chatStore.getEffectiveBlockedUserIds('dm_blk')
       }
     })
-    expect(paneWrapper.find('[data-testid="v2-msg-bubble-m_1_bob"]').exists()).toBe(false)
-    expect(paneWrapper.find('[data-testid="v2-msg-bubble-m_3_bob"]').exists()).toBe(false)
-    expect(paneWrapper.find('[data-testid="v2-msg-bubble-m_2_charlie"]').exists()).toBe(true)
-    const quoteText = paneWrapper.get('[data-testid="v2-msg-quote-m_2_charlie"]').text()
-    expect(quoteText).toContain('引用消息不可见或已裁剪')
-    expect(quoteText).not.toContain('bob_confidential.pdf')
-    expect(quoteText).not.toContain('usr_bob_02')
-    paneWrapper.unmount()
+    expect(directPaneWrapper.find('[data-testid="v2-msg-bubble-dm_1_bob"]').exists()).toBe(false)
+    expect(directPaneWrapper.find('[data-testid="v2-msg-bubble-dm_3_bob"]').exists()).toBe(false)
+    expect(directPaneWrapper.find('[data-testid="v2-msg-bubble-dm_2_alice"]').exists()).toBe(true)
+    const directQuoteText = directPaneWrapper.get('[data-testid="v2-msg-quote-dm_2_alice"]').text()
+    expect(directQuoteText).toContain('引用消息不可见或已裁剪')
+    expect(directQuoteText).not.toContain('bob_confidential.pdf')
+    expect(directQuoteText).not.toContain('usr_bob_02')
+    directPaneWrapper.unmount()
 
-    // 4) T03 不变量：底层本地存储完好保留全部 5 条（含 m0 与被隐藏的 m1/m3），绝未删除
-    const storedAfterBlock = await platform.storage.listRoomMessages({ roomId: 'grp_blk', limit: 50 }, epoch)
+    const storedAfterBlock = await platform.storage.listRoomMessages({ roomId: 'dm_blk', limit: 50 }, epoch)
     expect(storedAfterBlock.map((m) => m.messageId)).toEqual([
-      'm_0_trimmed',
-      'm_0b_alice',
-      'm_1_bob',
-      'm_2_charlie',
-      'm_3_bob'
+      'dm_0_trimmed',
+      'dm_0b_alice',
+      'dm_1_bob',
+      'dm_2_alice',
+      'dm_3_bob'
     ])
 
-    // 5) 解除拉黑 -> 本地缓存与引用预览完整恢复
     await contactsStore.setBlocked('usr_bob_02', false)
     await flushPromises()
     expect(chatStore.activeTimeline.map((i) => i.messageId)).toEqual([
-      'm_0_trimmed',
-      'm_0b_alice',
-      'm_1_bob',
-      'm_2_charlie',
-      'm_3_bob'
+      'dm_0_trimmed',
+      'dm_0b_alice',
+      'dm_1_bob',
+      'dm_2_alice',
+      'dm_3_bob'
     ])
-    expect(chatStore.sortedRooms[0].previewText).toBe('鲍勃最新刷屏正文')
+    expect(chatStore.sortedRooms.find((r) => r.roomId === 'dm_blk')?.previewText).toBe('鲍勃最新刷屏正文')
 
-    // 场景 B：对端 Bob 反向拉黑 Alice（Bob 不在 Alice 的 blockedUserIds 中），收到 WS rooms.changed(USER_BLOCKED)
+    // 场景 C：对端 Bob 反向拉黑 Alice，私聊收到 WS rooms.changed(USER_BLOCKED) / USER_UNBLOCKED
     remoteBlockedByBob = true
-    await chatStore.handleRoomsChanged({ roomId: 'grp_blk', reason: 'USER_BLOCKED' }, epoch)
+    await chatStore.handleRoomsChanged({ roomId: 'dm_blk', reason: 'USER_BLOCKED' }, epoch)
     await flushPromises()
 
     expect(contactsStore.blockedUserIds).toEqual([])
-    expect(chatStore.activeTimeline.map((i) => i.messageId)).toEqual(['m_0_trimmed', 'm_0b_alice', 'm_2_charlie'])
-    expect(chatStore.sortedRooms[0].previewText).toBe('查理引用了鲍勃的消息')
-    // T03 < minServerSeq 的 m_0_trimmed 仍完整可读且未被删除
-    const storedAfterRemoteBlock = await platform.storage.listRoomMessages({ roomId: 'grp_blk', limit: 50 }, epoch)
+    expect(chatStore.activeTimeline.map((i) => i.messageId)).toEqual(['dm_0_trimmed', 'dm_0b_alice', 'dm_2_alice'])
+    expect(chatStore.sortedRooms.find((r) => r.roomId === 'dm_blk')?.previewText).toBe('艾丽斯引用了鲍勃的消息')
+    const storedAfterRemoteBlock = await platform.storage.listRoomMessages({ roomId: 'dm_blk', limit: 50 }, epoch)
     expect(storedAfterRemoteBlock.map((m) => m.messageId)).toEqual([
-      'm_0_trimmed',
-      'm_0b_alice',
-      'm_1_bob',
-      'm_2_charlie',
-      'm_3_bob'
+      'dm_0_trimmed',
+      'dm_0b_alice',
+      'dm_1_bob',
+      'dm_2_alice',
+      'dm_3_bob'
     ])
 
-    // 对端解除拉黑 -> rooms.changed(USER_UNBLOCKED) 恢复全部视图
     remoteBlockedByBob = false
-    await chatStore.handleRoomsChanged({ roomId: 'grp_blk', reason: 'USER_UNBLOCKED' }, epoch)
+    await chatStore.handleRoomsChanged({ roomId: 'dm_blk', reason: 'USER_UNBLOCKED' }, epoch)
     await flushPromises()
     expect(chatStore.activeTimeline.map((i) => i.messageId)).toEqual([
-      'm_0_trimmed',
-      'm_0b_alice',
-      'm_1_bob',
-      'm_2_charlie',
-      'm_3_bob'
+      'dm_0_trimmed',
+      'dm_0b_alice',
+      'dm_1_bob',
+      'dm_2_alice',
+      'dm_3_bob'
     ])
-    expect(chatStore.sortedRooms[0].previewText).toBe('鲍勃最新刷屏正文')
+    expect(chatStore.sortedRooms.find((r) => r.roomId === 'dm_blk')?.previewText).toBe('鲍勃最新刷屏正文')
   })
 
   it('P1-2 & P2-6 UI: V2ChatPane supports cancelling in-flight file download, passes AbortSignal to openOrSaveAttachment, and disables FILE open button on permanent 410', async () => {

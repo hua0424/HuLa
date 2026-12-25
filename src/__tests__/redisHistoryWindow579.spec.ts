@@ -199,21 +199,35 @@ describe('v2 #579 Redis history window (historyStartSeq) adaptation & local hist
     expect(chatStore.activeTimeline).toHaveLength(65)
   })
 
-  it('Scenario 2: partial Redis window (roomLastSeq: 18, historyStartSeq: 16, messages: [16, 18]) hides only 17 while preserving 1..15, 16, 18 and storage', async () => {
+  it('Scenario 2: partial Redis window (roomLastSeq: 18, historyStartSeq: 16, messages: [16, 18]) hides only 17 in DIRECT rooms while skipping GROUP rooms (#616)', async () => {
     const { platform, chatStore } = await loginAlice()
     const epoch = platform.sessionEpoch.current
     const roomId = 'r_partial_16_18'
+    const groupRoomId = 'r_group_partial_16_18'
 
-    const local18 = Array.from({ length: 18 }, (_, i) => {
-      const seq = i + 1
-      const senderId = seq === 17 ? 'usr_bob_02' : seq % 2 === 0 ? 'usr_charlie_03' : 'usr_alice_01'
-      return makeLocalMessage(roomId, seq, senderId, `msg-${seq}`)
-    })
-    await platform.storage.upsertMessages(local18, epoch)
+    const make18 = (rid: string) =>
+      Array.from({ length: 18 }, (_, i) => {
+        const seq = i + 1
+        const senderId = seq === 17 ? 'usr_bob_02' : seq % 2 === 0 ? 'usr_charlie_03' : 'usr_alice_01'
+        return makeLocalMessage(rid, seq, senderId, `msg-${seq}`)
+      })
+    await platform.storage.upsertMessages([...make18(roomId), ...make18(groupRoomId)], epoch)
 
     platform.controls.setHttpHandler(async (req) => {
       if (req.method === 'GET' && req.path === '/api/v2/rooms') {
-        return { items: [makeRoomSummary({ roomId, roomLastSeq: '18', readSeq: '18' })], nextCursor: null }
+        return {
+          items: [
+            makeRoomSummary({
+              roomId,
+              roomType: 'DIRECT',
+              peerUserId: 'usr_bob_02',
+              roomLastSeq: '18',
+              readSeq: '18'
+            }),
+            makeRoomSummary({ roomId: groupRoomId, roomType: 'GROUP', roomLastSeq: '18', readSeq: '18' })
+          ],
+          nextCursor: null
+        }
       }
       if (req.method === 'GET' && req.path === `/api/v2/rooms/${roomId}/messages`) {
         return {
@@ -232,7 +246,25 @@ describe('v2 #579 Redis history window (historyStartSeq) adaptation & local hist
           historyStartSeq: '16'
         } satisfies RoomMessagesPageDto
       }
-      if (req.path.endsWith('/members')) return { roomId, membershipVersion: '1', items: [], nextCursor: null }
+      if (req.method === 'GET' && req.path === `/api/v2/rooms/${groupRoomId}/messages`) {
+        return {
+          roomId: groupRoomId,
+          memberEpoch: '1',
+          membershipVersion: '1',
+          joinAfterSeq: '0',
+          roomLastSeq: '18',
+          readSeq: '18',
+          messages: [
+            makeServerMessage(groupRoomId, 16, 'usr_charlie_03', 'msg-16'),
+            makeServerMessage(groupRoomId, 18, 'usr_charlie_03', 'msg-18')
+          ],
+          activeRuns: [],
+          hasMore: false,
+          historyStartSeq: '16'
+        } satisfies RoomMessagesPageDto
+      }
+      if (req.path.endsWith('/members'))
+        return { roomId: groupRoomId, membershipVersion: '1', items: [], nextCursor: null }
       return {}
     })
 
@@ -262,6 +294,11 @@ describe('v2 #579 Redis history window (historyStartSeq) adaptation & local hist
     ])
     expect(chatStore.getEffectiveBlockedUserIds(roomId)).toEqual(['usr_bob_02'])
     expect(await platform.storage.listRoomMessages({ roomId, limit: 50 }, epoch)).toHaveLength(18)
+
+    // #616: reconcileServerVisibilityWindow skips GROUP rooms so seq 17 stays visible and no hidden sender is recorded
+    await chatStore.selectRoom(groupRoomId)
+    expect(chatStore.activeTimeline.map((m) => m.seq)).toEqual(Array.from({ length: 18 }, (_, i) => String(i + 1)))
+    expect(chatStore.getEffectiveBlockedUserIds(groupRoomId)).toEqual([])
   })
 
   it('Scenario 3: all-filtered contiguous window (roomLastSeq: 18, historyStartSeq: 16, messages: []) hides 16..18, preserves non-blocked 1..15, and recovers on USER_UNBLOCKED / re-return', async () => {
@@ -279,7 +316,18 @@ describe('v2 #579 Redis history window (historyStartSeq) adaptation & local hist
     let serverFiltered = true
     platform.controls.setHttpHandler(async (req) => {
       if (req.method === 'GET' && req.path === '/api/v2/rooms') {
-        return { items: [makeRoomSummary({ roomId, roomLastSeq: '18', readSeq: '18' })], nextCursor: null }
+        return {
+          items: [
+            makeRoomSummary({
+              roomId,
+              roomType: 'DIRECT',
+              peerUserId: 'usr_bob_02',
+              roomLastSeq: '18',
+              readSeq: '18'
+            })
+          ],
+          nextCursor: null
+        }
       }
       if (req.method === 'GET' && req.path === `/api/v2/rooms/${roomId}/messages`) {
         return {
@@ -329,7 +377,18 @@ describe('v2 #579 Redis history window (historyStartSeq) adaptation & local hist
 
     platform.controls.setHttpHandler(async (req) => {
       if (req.method === 'GET' && req.path === '/api/v2/rooms') {
-        return { items: [makeRoomSummary({ roomId, roomLastSeq: '18', readSeq: '18' })], nextCursor: null }
+        return {
+          items: [
+            makeRoomSummary({
+              roomId,
+              roomType: 'DIRECT',
+              peerUserId: 'usr_bob_02',
+              roomLastSeq: '18',
+              readSeq: '18'
+            })
+          ],
+          nextCursor: null
+        }
       }
       if (req.method === 'GET' && req.path === `/api/v2/rooms/${roomId}/messages`) {
         return {
@@ -373,8 +432,20 @@ describe('v2 #579 Redis history window (historyStartSeq) adaptation & local hist
       if (req.method === 'GET' && req.path === '/api/v2/rooms') {
         return {
           items: [
-            makeRoomSummary({ roomId: roomAboveGap, roomLastSeq: '18', readSeq: '18' }),
-            makeRoomSummary({ roomId: roomNullGap, roomLastSeq: '18', readSeq: '18' })
+            makeRoomSummary({
+              roomId: roomAboveGap,
+              roomType: 'DIRECT',
+              peerUserId: 'usr_bob_02',
+              roomLastSeq: '18',
+              readSeq: '18'
+            }),
+            makeRoomSummary({
+              roomId: roomNullGap,
+              roomType: 'DIRECT',
+              peerUserId: 'usr_bob_02',
+              roomLastSeq: '18',
+              readSeq: '18'
+            })
           ],
           nextCursor: null
         }
@@ -493,10 +564,34 @@ describe('v2 #579 Redis history window (historyStartSeq) adaptation & local hist
       if (req.method === 'GET' && req.path === '/api/v2/rooms') {
         return {
           items: [
-            makeRoomSummary({ roomId: room5a, roomLastSeq: '18', readSeq: '18' }),
-            makeRoomSummary({ roomId: room5b, roomLastSeq: '18', readSeq: '18' }),
-            makeRoomSummary({ roomId: room5c, roomLastSeq: '20', readSeq: '20' }),
-            makeRoomSummary({ roomId: room5d, roomLastSeq: '18', readSeq: '18' })
+            makeRoomSummary({
+              roomId: room5a,
+              roomType: 'DIRECT',
+              peerUserId: 'usr_bob_02',
+              roomLastSeq: '18',
+              readSeq: '18'
+            }),
+            makeRoomSummary({
+              roomId: room5b,
+              roomType: 'DIRECT',
+              peerUserId: 'usr_bob_02',
+              roomLastSeq: '18',
+              readSeq: '18'
+            }),
+            makeRoomSummary({
+              roomId: room5c,
+              roomType: 'DIRECT',
+              peerUserId: 'usr_bob_02',
+              roomLastSeq: '20',
+              readSeq: '20'
+            }),
+            makeRoomSummary({
+              roomId: room5d,
+              roomType: 'DIRECT',
+              peerUserId: 'usr_bob_02',
+              roomLastSeq: '18',
+              readSeq: '18'
+            })
           ],
           nextCursor: null
         }
@@ -605,8 +700,20 @@ describe('v2 #579 Redis history window (historyStartSeq) adaptation & local hist
       if (req.method === 'GET' && req.path === '/api/v2/rooms') {
         return {
           items: [
-            makeRoomSummary({ roomId: roomNew, roomLastSeq: '5', readSeq: '5' }),
-            makeRoomSummary({ roomId: roomLegacy, roomLastSeq: '5', readSeq: '5' })
+            makeRoomSummary({
+              roomId: roomNew,
+              roomType: 'DIRECT',
+              peerUserId: 'usr_bob_02',
+              roomLastSeq: '5',
+              readSeq: '5'
+            }),
+            makeRoomSummary({
+              roomId: roomLegacy,
+              roomType: 'DIRECT',
+              peerUserId: 'usr_bob_02',
+              roomLastSeq: '5',
+              readSeq: '5'
+            })
           ],
           nextCursor: null
         }
@@ -685,6 +792,8 @@ describe('v2 #579 Redis history window (historyStartSeq) adaptation & local hist
           items: [
             makeRoomSummary({
               roomId,
+              roomType: 'DIRECT',
+              peerUserId: 'usr_bob_02',
               joinAfterSeq: s91,
               roomLastSeq: s95,
               readSeq: s95
@@ -829,16 +938,20 @@ describe('v2 #579 Redis history window (historyStartSeq) adaptation & local hist
     const persistedRoom = (await platform.storage.listRooms(epoch))[0]
     expect(persistedRoom.previewJson ?? '').not.toContain('STALE-OLD-PREVIEW-TEXT')
 
-    // 2) 绝不删除本地已保存消息（joinAfterSeq=1 之后的 2..4 完好保留），绝不误推断 usr_bob_02 被屏蔽
+    // 2) 绝不删除本地已保存消息（joinAfterSeq=1 之后的 2..4 完好保留），绝不误推断 usr_bob_02 被屏蔽；群聊不受 user_block 过滤 (#616)
     const storedBeforeOpen = await platform.storage.listRoomMessages({ roomId, limit: 50 }, epoch)
     expect(storedBeforeOpen.map((m) => m.seq)).toEqual(['2', '3', '4'])
     expect(contactsStore.blockedUserIds).toEqual(['usr_charlie_03'])
-    expect(chatStore.getEffectiveBlockedUserIds(roomId)).toEqual(['usr_charlie_03'])
+    expect(chatStore.getEffectiveBlockedUserIds(roomId)).toEqual([])
 
-    // 3) 打开房间后，仅按当前权限（joinAfterSeq=1）与当前屏蔽状态（usr_charlie_03）过滤展示本地记录
+    // 3) 打开群聊后，仅按 joinAfterSeq=1 过滤展示本地记录（被拉黑的 usr_charlie_03 群消息保持可见）
     await chatStore.selectRoom(roomId)
-    expect(chatStore.activeTimeline.map((m) => m.seq)).toEqual(['2', '4'])
-    expect(chatStore.activeTimeline.map((m) => m.text)).toEqual(['alice-visible-2', 'STALE-OLD-PREVIEW-TEXT'])
+    expect(chatStore.activeTimeline.map((m) => m.seq)).toEqual(['2', '3', '4'])
+    expect(chatStore.activeTimeline.map((m) => m.text)).toEqual([
+      'alice-visible-2',
+      'charlie-blocked-3',
+      'STALE-OLD-PREVIEW-TEXT'
+    ])
   })
 
   it('Scenario 9: 24h send retry HTTP 200 { receipt, message: null, deliveries: [] } followed by empty Redis GET /messages keeps local committed message visible', async () => {
@@ -1108,8 +1221,22 @@ describe('v2 #579 Redis history window (historyStartSeq) adaptation & local hist
       if (req.method === 'GET' && req.path === '/api/v2/rooms') {
         return {
           items: [
-            makeRoomSummary({ roomId: roomInvalid, joinAfterSeq: '10', roomLastSeq: '13', readSeq: '13' }),
-            makeRoomSummary({ roomId: roomJoinBound, joinAfterSeq: '18', roomLastSeq: '18', readSeq: '18' })
+            makeRoomSummary({
+              roomId: roomInvalid,
+              roomType: 'DIRECT',
+              peerUserId: 'usr_bob_02',
+              joinAfterSeq: '10',
+              roomLastSeq: '13',
+              readSeq: '13'
+            }),
+            makeRoomSummary({
+              roomId: roomJoinBound,
+              roomType: 'DIRECT',
+              peerUserId: 'usr_bob_02',
+              joinAfterSeq: '18',
+              roomLastSeq: '18',
+              readSeq: '18'
+            })
           ],
           nextCursor: null
         }

@@ -597,8 +597,9 @@ export const useV2ContactsStore = defineStore(
       const chatStore = useV2ChatStore()
       chatStore.onBlockStateChanged(userId, blocked)
       const activeId = chatStore.activeRoomId
+      const activeRoom = activeId ? chatStore.roomsById[activeId] : undefined
       const tasks: Array<Promise<unknown>> = [refreshNotifications(epoch), chatStore.syncRooms(epoch)]
-      if (activeId && chatStore.roomsById[activeId]) {
+      if (activeId && activeRoom && activeRoom.roomType !== 'GROUP') {
         tasks.push(chatStore.loadRoomMessagesPage(activeId, { limit: 50, expectedEpoch: epoch }))
       }
       void Promise.allSettled(tasks)
