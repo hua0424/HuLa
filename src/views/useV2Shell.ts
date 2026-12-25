@@ -6,7 +6,7 @@ import { useV2BotStore } from '@/core/stores/bot'
 import { useV2ChatStore } from '@/core/stores/chat'
 import { useV2ContactsStore } from '@/core/stores/contacts'
 import { useV2SessionStore } from '@/core/stores/session'
-import { formatBotShareAuthError } from '@/core/types'
+import { formatBotShareAuthError, formatGroupMuteOrPermissionError } from '@/core/types'
 import type { PublicUser } from '@/platform/contracts/auth'
 import type { PickedFile } from '@/platform/contracts/file'
 import { SessionEpochStaleError, V2HttpError } from '@/platform/contracts/http'
@@ -256,6 +256,8 @@ export function useV2Shell() {
 
   const formatSendError = (error: unknown): string => {
     if (error instanceof V2HttpError && error.status === 403) {
+      const groupMuteError = formatGroupMuteOrPermissionError(error.code)
+      if (groupMuteError) return groupMuteError
       const authError = formatBotShareAuthError(error.code, error.message)
       if (authError) return authError
     }
@@ -268,12 +270,23 @@ export function useV2Shell() {
     return error instanceof Error ? error.message : String(error)
   }
 
+  const syncRoomsIfUserMutedError = (error: unknown) => {
+    if (
+      error instanceof V2HttpError &&
+      error.status === 403 &&
+      (error.code === 'ROOM_MUTED' || error.code === 'MEMBER_MUTED')
+    ) {
+      void chatStore.syncRooms().catch(() => {})
+    }
+  }
+
   const handleSend = async (text: string, meta?: { inReplyTo?: string | null; mentions?: string[] }) => {
     if (!chatStore.activeRoomId) return
     sendError.value = null
     try {
       await chatStore.sendTextMessage(chatStore.activeRoomId, text, meta)
     } catch (error) {
+      syncRoomsIfUserMutedError(error)
       sendError.value = formatSendError(error)
     }
   }
@@ -343,6 +356,7 @@ export function useV2Shell() {
       })
     } catch (error) {
       if (error instanceof Error && error.name === 'AbortError') return
+      syncRoomsIfUserMutedError(error)
       sendError.value = formatSendError(error)
     }
   }

@@ -336,7 +336,7 @@
                     <span>引用回复</span>
                   </button>
                   <button
-                    v-if="item.messageId && !isBotDirectOff"
+                    v-if="item.messageId && !isBotDirectOff && !currentMuteState.blocked"
                     type="button"
                     class="inline-flex items-center gap-5px px-10px py-4px rounded-6px bg-v2-active text-v2-ai-ink border-0 text-12px font-500 hover:bg-v2-ai-border cursor-pointer transition-colors"
                     :data-testid="`v2-ai-followup-${item.messageId}`"
@@ -820,16 +820,25 @@
           当前策略已暂停向 Bot 发送新消息，仍可查看历史消息与既有附件。
         </div>
 
+        <div
+          v-else-if="currentMuteState.blocked"
+          class="px-12px py-8px rounded-8px bg-v2-warn-bg text-v2-warn text-12px border border-solid border-v2-warn-border"
+          data-testid="v2-chat-mute-banner">
+          {{ muteBannerText }}
+        </div>
+
         <!-- 统一圆角输入框卡片（12px 圆角，#FFFFFF，1px #E4E9F0，聚焦 #2563EB + 柔光环） -->
         <div
           v-if="!isBotDirectOff"
-          class="v2-composer-box rounded-12px border border-solid border-v2-border bg-v2-canvas transition-all">
+          class="v2-composer-box rounded-12px border border-solid border-v2-border bg-v2-canvas transition-all"
+          :class="currentMuteState.blocked ? 'opacity-70' : ''">
           <textarea
             ref="composerInputRef"
             v-model="draft"
             rows="2"
-            class="w-full px-14px pt-12px pb-4px bg-transparent border-0 resize-none text-14px leading-normal text-v2-ink placeholder:text-v2-muted box-border outline-none"
+            class="w-full px-14px pt-12px pb-4px bg-transparent border-0 resize-none text-14px leading-normal text-v2-ink placeholder:text-v2-muted box-border outline-none disabled:cursor-not-allowed"
             :placeholder="composerPlaceholder"
+            :disabled="currentMuteState.blocked"
             data-testid="v2-composer-input"
             aria-label="消息输入框"
             @compositionstart="imeGuard.onCompositionStart()"
@@ -840,32 +849,35 @@
             <!-- 左侧简洁图标工具栏（仅保留附件、图片、@提及；严禁 `/` 斜杠占位按钮） -->
             <div class="flex items-center gap-4px">
               <button
-                v-if="canUploadAttachment"
+                v-if="canShowAttachmentButtons"
                 type="button"
-                class="w-32px h-32px rounded-8px border-0 bg-transparent text-v2-muted hover:bg-v2-sidebar hover:text-v2-ink flex items-center justify-center cursor-pointer transition-colors"
+                class="w-32px h-32px rounded-8px border-0 bg-transparent text-v2-muted hover:bg-v2-sidebar hover:text-v2-ink flex items-center justify-center cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
                 data-testid="v2-composer-pick-file"
                 aria-label="发送文件"
                 title="上传文件"
+                :disabled="currentMuteState.blocked"
                 @click="pickAndUpload('file')">
                 <Paperclip :size="16" />
               </button>
               <button
-                v-if="canUploadAttachment"
+                v-if="canShowAttachmentButtons"
                 type="button"
-                class="w-32px h-32px rounded-8px border-0 bg-transparent text-v2-muted hover:bg-v2-sidebar hover:text-v2-ink flex items-center justify-center cursor-pointer transition-colors"
+                class="w-32px h-32px rounded-8px border-0 bg-transparent text-v2-muted hover:bg-v2-sidebar hover:text-v2-ink flex items-center justify-center cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
                 data-testid="v2-composer-pick-image"
                 aria-label="发送图片"
                 title="发送图片"
+                :disabled="currentMuteState.blocked"
                 @click="pickAndUpload('image')">
                 <ImageIcon :size="16" />
               </button>
               <button
                 v-if="room.roomType === 'GROUP'"
                 type="button"
-                class="w-32px h-32px rounded-8px border-0 bg-transparent text-v2-muted hover:bg-v2-sidebar hover:text-v2-ink flex items-center justify-center cursor-pointer transition-colors"
+                class="w-32px h-32px rounded-8px border-0 bg-transparent text-v2-muted hover:bg-v2-sidebar hover:text-v2-ink flex items-center justify-center cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
                 data-testid="v2-mention-toggle"
                 aria-label="选择群成员提及"
                 title="提及群成员"
+                :disabled="currentMuteState.blocked"
                 @click="showMentionPicker = !showMentionPicker">
                 <AtSign :size="16" />
               </button>
@@ -877,7 +889,7 @@
               class="inline-flex items-center gap-6px px-14px py-6px rounded-8px bg-v2-accent hover:bg-v2-accent-hover text-white border-0 text-13px font-600 cursor-pointer shrink-0 disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
               data-testid="v2-composer-send"
               aria-label="发送消息"
-              :disabled="!draft.trim()"
+              :disabled="currentMuteState.blocked || !draft.trim()"
               @click="submitDraft">
               <span>发送</span>
               <Send :size="14" />
@@ -919,6 +931,7 @@ import { resolveAvatarDisplayUrl } from '@/core/api'
 import { ensurePermissionOnGesture } from '@/core/botTerminalNotifier'
 import { copyTextToClipboard } from '@/core/clipboard'
 import { getV2CoreContext } from '@/core/context'
+import { deriveCurrentUserMuteState, formatMuteUntilLabel, resolveMyGroupRole } from '@/core/groupPermissions'
 import { createImeComposerGuard } from '@/core/ime'
 import { renderSafeBotMarkdown } from '@/core/markdown'
 import { isSeqAfterJoinBoundary, resolveQuotedMessagePreview } from '@/core/seq'
@@ -937,10 +950,12 @@ import {
   BOT_PRIVATE_ERROR_MESSAGE,
   type BotMode,
   formatBotShareAuthError,
+  formatGroupMuteOrPermissionError,
   isAttachmentMessageBody,
   isBotAccount,
   isBotRefreshableTask,
   isNonRetryableBotAuthErrorCode,
+  isNonRetryableGroupMuteErrorCode,
   normalizeMentions,
   type RoomMemberDto,
   resolveRoomDisplayName,
@@ -1204,8 +1219,25 @@ const isDirectBotRoom = computed(() => {
   return isPositiveBotUser(props.room.peerUserId, props.room.peerUser)
 })
 
+const myGroupRole = computed(() => resolveMyGroupRole(props.room, props.currentUserId, props.members))
+const currentMuteState = computed(() =>
+  deriveCurrentUserMuteState(props.room, myGroupRole.value, props.nowMs ?? Date.now())
+)
+const muteBannerText = computed(() => {
+  const state = currentMuteState.value
+  if (!state.blocked) return ''
+  if (state.reason === 'MEMBER_MUTED') {
+    if (state.isPermanent) {
+      return '你已被禁言（永久禁言），暂无法发言或上传文件'
+    }
+    return `你已被禁言（至 ${formatMuteUntilLabel(state.until, false)}），暂无法发言或上传文件`
+  }
+  return '当前已开启全员禁言，仅群主和管理员可发言或上传文件'
+})
+
 const isBotDirectOff = computed(() => isDirectBotRoom.value && effectiveBotMode.value === 'OFF')
-const canUploadAttachment = computed(() => !(isDirectBotRoom.value && effectiveBotMode.value !== 'ALL'))
+const canShowAttachmentButtons = computed(() => !(isDirectBotRoom.value && effectiveBotMode.value !== 'ALL'))
+const canUploadAttachment = computed(() => canShowAttachmentButtons.value && !currentMuteState.value.blocked)
 
 const headerMetaBadge = computed<string | null>(() => {
   if (!props.room) return null
@@ -1376,7 +1408,7 @@ const handleCopyText = async (key: string, text: string) => {
 }
 
 const handleContinueFollowup = (item: V2TimelineItem) => {
-  if (isBotDirectOff.value) return
+  if (isBotDirectOff.value || currentMuteState.value.blocked) return
   selectReplyTarget(item)
   if (
     props.room?.roomType === 'GROUP' &&
@@ -1422,11 +1454,14 @@ const isRetryableOutboxError = (errorCode: string | null): boolean => {
     errorCode !== 'ATTACHMENT_ALREADY_BOUND' &&
     errorCode !== 'ATTACHMENT_EXPIRED' &&
     errorCode !== 'USER_NOT_FOUND' &&
-    !isNonRetryableBotAuthErrorCode(errorCode)
+    !isNonRetryableBotAuthErrorCode(errorCode) &&
+    !isNonRetryableGroupMuteErrorCode(errorCode)
   )
 }
 
 const formatOutboxError = (errorCode: string | null): string => {
+  const groupMuteError = formatGroupMuteOrPermissionError(errorCode)
+  if (groupMuteError) return groupMuteError
   if (errorCode === 'BOT_POLICY_DENIED' || errorCode === 'AICLAW_POLICY_DENIED') return BOT_POLICY_DENIED_FALLBACK
   if (errorCode === 'BOT_PRIVATE') return BOT_PRIVATE_ERROR_MESSAGE
   if (errorCode === 'BOT_NOT_FRIEND') return BOT_NOT_FRIEND_ERROR_MESSAGE
@@ -1765,6 +1800,9 @@ const removeMention = (userId: string) => {
 }
 
 const getDirectAttachmentBlockedError = (): string => {
+  if (currentMuteState.value.blocked) {
+    return muteBannerText.value
+  }
   return isBotDirectOff.value
     ? '当前策略已暂停向 Bot 发送消息或附件（BOT_POLICY_DENIED）'
     : '当前策略仅支持向 Bot 发送文本消息，暂不支持上传图片或文件（BOT_POLICY_DENIED）'
@@ -1788,6 +1826,8 @@ const maybeRequestBotNotifyPermission = (mentions?: string[]) => {
 
 const formatLocalUploadError = (error: unknown): string => {
   if (error instanceof V2HttpError && error.status === 403) {
+    const groupMuteError = formatGroupMuteOrPermissionError(error.code)
+    if (groupMuteError) return groupMuteError
     const authError = formatBotShareAuthError(error.code, error.message)
     if (authError) return authError
   }
@@ -1870,7 +1910,7 @@ const handleDropFiles = (event: DragEvent) => {
 }
 
 const submitDraft = () => {
-  if (isBotDirectOff.value) return
+  if (isBotDirectOff.value || currentMuteState.value.blocked) return
   const text = draft.value
   if (!text.trim()) return
   const inReplyTo = activeReplyTarget.value?.messageId ?? undefined

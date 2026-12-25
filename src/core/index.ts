@@ -1,6 +1,7 @@
 export * from '@/core/api'
 export * from '@/core/clipboard'
 export * from '@/core/context'
+export * from '@/core/groupPermissions'
 export * from '@/core/m1Evidence'
 export * from '@/core/markdown'
 export * from '@/core/notificationFormat'
