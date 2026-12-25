@@ -25,10 +25,9 @@
             </span>
           </span>
           <span class="text-11px text-#b45309">关闭后无法再次查看明文，如遗失请轮换密钥。</span>
-          <div class="inline-flex items-center gap-6px px-8px py-4px rounded-6px bg-v2-canvas border border-solid border-v2-warn-border">
-            <code
-              class="font-v2-mono text-11px text-v2-ink break-all select-all"
-              data-testid="v2-host-secret-value">
+          <div
+            class="inline-flex items-center gap-6px px-8px py-4px rounded-6px bg-v2-canvas border border-solid border-v2-warn-border">
+            <code class="font-v2-mono text-11px text-v2-ink break-all select-all" data-testid="v2-host-secret-value">
               {{ botStore.lastIssuedHostSecret.hostSecret }}
             </code>
             <button
@@ -169,10 +168,7 @@
                   class="inline-flex items-center gap-4px px-7px py-2px rounded-full text-11px font-500"
                   :class="host.online ? 'bg-#ecfdf5 text-#047857' : 'bg-v2-rail text-v2-muted'"
                   :data-testid="`v2-host-online-${host.hostId}`">
-                  <span
-                    v-if="host.online"
-                    class="w-6px h-6px rounded-full bg-v2-online shrink-0"
-                    aria-hidden="true" />
+                  <span v-if="host.online" class="w-6px h-6px rounded-full bg-v2-online shrink-0" aria-hidden="true" />
                   <span>{{ host.online ? '在线' : '离线' }}</span>
                 </span>
                 <span
@@ -347,7 +343,8 @@
 
         <template v-else>
           <!-- 选中 Host 顶部标题与主操作栏 -->
-          <header class="flex items-center justify-between gap-12px flex-wrap border-b border-solid border-v2-border pb-14px">
+          <header
+            class="flex items-center justify-between gap-12px flex-wrap border-b border-solid border-v2-border pb-14px">
             <div class="min-w-0">
               <div class="flex items-center gap-10px flex-wrap">
                 <h2 class="text-18px font-700 m-0 text-v2-ink truncate" data-testid="v2-selected-host-title">
@@ -490,10 +487,43 @@
                     </div>
 
                     <div
-                      v-if="bot.persona"
+                      v-if="bot.description?.trim()"
                       class="text-13px text-v2-muted mt-8px leading-relaxed line-clamp-2 break-words"
-                      :data-testid="`v2-bot-persona-${bot.botId}`">
-                      {{ bot.persona }}
+                      :data-testid="`v2-bot-description-${bot.botId}`">
+                      {{ bot.description.trim() }}
+                    </div>
+
+                    <!-- 3 档共享策略（卡片直选，单击立即 PATCH，无确认框） -->
+                    <div class="flex items-center gap-8px flex-wrap mt-10px" @click.stop>
+                      <span class="text-11px text-v2-muted">共享策略</span>
+                      <div
+                        class="inline-flex items-center rounded-8px border border-solid border-v2-border bg-v2-sidebar p-2px gap-2px"
+                        role="group"
+                        :aria-label="`${bot.displayName} 共享策略`"
+                        :data-testid="`v2-bot-share-policy-${bot.botId}`">
+                        <button
+                          v-for="opt in sharePolicyOptions"
+                          :key="opt.value"
+                          type="button"
+                          class="px-8px py-3px rounded-6px border-0 text-11px cursor-pointer transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                          :class="
+                            normalizeBotSharePolicy(bot.sharePolicy) === opt.value
+                              ? 'bg-v2-canvas text-v2-accent font-600 shadow-[0_1px_2px_rgba(15,23,42,0.06)]'
+                              : 'bg-transparent text-v2-muted hover:text-v2-ink'
+                          "
+                          :aria-pressed="normalizeBotSharePolicy(bot.sharePolicy) === opt.value"
+                          :data-testid="`v2-bot-share-policy-${bot.botId}-${opt.value}`"
+                          :disabled="Boolean(updatingSharePolicyByBotId[bot.botId])"
+                          @click="handleSelectSharePolicy(bot, opt.value)">
+                          {{ opt.label }}
+                        </button>
+                      </div>
+                      <span
+                        v-if="sharePolicyErrorByBotId[bot.botId]"
+                        class="text-11px text-v2-danger break-words"
+                        :data-testid="`v2-bot-share-policy-error-${bot.botId}`">
+                        {{ sharePolicyErrorByBotId[bot.botId] }}
+                      </span>
                     </div>
                   </div>
                 </div>
@@ -526,6 +556,14 @@
                     </button>
                   </template>
 
+                  <button
+                    type="button"
+                    class="px-11px py-6px rounded-8px border border-solid border-v2-border bg-v2-canvas hover:border-v2-accent text-12px text-v2-ink cursor-pointer transition-colors"
+                    :data-testid="`v2-bot-access-${bot.botId}`"
+                    aria-label="共享管理"
+                    @click="openBotAccess(bot)">
+                    共享管理
+                  </button>
                   <button
                     type="button"
                     class="px-11px py-6px rounded-8px border border-solid border-v2-border bg-v2-canvas hover:border-v2-accent text-12px text-v2-ink cursor-pointer transition-colors"
@@ -626,7 +664,8 @@
         data-testid="v2-bot-form"
         @submit.prevent="requestSubmitBotForm">
         <!-- 抽屉顶栏 -->
-        <header class="px-20px py-16px border-b border-solid border-v2-border flex items-start justify-between gap-10px shrink-0">
+        <header
+          class="px-20px py-16px border-b border-solid border-v2-border flex items-start justify-between gap-10px shrink-0">
           <div class="min-w-0">
             <div class="flex items-center gap-8px">
               <h3 class="text-16px font-700 m-0 text-v2-ink">
@@ -759,9 +798,7 @@
               data-testid="v2-bot-framework-switch-confirm">
               <div class="flex items-start gap-8px text-12px text-#92400e leading-normal">
                 <AlertTriangle :size="15" class="text-v2-warn shrink-0 mt-2px" />
-                <span>
-                  切换框架将清空该 Bot 的上下文历史并重新开始（不会删除工作目录文件或聊天记录），是否继续？
-                </span>
+                <span>切换框架将清空该 Bot 的上下文历史并重新开始（不会删除工作目录文件或聊天记录），是否继续？</span>
               </div>
               <div class="flex items-center gap-8px">
                 <button
@@ -859,19 +896,50 @@
           </div>
 
           <label class="flex flex-col gap-6px text-12px font-600 text-v2-ink">
-            <span>人设与系统提示词（Persona）</span>
+            <span>共享策略（Share Policy）</span>
+            <select
+              v-model="formSharePolicy"
+              class="v2-search-input rounded-8px border border-solid border-v2-border bg-v2-canvas px-10px py-8px text-13px text-v2-ink outline-none"
+              data-testid="v2-bot-form-share-policy"
+              aria-label="Bot 共享策略">
+              <option value="PRIVATE">私有（仅主人可用）</option>
+              <option value="APPROVAL">需审批（外部好友与入群需主人审批）</option>
+              <option value="PUBLIC">公开（外部可直接加好友与拉群）</option>
+            </select>
+          </label>
+
+          <label class="flex flex-col gap-6px text-12px font-600 text-v2-ink">
+            <div class="flex items-center justify-between gap-8px">
+              <span>公开简介（对外展示，最多 256 字）</span>
+              <span class="font-v2-mono text-11px font-400 text-v2-muted">
+                {{ Array.from(formDescription).length }}/256
+              </span>
+            </div>
+            <textarea
+              v-model="formDescription"
+              rows="2"
+              maxlength="256"
+              class="v2-search-input rounded-8px border border-solid border-v2-border bg-v2-canvas p-10px text-13px leading-normal text-v2-ink resize-y box-border outline-none"
+              placeholder="对外展示的能力摘要（搜索结果、名片、群成员可见；留空不展示）"
+              data-testid="v2-bot-form-description"
+              aria-label="Bot 公开简介" />
+          </label>
+
+          <label class="flex flex-col gap-6px text-12px font-600 text-v2-ink">
+            <span>私密人设与系统提示词（Persona，仅主人可见）</span>
             <textarea
               v-model="formPersona"
               rows="4"
               class="v2-search-input rounded-8px border border-solid border-v2-border bg-v2-canvas p-10px text-13px leading-normal text-v2-ink resize-y box-border outline-none"
-              placeholder="输入角色设定、回复风格或约束..."
+              placeholder="输入角色设定、回复风格或约束（绝不对外展示）..."
               data-testid="v2-bot-form-persona"
               aria-label="Bot 人设配置" />
           </label>
         </div>
 
         <!-- 抽屉底部操作栏 -->
-        <footer class="px-20px py-14px border-t border-solid border-v2-border bg-v2-canvas flex items-center justify-end gap-8px shrink-0">
+        <footer
+          class="px-20px py-14px border-t border-solid border-v2-border bg-v2-canvas flex items-center justify-end gap-8px shrink-0">
           <button
             type="button"
             class="px-14px py-7px rounded-8px border border-solid border-v2-border bg-v2-canvas text-13px text-v2-ink hover:bg-v2-sidebar cursor-pointer"
@@ -893,6 +961,163 @@
       </form>
     </div>
 
+    <!-- 500px 右侧浮层抽屉：Bot 共享管理（停用 Bot 亦可查看并撤权，无确认弹窗） -->
+    <div
+      v-if="botStore.accessBotId"
+      class="absolute inset-0 z-30 bg-[rgba(15,23,42,0.20)] flex justify-end"
+      data-testid="v2-bot-access-backdrop"
+      @click.self="closeBotAccess">
+      <aside
+        class="w-500px max-w-full h-full bg-v2-canvas border-l border-solid border-v2-border shadow-[0_12px_32px_rgba(15,23,42,0.08)] flex flex-col box-border"
+        data-testid="v2-bot-access-panel">
+        <header
+          class="px-20px py-16px border-b border-solid border-v2-border flex items-start justify-between gap-10px shrink-0">
+          <div class="min-w-0">
+            <h3 class="text-16px font-700 m-0 text-v2-ink truncate">共享管理（{{ accessBotLabel }}）</h3>
+            <div class="text-11px text-v2-muted mt-3px">
+              查看并即时撤销该 Bot 的外部好友与已加入群聊权限（停用状态亦可操作）。
+            </div>
+          </div>
+          <div class="flex items-center gap-6px shrink-0">
+            <button
+              type="button"
+              class="inline-flex items-center gap-4px px-9px py-5px rounded-8px border border-solid border-v2-border bg-v2-canvas text-12px text-v2-muted hover:text-v2-ink cursor-pointer disabled:opacity-50"
+              data-testid="v2-bot-access-refresh"
+              aria-label="刷新共享管理列表"
+              :disabled="botStore.loadingBotAccess"
+              @click="refreshBotAccess">
+              <RefreshCw :size="12" />
+              <span>刷新</span>
+            </button>
+            <button
+              type="button"
+              class="w-30px h-30px rounded-8px border-0 bg-transparent text-v2-muted hover:bg-v2-sidebar hover:text-v2-ink flex items-center justify-center cursor-pointer"
+              data-testid="v2-bot-access-close"
+              aria-label="关闭共享管理"
+              @click="closeBotAccess">
+              <X :size="16" />
+            </button>
+          </div>
+        </header>
+
+        <div class="v2-scroll flex-1 overflow-y-auto px-20px py-16px flex flex-col gap-16px">
+          <div
+            v-if="accessActionError || botStore.botAccessError"
+            class="px-10px py-8px rounded-8px bg-#fef2f2 border border-solid border-#fecaca text-v2-danger text-12px"
+            data-testid="v2-bot-access-error">
+            {{ accessActionError || botStore.botAccessError }}
+          </div>
+
+          <div
+            v-if="botStore.loadingBotAccess && !botStore.botAccess"
+            class="py-24px text-center text-12px text-v2-muted"
+            data-testid="v2-bot-access-loading">
+            正在加载共享权限清单...
+          </div>
+
+          <template v-else-if="botStore.botAccess">
+            <!-- 外部好友区 -->
+            <div class="flex flex-col gap-8px" data-testid="v2-bot-access-friends">
+              <div class="text-12px font-600 text-v2-muted">外部好友（{{ botStore.botAccess.friends.length }}）</div>
+              <div
+                v-if="botStore.botAccess.friends.length === 0"
+                class="text-12px text-v2-muted px-10px py-10px rounded-8px bg-v2-sidebar border border-solid border-v2-border"
+                data-testid="v2-bot-access-friends-empty">
+                暂无外部好友
+              </div>
+              <ul v-else class="m-0 p-0 list-none flex flex-col gap-8px">
+                <li
+                  v-for="friend in botStore.botAccess.friends"
+                  :key="friend.user.id"
+                  class="flex items-start justify-between gap-10px p-10px rounded-10px bg-v2-sidebar border border-solid border-v2-border"
+                  :data-testid="`v2-bot-access-friend-${friend.user.id}`">
+                  <div class="flex items-start gap-10px min-w-0 flex-1">
+                    <div
+                      class="w-34px h-34px rounded-8px bg-v2-active text-v2-ai-ink flex items-center justify-center overflow-hidden text-13px font-600 shrink-0">
+                      <img
+                        v-if="resolveBotAvatar(friend.user.avatarUrl)"
+                        :src="resolveBotAvatar(friend.user.avatarUrl)!"
+                        :alt="friend.user.displayName"
+                        class="w-full h-full object-cover"
+                        :data-testid="`v2-bot-access-friend-avatar-${friend.user.id}`" />
+                      <span v-else>{{ (friend.user.displayName || friend.user.id).slice(0, 1).toUpperCase() }}</span>
+                    </div>
+                    <div class="min-w-0 flex-1">
+                      <div class="text-13px font-600 text-v2-ink truncate">{{ friend.user.displayName }}</div>
+                      <div class="font-v2-mono text-11px text-v2-muted truncate">{{ friend.user.id }}</div>
+                      <div
+                        v-if="friend.user.description?.trim()"
+                        class="text-11px text-v2-muted mt-2px break-words"
+                        :data-testid="`v2-bot-access-friend-desc-${friend.user.id}`">
+                        {{ friend.user.description.trim() }}
+                      </div>
+                      <div class="font-v2-mono text-10px text-v2-muted mt-2px">{{ friend.createdAt }}</div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    class="px-10px py-5px rounded-8px border border-solid border-#fecaca bg-v2-canvas text-v2-danger hover:bg-#fef2f2 text-12px cursor-pointer shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
+                    :data-testid="`v2-bot-access-remove-friend-${friend.user.id}`"
+                    aria-label="解除好友"
+                    :disabled="isRevokingFriend(botStore.accessBotId, friend.user.id)"
+                    @click="handleRemoveBotFriend(botStore.accessBotId, friend.user.id)">
+                    {{ isRevokingFriend(botStore.accessBotId, friend.user.id) ? '处理中...' : '解除好友' }}
+                  </button>
+                </li>
+              </ul>
+            </div>
+
+            <!-- 已加入群聊区 -->
+            <div
+              class="border-t border-solid border-v2-border pt-14px flex flex-col gap-8px"
+              data-testid="v2-bot-access-groups">
+              <div class="text-12px font-600 text-v2-muted">已加入群聊（{{ botStore.botAccess.groups.length }}）</div>
+              <div
+                v-if="botStore.botAccess.groups.length === 0"
+                class="text-12px text-v2-muted px-10px py-10px rounded-8px bg-v2-sidebar border border-solid border-v2-border"
+                data-testid="v2-bot-access-groups-empty">
+                暂未加入任何群聊
+              </div>
+              <ul v-else class="m-0 p-0 list-none flex flex-col gap-8px">
+                <li
+                  v-for="group in botStore.botAccess.groups"
+                  :key="group.roomId"
+                  class="flex items-start justify-between gap-10px p-10px rounded-10px bg-v2-sidebar border border-solid border-v2-border"
+                  :data-testid="`v2-bot-access-group-${group.roomId}`">
+                  <div class="flex items-start gap-10px min-w-0 flex-1">
+                    <div
+                      class="w-34px h-34px rounded-8px bg-v2-active text-v2-accent flex items-center justify-center overflow-hidden text-13px font-600 shrink-0">
+                      <img
+                        v-if="resolveBotAvatar(group.avatarUrl)"
+                        :src="resolveBotAvatar(group.avatarUrl)!"
+                        :alt="group.name || group.roomId"
+                        class="w-full h-full object-cover"
+                        :data-testid="`v2-bot-access-group-avatar-${group.roomId}`" />
+                      <span v-else>#</span>
+                    </div>
+                    <div class="min-w-0 flex-1">
+                      <div class="text-13px font-600 text-v2-ink truncate">{{ group.name || group.roomId }}</div>
+                      <div class="font-v2-mono text-11px text-v2-muted truncate">{{ group.roomId }}</div>
+                      <div class="font-v2-mono text-10px text-v2-muted mt-2px">{{ group.joinedAt }}</div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    class="px-10px py-5px rounded-8px border border-solid border-#fecaca bg-v2-canvas text-v2-danger hover:bg-#fef2f2 text-12px cursor-pointer shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
+                    :data-testid="`v2-bot-access-remove-group-${group.roomId}`"
+                    aria-label="移出群"
+                    :disabled="isRevokingGroup(botStore.accessBotId, group.roomId)"
+                    @click="handleRemoveBotFromGroup(botStore.accessBotId, group.roomId)">
+                    {{ isRevokingGroup(botStore.accessBotId, group.roomId) ? '处理中...' : '移出群' }}
+                  </button>
+                </li>
+              </ul>
+            </div>
+          </template>
+        </div>
+      </aside>
+    </div>
+
     <!-- 500px 右侧浮层抽屉：主人在线只读执行历史（纯内存，不落盘，绝不挤压列表） -->
     <div
       v-if="botStore.historyBotId"
@@ -902,7 +1127,8 @@
       <aside
         class="w-500px max-w-full h-full bg-v2-canvas border-l border-solid border-v2-border shadow-[0_12px_32px_rgba(15,23,42,0.08)] flex flex-col box-border"
         data-testid="v2-bot-history-panel">
-        <header class="px-20px py-16px border-b border-solid border-v2-border flex items-start justify-between gap-10px shrink-0">
+        <header
+          class="px-20px py-16px border-b border-solid border-v2-border flex items-start justify-between gap-10px shrink-0">
           <div class="min-w-0">
             <h3 class="text-16px font-700 m-0 text-v2-ink truncate">执行历史（{{ historyBotLabel }}）</h3>
             <div class="text-11px text-v2-muted mt-3px">
@@ -1074,7 +1300,14 @@ import {
 } from '@/core/stores/bot'
 import { useV2ContactsStore } from '@/core/stores/contacts'
 import { useV2SessionStore } from '@/core/stores/session'
-import type { BotDetail, FrameworkModelDto, HostFrameworkDto, HostSummary } from '@/core/types'
+import {
+  type BotDetail,
+  type BotSharePolicy,
+  type FrameworkModelDto,
+  type HostFrameworkDto,
+  type HostSummary,
+  normalizeBotSharePolicy
+} from '@/core/types'
 import { MAX_AVATAR_BYTES, type PickedFile } from '@/platform/contracts/file'
 import { SessionEpochStaleError } from '@/platform/contracts/http'
 
@@ -1120,17 +1353,30 @@ const submitting = ref(false)
 const busyBotId = ref<string | null>(null)
 const addingFriendId = ref<string | null>(null)
 const confirmDeleteBotId = ref<string | null>(null)
+const updatingSharePolicyByBotId = ref<Record<string, boolean>>({})
+const sharePolicyErrorByBotId = ref<Record<string, string>>({})
+const accessActionError = ref<string | null>(null)
+
+const sharePolicyOptions: Array<{ value: BotSharePolicy; label: string }> = [
+  { value: 'PRIVATE', label: '私有' },
+  { value: 'APPROVAL', label: '需审批' },
+  { value: 'PUBLIC', label: '公开' }
+]
 
 const formMode = ref<'create' | 'edit' | null>(null)
 const editingBotId = ref<string | null>(null)
 const editingConfigVersion = ref<string | null>(null)
+const editingOriginalDescription = ref<string | null>(null)
 const editingOriginalPersona = ref('')
+const editingOriginalSharePolicy = ref<BotSharePolicy>('PRIVATE')
 const editingOriginalFrameworkId = ref<string | null>(null)
 const editingOriginalModelId = ref<string | null>(null)
 const editingOriginalEffort = ref<string | null>(null)
 
 const formDisplayName = ref('')
+const formDescription = ref('')
 const formPersona = ref('')
+const formSharePolicy = ref<BotSharePolicy>('PRIVATE')
 const formEnabled = ref(true)
 const formAvatarUrl = ref<string | null>(null)
 const formAvatarCleared = ref(false)
@@ -1230,6 +1476,12 @@ const historyBotLabel = computed(() => {
   return botStore.bots.find((b) => b.botId === id)?.displayName || id
 })
 
+const accessBotLabel = computed(() => {
+  const id = botStore.accessBotId
+  if (!id) return ''
+  return botStore.bots.find((b) => b.botId === id)?.displayName || id
+})
+
 const isBotFriend = (botId: string) => Boolean(contactsStore.contactByUserId[botId])
 
 const resolveHostBotCount = (host: HostSummary): number => {
@@ -1283,6 +1535,9 @@ const resetLocalUiState = () => {
   busyBotId.value = null
   addingFriendId.value = null
   confirmDeleteBotId.value = null
+  updatingSharePolicyByBotId.value = {}
+  sharePolicyErrorByBotId.value = {}
+  accessActionError.value = null
   closeBotForm()
 }
 
@@ -1290,12 +1545,16 @@ const closeBotForm = () => {
   formMode.value = null
   editingBotId.value = null
   editingConfigVersion.value = null
+  editingOriginalDescription.value = null
   editingOriginalPersona.value = ''
+  editingOriginalSharePolicy.value = 'PRIVATE'
   editingOriginalFrameworkId.value = null
   editingOriginalModelId.value = null
   editingOriginalEffort.value = null
   formDisplayName.value = ''
+  formDescription.value = ''
   formPersona.value = ''
+  formSharePolicy.value = 'PRIVATE'
   formEnabled.value = true
   formAvatarUrl.value = null
   formAvatarCleared.value = false
@@ -1314,6 +1573,10 @@ const handleGlobalKeydown = (event: KeyboardEvent) => {
   }
   if (formMode.value !== null) {
     closeBotForm()
+    return
+  }
+  if (botStore.accessBotId) {
+    closeBotAccess()
     return
   }
   if (botStore.historyBotId) {
@@ -1499,17 +1762,22 @@ const openCreateBotForm = () => {
   if (!selectedHost.value || !selectedHost.value.online) return
   closeOverflowMenus()
   botStore.clearHistory()
+  closeBotAccess()
   feedback.value = null
   actionError.value = null
   formMode.value = 'create'
   editingBotId.value = null
   editingConfigVersion.value = null
+  editingOriginalDescription.value = null
   editingOriginalPersona.value = ''
+  editingOriginalSharePolicy.value = 'PRIVATE'
   editingOriginalFrameworkId.value = null
   editingOriginalModelId.value = null
   editingOriginalEffort.value = null
   formDisplayName.value = ''
+  formDescription.value = ''
   formPersona.value = ''
+  formSharePolicy.value = 'PRIVATE'
   formEnabled.value = true
   formAvatarUrl.value = null
   formAvatarCleared.value = false
@@ -1523,15 +1791,22 @@ const openCreateBotForm = () => {
 const openEditBotForm = (bot: BotDetail) => {
   closeOverflowMenus()
   botStore.clearHistory()
+  closeBotAccess()
   feedback.value = null
   actionError.value = null
   formMode.value = 'edit'
   editingBotId.value = bot.botId
   editingConfigVersion.value = bot.configVersion
   formDisplayName.value = bot.displayName
+  const initialDescription = normalizeDraftNullable(bot.description ?? '')
+  editingOriginalDescription.value = initialDescription
+  formDescription.value = initialDescription ?? ''
   const initialPersona = bot.persona ?? ''
   editingOriginalPersona.value = initialPersona
   formPersona.value = initialPersona
+  const initialSharePolicy = normalizeBotSharePolicy(bot.sharePolicy)
+  editingOriginalSharePolicy.value = initialSharePolicy
+  formSharePolicy.value = initialSharePolicy
   formEnabled.value = bot.enabled
   formAvatarUrl.value = bot.avatarUrl ?? null
   formAvatarCleared.value = false
@@ -1650,10 +1925,13 @@ const executeSubmitBotForm = async () => {
           : null
 
     if (formMode.value === 'create' && selectedHost.value) {
+      const normalizedDescription = normalizeDraftNullable(formDescription.value)
       const created = await botStore.createBot({
         hostId: selectedHost.value.hostId,
         displayName: formDisplayName.value,
+        description: normalizedDescription,
         persona: formPersona.value,
+        sharePolicy: formSharePolicy.value,
         frameworkId: nextFrameworkId,
         modelId: nextModelId,
         reasoningEffort: nextEffort,
@@ -1663,14 +1941,19 @@ const executeSubmitBotForm = async () => {
       feedback.value = `已创建 Bot「${created.bot.displayName}」(v${created.bot.configVersion})`
       closeBotForm()
     } else if (formMode.value === 'edit' && editingBotId.value) {
+      const normalizedDescription = normalizeDraftNullable(formDescription.value)
+      const descriptionChanged = normalizedDescription !== editingOriginalDescription.value
       const personaChanged = formPersona.value !== editingOriginalPersona.value
+      const sharePolicyChanged = formSharePolicy.value !== editingOriginalSharePolicy.value
       const frameworkChanged = nextFrameworkId !== editingOriginalFrameworkId.value
       const modelChanged = nextModelId !== editingOriginalModelId.value
       const effortChanged = nextEffort !== editingOriginalEffort.value
 
       const updated = await botStore.updateBot(editingBotId.value, {
         displayName: formDisplayName.value,
+        ...(descriptionChanged ? { description: normalizedDescription } : {}),
         ...(personaChanged ? { persona: formPersona.value } : {}),
+        ...(sharePolicyChanged ? { sharePolicy: formSharePolicy.value } : {}),
         ...(frameworkChanged
           ? { frameworkId: nextFrameworkId, modelId: nextModelId, reasoningEffort: nextEffort }
           : {}),
@@ -1767,11 +2050,86 @@ const copyBotId = async (botId: string) => {
   feedback.value = copied ? `账号 ID（${botId}）已复制` : '复制失败，请手动选中复制'
 }
 
+const handleSelectSharePolicy = async (bot: BotDetail, nextPolicy: BotSharePolicy) => {
+  if (updatingSharePolicyByBotId.value[bot.botId]) return
+  if (normalizeBotSharePolicy(bot.sharePolicy) === nextPolicy) return
+  const epoch = sessionStore.sessionEpoch
+  updatingSharePolicyByBotId.value = { ...updatingSharePolicyByBotId.value, [bot.botId]: true }
+  if (sharePolicyErrorByBotId.value[bot.botId]) {
+    const nextErrors = { ...sharePolicyErrorByBotId.value }
+    delete nextErrors[bot.botId]
+    sharePolicyErrorByBotId.value = nextErrors
+  }
+  try {
+    await botStore.updateBotSharePolicy(bot.botId, nextPolicy)
+  } catch (error) {
+    if (error instanceof SessionEpochStaleError || sessionStore.sessionEpoch !== epoch) return
+    sharePolicyErrorByBotId.value = {
+      ...sharePolicyErrorByBotId.value,
+      [bot.botId]: formatHostRpcError(error)
+    }
+  } finally {
+    if (sessionStore.sessionEpoch === epoch) {
+      const next = { ...updatingSharePolicyByBotId.value }
+      delete next[bot.botId]
+      updatingSharePolicyByBotId.value = next
+    }
+  }
+}
+
+const openBotAccess = async (bot: BotDetail) => {
+  closeOverflowMenus()
+  closeBotForm()
+  botStore.clearHistory()
+  accessActionError.value = null
+  await botStore.loadBotAccess(bot.botId).catch(() => {})
+}
+
+const closeBotAccess = () => {
+  accessActionError.value = null
+  botStore.clearBotAccess()
+}
+
+const refreshBotAccess = async () => {
+  if (!botStore.accessBotId) return
+  accessActionError.value = null
+  await botStore.loadBotAccess(botStore.accessBotId).catch(() => {})
+}
+
+const isRevokingFriend = (botId: string | null, userId: string): boolean =>
+  Boolean(botId && botStore.revokingAccessKeys[`friend:${botId}:${userId}`])
+
+const isRevokingGroup = (botId: string | null, roomId: string): boolean =>
+  Boolean(botId && botStore.revokingAccessKeys[`group:${botId}:${roomId}`])
+
+const handleRemoveBotFriend = async (botId: string | null, userId: string) => {
+  if (!botId || isRevokingFriend(botId, userId)) return
+  accessActionError.value = null
+  try {
+    await botStore.removeBotFriend(botId, userId)
+  } catch (error) {
+    if (error instanceof SessionEpochStaleError) return
+    accessActionError.value = formatHostRpcError(error)
+  }
+}
+
+const handleRemoveBotFromGroup = async (botId: string | null, roomId: string) => {
+  if (!botId || isRevokingGroup(botId, roomId)) return
+  accessActionError.value = null
+  try {
+    await botStore.removeBotFromGroup(botId, roomId)
+  } catch (error) {
+    if (error instanceof SessionEpochStaleError) return
+    accessActionError.value = formatHostRpcError(error)
+  }
+}
+
 // === 执行历史 ===
 
 const openHistory = async (bot: BotDetail) => {
   closeOverflowMenus()
   closeBotForm()
+  closeBotAccess()
   feedback.value = null
   actionError.value = null
   await botStore.loadHistorySessions(bot.botId, { reset: true }).catch(() => {})

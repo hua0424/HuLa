@@ -136,6 +136,8 @@ export function normalizeBotMode(raw: unknown): BotMode {
 }
 
 export const BOT_POLICY_DENIED_FALLBACK = '当前策略已限制该 Bot 操作（BOT_POLICY_DENIED）'
+export const BOT_PRIVATE_ERROR_MESSAGE = '该 Bot 仅主人可用或已暂停对外服务 (403 BOT_PRIVATE)'
+export const BOT_NOT_FRIEND_ERROR_MESSAGE = '你与该 Bot 尚非好友，无法发起私聊 (403 BOT_NOT_FRIEND)'
 
 export function formatBotPolicyDeniedError(serverMessage?: string | null): string {
   const trimmed = typeof serverMessage === 'string' ? serverMessage.trim() : ''
@@ -143,6 +145,28 @@ export function formatBotPolicyDeniedError(serverMessage?: string | null): strin
     return BOT_POLICY_DENIED_FALLBACK
   }
   return trimmed.includes('BOT_POLICY_DENIED') ? trimmed : `${trimmed}（BOT_POLICY_DENIED）`
+}
+
+export function formatBotShareAuthError(code: string | null | undefined, serverMessage?: string | null): string | null {
+  if (code === 'BOT_POLICY_DENIED' || code === 'AICLAW_POLICY_DENIED') {
+    return formatBotPolicyDeniedError(serverMessage)
+  }
+  if (code === 'BOT_PRIVATE') {
+    return BOT_PRIVATE_ERROR_MESSAGE
+  }
+  if (code === 'BOT_NOT_FRIEND') {
+    return BOT_NOT_FRIEND_ERROR_MESSAGE
+  }
+  return null
+}
+
+export function isNonRetryableBotAuthErrorCode(code: string | null | undefined): boolean {
+  return (
+    code === 'BOT_POLICY_DENIED' ||
+    code === 'AICLAW_POLICY_DENIED' ||
+    code === 'BOT_PRIVATE' ||
+    code === 'BOT_NOT_FRIEND'
+  )
 }
 
 export interface RoomListPageDto {
@@ -322,6 +346,13 @@ export interface ContactRequestCreateResponseDto {
   contact?: ContactItemDto
 }
 
+export interface NotificationPayloadDto {
+  targetBotId?: string
+  targetBotName?: string
+  roomName?: string | null
+  greeting?: string | null
+}
+
 export interface NotificationItemDto {
   notificationId: string
   kind: string
@@ -332,7 +363,10 @@ export interface NotificationItemDto {
   version: string
   createdAt: string
   seenAt: string | null
+  payload?: NotificationPayloadDto | null
 }
+
+export type NotificationDto = NotificationItemDto
 
 export interface NotificationListPageDto {
   items: NotificationItemDto[]
@@ -358,6 +392,8 @@ export interface ProfilePatchPayload {
   displayName?: string
   /** 省略表示保持原头像；显式 null 表示清空头像；严禁发送空字符串 "" */
   avatarUrl?: string | null
+  /** 省略表示保持原简介；显式 null 表示清空简介；空白字符串规范化为 null；最多 256 字符 */
+  description?: string | null
 }
 
 export interface ProfilePatchResponseDto {
@@ -576,12 +612,26 @@ export interface HostFrameworkModelsResponseDto {
   fetchedAt: string | null
 }
 
+export const BOT_SHARE_POLICIES = ['PRIVATE', 'APPROVAL', 'PUBLIC'] as const
+
+export type BotSharePolicy = (typeof BOT_SHARE_POLICIES)[number]
+
+export function isBotSharePolicy(raw: unknown): raw is BotSharePolicy {
+  return raw === 'PRIVATE' || raw === 'APPROVAL' || raw === 'PUBLIC'
+}
+
+export function normalizeBotSharePolicy(raw: unknown): BotSharePolicy {
+  return isBotSharePolicy(raw) ? raw : 'PRIVATE'
+}
+
 export interface BotDetail {
   botId: string
   hostId: string
   displayName: string
   avatarUrl: string | null
+  description?: string | null
   persona: string | null
+  sharePolicy?: BotSharePolicy
   enabled: boolean
   frameworkId: string | null
   modelId: string | null
@@ -598,12 +648,16 @@ export interface BotCreatePayload {
   hostId: string
   displayName: string
   avatarUrl?: string | null
+  description?: string | null
   persona?: string | null
+  sharePolicy?: BotSharePolicy
   frameworkId?: string | null
   modelId?: string | null
   reasoningEffort?: string | null
   enabled?: boolean
 }
+
+export type CreateBotRequestDto = BotCreatePayload
 
 export interface BotCreateResponseDto {
   bot: BotDetail
@@ -616,15 +670,36 @@ export interface BotListResponseDto {
 export interface BotPatchPayload {
   displayName?: string
   avatarUrl?: string | null
+  description?: string | null
   persona?: string | null
+  sharePolicy?: BotSharePolicy
   frameworkId?: string | null
   modelId?: string | null
   reasoningEffort?: string | null
   enabled?: boolean
 }
 
+export type UpdateBotRequestDto = BotPatchPayload
+
 export interface BotPatchResponseDto {
   bot: BotDetail
+}
+
+export interface BotAccessFriendDto {
+  user: PublicUser
+  createdAt: string
+}
+
+export interface BotAccessGroupDto {
+  roomId: string
+  name: string
+  avatarUrl: string | null
+  joinedAt: string
+}
+
+export interface BotAccessResponseDto {
+  friends: BotAccessFriendDto[]
+  groups: BotAccessGroupDto[]
 }
 
 export interface BotHistorySessionDto {
@@ -743,14 +818,32 @@ export function assertValidPersistentAvatarUrl(raw: string): string {
   return trimmed
 }
 
+export const MAX_PUBLIC_DESCRIPTION_LENGTH = 256
+
+export function normalizePublicDescription(raw: string | null | undefined): string | null | undefined {
+  if (raw === undefined) return undefined
+  if (raw === null) return null
+  if (typeof raw !== 'string') {
+    throw new Error('公开简介必须为字符串或 null')
+  }
+  const trimmed = raw.trim()
+  if (trimmed.length === 0) return null
+  if (Array.from(trimmed).length > MAX_PUBLIC_DESCRIPTION_LENGTH) {
+    throw new Error(`公开简介不能超过 ${MAX_PUBLIC_DESCRIPTION_LENGTH} 个字符`)
+  }
+  return trimmed
+}
+
 /**
  * 构造 PATCH /api/v2/me/profile（以及后续 PATCH /api/v2/rooms/{roomId}）请求体：
  * - displayName 不可为空白、"" 或 null；未改动时省略
  * - avatarUrl：省略表示保留原头像；显式 null 表示清空头像；非空字符串必须通过持久头像路径白名单校验；严禁发送 ""
+ * - description：省略表示保留原简介；显式 null 或空白字符串规范化为 null；最多 256 字符
  */
 export function buildProfilePatchPayload(input: {
   displayName?: string
   avatarUrl?: string | null
+  description?: string | null
 }): ProfilePatchPayload {
   const payload: ProfilePatchPayload = {}
 
@@ -771,8 +864,12 @@ export function buildProfilePatchPayload(input: {
     }
   }
 
-  if (payload.displayName === undefined && payload.avatarUrl === undefined) {
-    throw new Error('至少需要更新 displayName 或 avatarUrl 中的一项')
+  if (input.description !== undefined) {
+    payload.description = normalizePublicDescription(input.description) ?? null
+  }
+
+  if (payload.displayName === undefined && payload.avatarUrl === undefined && payload.description === undefined) {
+    throw new Error('至少需要更新 displayName、avatarUrl 或 description 中的一项')
   }
 
   return payload
@@ -1132,7 +1229,9 @@ export function buildCreateBotPayload(input: {
   hostId: string
   displayName: string
   avatarUrl?: string | null
+  description?: string | null
   persona?: string | null
+  sharePolicy?: BotSharePolicy
   frameworkId?: string | null
   modelId?: string | null
   reasoningEffort?: string | null
@@ -1156,6 +1255,9 @@ export function buildCreateBotPayload(input: {
   if (input.avatarUrl !== undefined && input.avatarUrl !== null) {
     payload.avatarUrl = assertValidPersistentAvatarUrl(input.avatarUrl)
   }
+  if (input.description !== undefined) {
+    payload.description = normalizePublicDescription(input.description) ?? null
+  }
   if (input.persona === null) {
     payload.persona = null
   } else if (typeof input.persona === 'string') {
@@ -1165,6 +1267,12 @@ export function buildCreateBotPayload(input: {
     if (input.persona.trim().length > 0) {
       payload.persona = input.persona
     }
+  }
+  if (input.sharePolicy !== undefined) {
+    if (!isBotSharePolicy(input.sharePolicy)) {
+      throw new Error(`无效的 sharePolicy: ${String(input.sharePolicy)}`)
+    }
+    payload.sharePolicy = input.sharePolicy
   }
   const frameworkId = normalizeOptionalNullableString(input.frameworkId)
   if (frameworkId !== undefined) {
@@ -1187,7 +1295,9 @@ export function buildCreateBotPayload(input: {
 export function buildPatchBotPayload(input: {
   displayName?: string
   avatarUrl?: string | null
+  description?: string | null
   persona?: string | null
+  sharePolicy?: BotSharePolicy
   frameworkId?: string | null
   modelId?: string | null
   reasoningEffort?: string | null
@@ -1213,6 +1323,9 @@ export function buildPatchBotPayload(input: {
       throw new Error('avatarUrl 必须为受信任的持久头像路径或 null')
     }
   }
+  if (input.description !== undefined) {
+    payload.description = normalizePublicDescription(input.description) ?? null
+  }
   if (input.persona !== undefined) {
     if (input.persona === null) {
       payload.persona = null
@@ -1224,6 +1337,12 @@ export function buildPatchBotPayload(input: {
     } else {
       throw new Error('persona 必须为字符串或 null')
     }
+  }
+  if (input.sharePolicy !== undefined) {
+    if (!isBotSharePolicy(input.sharePolicy)) {
+      throw new Error(`无效的 sharePolicy: ${String(input.sharePolicy)}`)
+    }
+    payload.sharePolicy = input.sharePolicy
   }
   const frameworkId = normalizeOptionalNullableString(input.frameworkId)
   if (frameworkId !== undefined) {
@@ -1246,7 +1365,9 @@ export function buildPatchBotPayload(input: {
   if (
     payload.displayName === undefined &&
     payload.avatarUrl === undefined &&
+    payload.description === undefined &&
     payload.persona === undefined &&
+    payload.sharePolicy === undefined &&
     payload.frameworkId === undefined &&
     payload.modelId === undefined &&
     payload.reasoningEffort === undefined &&

@@ -419,7 +419,11 @@ export const useV2SessionStore = defineStore(
       }
     }
 
-    const updateProfile = async (patch: { displayName?: string; avatarUrl?: string | null }): Promise<V2Account> => {
+    const updateProfile = async (patch: {
+      displayName?: string
+      avatarUrl?: string | null
+      description?: string | null
+    }): Promise<V2Account> => {
       const ctx = bindPlatform()
       const epoch = ctx.platform.sessionEpoch.current
       const resp = await ctx.api.updateProfile(patch, epoch)

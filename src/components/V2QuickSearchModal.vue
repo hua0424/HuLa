@@ -45,7 +45,8 @@
       </div>
 
       <!-- 分类过滤条 -->
-      <div class="px-16px py-8px border-b border-solid border-v2-border flex items-center gap-6px shrink-0 bg-v2-canvas">
+      <div
+        class="px-16px py-8px border-b border-solid border-v2-border flex items-center gap-6px shrink-0 bg-v2-canvas">
         <button
           v-for="tab in scopeTabs"
           :key="tab.value"
@@ -82,14 +83,8 @@
           v-if="(scope === 'all' || scope === 'users') && (remoteResults.length > 0 || hasSearchedRemote)"
           class="flex flex-col gap-6px">
           <div class="px-6px text-11px font-600 text-v2-muted">可添加的新用户（账号 ID / 昵称匹配）</div>
-          <div
-            v-if="searchingRemote"
-            class="px-10px py-8px text-12px text-v2-muted">
-            正在搜索用户...
-          </div>
-          <div
-            v-else-if="remoteResults.length === 0"
-            class="px-10px py-8px text-12px text-v2-muted">
+          <div v-if="searchingRemote" class="px-10px py-8px text-12px text-v2-muted">正在搜索用户...</div>
+          <div v-else-if="remoteResults.length === 0" class="px-10px py-8px text-12px text-v2-muted">
             未找到匹配的新用户，可尝试精确输入账号 ID（u_ / bot_）
           </div>
           <ul v-else class="m-0 p-0 list-none flex flex-col gap-4px" data-testid="v2-quick-search-users">
@@ -119,6 +114,12 @@
                     </span>
                   </div>
                   <div class="font-v2-mono text-11px text-v2-muted truncate mt-1px">ID: {{ user.id }}</div>
+                  <div
+                    v-if="user.description?.trim()"
+                    class="text-11px text-v2-muted truncate mt-2px"
+                    :data-testid="`v2-quick-search-user-desc-${user.id}`">
+                    {{ user.description.trim() }}
+                  </div>
                 </div>
               </div>
 
@@ -147,9 +148,7 @@
         <!-- 本地已有会话与群聊过滤 -->
         <div v-if="scope === 'all' || scope === 'rooms'" class="flex flex-col gap-6px">
           <div class="px-6px text-11px font-600 text-v2-muted">已有会话与群聊</div>
-          <div v-if="filteredRooms.length === 0" class="px-10px py-8px text-12px text-v2-muted">
-            无匹配的本地会话
-          </div>
+          <div v-if="filteredRooms.length === 0" class="px-10px py-8px text-12px text-v2-muted">无匹配的本地会话</div>
           <ul v-else class="m-0 p-0 list-none flex flex-col gap-4px" data-testid="v2-quick-search-rooms">
             <li v-for="room in filteredRooms" :key="room.roomId">
               <button
@@ -178,7 +177,9 @@
                     <div class="text-13px font-600 truncate">
                       {{ room.roomType === 'GROUP' ? `# ${room.displayName}` : room.displayName }}
                     </div>
-                    <div v-if="room.unreadCount > 0 || room.previewText" class="text-11px text-v2-muted truncate mt-1px">
+                    <div
+                      v-if="room.unreadCount > 0 || room.previewText"
+                      class="text-11px text-v2-muted truncate mt-1px">
                       {{ room.unreadCount > 0 ? `${room.unreadCount} 条未读` : room.previewText }}
                     </div>
                   </div>
@@ -215,8 +216,10 @@
                         AI
                       </span>
                     </div>
-                    <div class="text-11px text-v2-muted truncate mt-1px">
-                      {{ bot.persona || '随时提问 · 纪要 · 代码' }}
+                    <div
+                      class="text-11px text-v2-muted truncate mt-1px"
+                      :data-testid="`v2-quick-search-bot-desc-${bot.botId}`">
+                      {{ bot.description?.trim() || bot.persona || '随时提问 · 纪要 · 代码' }}
                     </div>
                   </div>
                 </div>
@@ -242,8 +245,9 @@ import { Bot, CornerDownLeft, Hash, Plus, Search, X } from 'lucide-vue-next'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useV2BotStore } from '@/core/stores/bot'
 import { useV2ContactsStore } from '@/core/stores/contacts'
-import { isBotAccount, type V2RoomView } from '@/core/types'
+import { formatBotShareAuthError, isBotAccount, type V2RoomView } from '@/core/types'
 import type { PublicUser } from '@/platform/contracts/auth'
+import { V2HttpError } from '@/platform/contracts/http'
 
 type SearchScope = 'all' | 'users' | 'rooms' | 'bots'
 
@@ -351,11 +355,24 @@ const handleAddFriend = async (userId: string) => {
   sendingRequestUserId.value = userId
   feedback.value = null
   try {
+    const targetUser = remoteResults.value.find((u) => u.id === userId)
+    const isTargetBot = isBotAccount(targetUser) || isBotAccount({ id: userId })
     const res = await contactsStore.sendFriendRequest(userId)
     feedbackKind.value = 'info'
-    feedback.value = res.autoAccepted ? '已直接添加为联系人（Bot 自动通过）' : '好友申请已发送'
+    feedback.value = res.autoAccepted
+      ? '已直接添加为联系人（Bot 自动通过）'
+      : isTargetBot
+        ? '好友申请已发送，等待 Bot 主人审批'
+        : '好友申请已发送'
   } catch (error) {
     feedbackKind.value = 'error'
+    if (error instanceof V2HttpError && error.status === 403) {
+      const authError = formatBotShareAuthError(error.code, error.message)
+      if (authError) {
+        feedback.value = authError
+        return
+      }
+    }
     feedback.value = error instanceof Error ? error.message : String(error)
   } finally {
     sendingRequestUserId.value = null

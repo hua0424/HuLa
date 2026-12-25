@@ -8,12 +8,14 @@ import { useV2ChatStore } from '@/core/stores/chat'
 import { useV2ContactsStore } from '@/core/stores/contacts'
 import {
   type ActiveRunSummaryDto,
+  type BotAccessResponseDto,
   type BotCreateResponseDto,
   type BotDetail,
   type BotHistorySessionDto,
   type BotHistoryTurnDto,
   type BotRunPhase,
   type BotRunRefreshResponseDto,
+  type BotSharePolicy,
   type BotTaskState,
   type BotTaskViewDto,
   type CancelBotTaskResponseDto,
@@ -378,6 +380,13 @@ export const useV2BotStore = defineStore(
     const loadingHistoryTurns = ref(false)
     const historyTurnsError = ref<V2BotHistoryError | null>(null)
 
+    // === Bot 共享管理状态（纯内存态，严禁落盘，停用 Bot 亦可读可撤权） ===
+    const accessBotId = ref<string | null>(null)
+    const botAccess = ref<BotAccessResponseDto | null>(null)
+    const loadingBotAccess = ref(false)
+    const botAccessError = ref<string | null>(null)
+    const revokingAccessKeys = ref<Record<string, boolean>>({})
+
     // === 每房间任务状态（触发人私有，按 messageId::targetBotId 索引） ===
     const tasksByRoom = ref<Record<string, Record<string, V2BotTaskEntry>>>({})
     // === 每房间公开忙碌态（绝不含 runId / deliveryId） ===
@@ -387,6 +396,7 @@ export const useV2BotStore = defineStore(
 
     let hostsOpGen = 0
     let botsOpGen = 0
+    let botAccessGen = 0
     let historySessionsGen = 0
     let historyTurnsGen = 0
     let globalTaskUpdateSeq = 0
@@ -508,6 +518,15 @@ export const useV2BotStore = defineStore(
         pollingTimer = null
       }
       pollingRoomId = null
+    }
+
+    const clearBotAccess = () => {
+      botAccessGen += 1
+      accessBotId.value = null
+      botAccess.value = null
+      loadingBotAccess.value = false
+      botAccessError.value = null
+      revokingAccessKeys.value = {}
     }
 
     const clearHistory = () => {
@@ -1045,6 +1064,9 @@ export const useV2BotStore = defineStore(
       if (historyBotId.value && removedBotIds.has(historyBotId.value)) {
         clearHistory()
       }
+      if (accessBotId.value && removedBotIds.has(accessBotId.value)) {
+        clearBotAccess()
+      }
       if (selectedHostId.value === hostId) {
         selectedHostId.value = hosts.value[0]?.hostId ?? null
       }
@@ -1213,7 +1235,9 @@ export const useV2BotStore = defineStore(
       displayName: string
       avatarUrl?: string | null
       avatarFile?: PickedFile | null
+      description?: string | null
       persona?: string | null
+      sharePolicy?: BotSharePolicy
       frameworkId?: string | null
       modelId?: string | null
       reasoningEffort?: string | null
@@ -1235,7 +1259,9 @@ export const useV2BotStore = defineStore(
           hostId: input.hostId,
           displayName: input.displayName,
           avatarUrl,
+          description: input.description,
           persona: input.persona,
+          sharePolicy: input.sharePolicy,
           frameworkId: input.frameworkId,
           modelId: input.modelId,
           reasoningEffort: input.reasoningEffort,
@@ -1260,7 +1286,9 @@ export const useV2BotStore = defineStore(
         displayName?: string
         avatarUrl?: string | null
         avatarFile?: PickedFile | null
+        description?: string | null
         persona?: string | null
+        sharePolicy?: BotSharePolicy
         frameworkId?: string | null
         modelId?: string | null
         reasoningEffort?: string | null
@@ -1283,7 +1311,9 @@ export const useV2BotStore = defineStore(
         {
           displayName: patch.displayName,
           avatarUrl,
+          description: patch.description,
           persona: patch.persona,
+          sharePolicy: patch.sharePolicy,
           frameworkId: patch.frameworkId,
           modelId: patch.modelId,
           reasoningEffort: patch.reasoningEffort,
@@ -1296,10 +1326,117 @@ export const useV2BotStore = defineStore(
       bots.value = bots.value.some((b) => b.botId === updated.botId)
         ? bots.value.map((b) => (b.botId === updated.botId ? updated : b))
         : [...bots.value, updated]
+      // 同步内存态公开资料（严禁写入 persona）
+      const contactsStore = useV2ContactsStore()
+      const cachedUser = contactsStore.usersById[updated.botId]
+      if (cachedUser) {
+        contactsStore.cacheUsers([
+          {
+            ...cachedUser,
+            displayName: updated.displayName,
+            avatarUrl: updated.avatarUrl,
+            ...(updated.description !== undefined ? { description: updated.description } : {})
+          }
+        ])
+      }
       if (!updated.enabled && historyBotId.value === botId) {
         clearHistory()
       }
       return updated
+    }
+
+    const updateBotSharePolicy = async (botId: string, sharePolicy: BotSharePolicy): Promise<BotDetail> => {
+      return await updateBot(botId, { sharePolicy })
+    }
+
+    const loadBotAccess = async (botId: string): Promise<BotAccessResponseDto | null> => {
+      const ctx = getV2CoreContext()
+      const epoch = ctx.platform.sessionEpoch.current
+      if (!ctx.platform.sessionEpoch.isCurrent(epoch)) return null
+
+      const gen = ++botAccessGen
+      const switched = accessBotId.value !== botId
+      accessBotId.value = botId
+      if (switched) {
+        botAccess.value = null
+      }
+      loadingBotAccess.value = true
+      botAccessError.value = null
+      try {
+        const resp = await ctx.api.getBotAccess(botId, epoch)
+        ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Bot.loadBotAccess')
+        if (gen !== botAccessGen || accessBotId.value !== botId) {
+          return botAccess.value
+        }
+        const normalized: BotAccessResponseDto = {
+          friends: Array.isArray(resp.data.friends)
+            ? resp.data.friends.map((f) => ({ ...f, user: { ...f.user } }))
+            : [],
+          groups: Array.isArray(resp.data.groups) ? resp.data.groups.map((g) => ({ ...g })) : []
+        }
+        botAccess.value = normalized
+        return normalized
+      } catch (error) {
+        if (error instanceof SessionEpochStaleError || !ctx.platform.sessionEpoch.isCurrent(epoch)) {
+          return null
+        }
+        if (gen === botAccessGen && accessBotId.value === botId) {
+          botAccessError.value = formatHostRpcError(error)
+        }
+        throw error
+      } finally {
+        if (gen === botAccessGen && ctx.platform.sessionEpoch.isCurrent(epoch)) {
+          loadingBotAccess.value = false
+        }
+      }
+    }
+
+    const removeBotFromGroup = async (botId: string, roomId: string): Promise<void> => {
+      const ctx = getV2CoreContext()
+      const epoch = ctx.platform.sessionEpoch.current
+      const key = `group:${botId}:${roomId}`
+      if (revokingAccessKeys.value[key]) return
+      revokingAccessKeys.value = { ...revokingAccessKeys.value, [key]: true }
+      try {
+        await ctx.api.removeBotFromGroup(botId, roomId, epoch)
+        ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Bot.removeBotFromGroup')
+        if (accessBotId.value === botId && botAccess.value) {
+          botAccess.value = {
+            ...botAccess.value,
+            groups: botAccess.value.groups.filter((g) => g.roomId !== roomId)
+          }
+        }
+      } finally {
+        if (ctx.platform.sessionEpoch.isCurrent(epoch)) {
+          const next = { ...revokingAccessKeys.value }
+          delete next[key]
+          revokingAccessKeys.value = next
+        }
+      }
+    }
+
+    const removeBotFriend = async (botId: string, userId: string): Promise<void> => {
+      const ctx = getV2CoreContext()
+      const epoch = ctx.platform.sessionEpoch.current
+      const key = `friend:${botId}:${userId}`
+      if (revokingAccessKeys.value[key]) return
+      revokingAccessKeys.value = { ...revokingAccessKeys.value, [key]: true }
+      try {
+        await ctx.api.removeBotFriend(botId, userId, epoch)
+        ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Bot.removeBotFriend')
+        if (accessBotId.value === botId && botAccess.value) {
+          botAccess.value = {
+            ...botAccess.value,
+            friends: botAccess.value.friends.filter((f) => f.user.id !== userId)
+          }
+        }
+      } finally {
+        if (ctx.platform.sessionEpoch.isCurrent(epoch)) {
+          const next = { ...revokingAccessKeys.value }
+          delete next[key]
+          revokingAccessKeys.value = next
+        }
+      }
     }
 
     const toggleBotEnabled = async (botId: string, enabled: boolean): Promise<BotDetail> => {
@@ -1322,6 +1459,9 @@ export const useV2BotStore = defineStore(
       }
       if (historyBotId.value === botId) {
         clearHistory()
+      }
+      if (accessBotId.value === botId) {
+        clearBotAccess()
       }
     }
 
@@ -2253,6 +2393,7 @@ export const useV2BotStore = defineStore(
       modelsErrorByKey.value = {}
 
       clearHistory()
+      clearBotAccess()
 
       tasksByRoom.value = {}
       busyByRoom.value = {}
@@ -2292,6 +2433,11 @@ export const useV2BotStore = defineStore(
       historyTurnsNextCursor,
       loadingHistoryTurns,
       historyTurnsError,
+      accessBotId,
+      botAccess,
+      loadingBotAccess,
+      botAccessError,
+      revokingAccessKeys,
       tasksByRoom,
       busyByRoom,
       runProgressByRoom,
@@ -2308,6 +2454,11 @@ export const useV2BotStore = defineStore(
       loadHostsAndBots,
       createBot,
       updateBot,
+      updateBotSharePolicy,
+      loadBotAccess,
+      removeBotFromGroup,
+      removeBotFriend,
+      clearBotAccess,
       toggleBotEnabled,
       deleteBot,
       loadHistorySessions,
