@@ -558,11 +558,11 @@
         </div>
 
         <div
-          v-if="sendError || localError"
+          v-if="localError || sendError"
           class="flex items-center gap-6px text-12px text-v2-danger"
           data-testid="v2-chat-send-error">
           <AlertCircle :size="14" class="shrink-0" />
-          <span>{{ sendError || localError }}</span>
+          <span>{{ localError || sendError }}</span>
         </div>
 
         <div
@@ -1216,6 +1216,8 @@ const formatByteSize = (bytes: number): string => {
 const isRetryableOutboxError = (errorCode: string | null): boolean => {
   return (
     errorCode !== 'SEND_KEY_CONFLICT' &&
+    errorCode !== 'INVALID_ARGUMENT' &&
+    errorCode !== 'ATTACHMENT_NOT_FOUND' &&
     errorCode !== 'ATTACHMENT_ALREADY_BOUND' &&
     errorCode !== 'ATTACHMENT_EXPIRED' &&
     errorCode !== 'USER_NOT_FOUND' &&
@@ -1242,6 +1244,7 @@ const formatOutboxError = (errorCode: string | null): string => {
   ) {
     return `消息发送暂不可用，请点击重试 (503 ${errorCode})`
   }
+  if (errorCode === 'INVALID_ARGUMENT') return '消息参数或附件校验失败，请重新上传发送 (400 INVALID_ARGUMENT)'
   if (errorCode === 'ATTACHMENT_ALREADY_BOUND') return '附件已被绑定 (409 ATTACHMENT_ALREADY_BOUND)'
   if (errorCode === 'ATTACHMENT_EXPIRED') return '附件已过期，请重新上传 (410 ATTACHMENT_EXPIRED)'
   if (errorCode === 'ATTACHMENT_NOT_FOUND') return '附件不存在或无权绑定 (404 ATTACHMENT_NOT_FOUND)'
@@ -1547,6 +1550,15 @@ onBeforeUnmount(() => {
   abortAndResetPreviews()
 })
 
+watch(
+  () => props.sendError,
+  (nextError) => {
+    if (nextError) {
+      localError.value = null
+    }
+  }
+)
+
 watch(blockedSet, (nextBlocked) => {
   if (activeReplyTarget.value && nextBlocked.has(activeReplyTarget.value.senderId)) {
     activeReplyTarget.value = null
@@ -1726,6 +1738,7 @@ const pickAndStage = async (accept: 'image' | 'file') => {
     localError.value = getDirectAttachmentBlockedError()
     return
   }
+  const targetRoomId = props.room.roomId
   localError.value = null
   try {
     const ctx = getV2CoreContext()
@@ -1734,8 +1747,12 @@ const pickAndStage = async (accept: 'image' | 'file') => {
       multiple: true,
       maxBytes: MAX_ATTACHMENT_BYTES
     })
+    if (!props.room || props.room.roomId !== targetRoomId || !canUploadAttachment.value || props.sending) {
+      return
+    }
     stagePickedFiles(files)
   } catch (error) {
+    if (!props.room || props.room.roomId !== targetRoomId) return
     localError.value = formatLocalUploadError(error)
   }
 }

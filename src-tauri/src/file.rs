@@ -813,8 +813,8 @@ pub async fn download_attachment_core(
     }
 
     let request_id = uuid::Uuid::new_v4().to_string();
-    let mut req = manager
-        .streaming_client()
+    let client = manager.no_redirect_streaming_client();
+    let mut req = client
         .get(&input.url)
         .header("X-Request-Id", &request_id)
         .header("Cache-Control", "no-store");
@@ -823,7 +823,7 @@ pub async fn download_attachment_core(
     }
 
     let mut cancel_rx = manager.subscribe_epoch_cancel();
-    let response = tokio::select! {
+    let mut response = tokio::select! {
         biased;
         _ = V2SessionManager::wait_epoch_cancelled(&mut cancel_rx, epoch) => {
             return Err(format!("SESSION_EPOCH_STALE: download aborted epoch={epoch}"));
@@ -848,13 +848,61 @@ pub async fn download_attachment_core(
         return Err("TRANSFER_CANCELLED: 下载已取消".into());
     }
 
-    let status = response.status().as_u16();
-    let resp_request_id = response
+    let mut resp_request_id = response
         .headers()
         .get("x-request-id")
         .and_then(|v| v.to_str().ok())
         .map(|s| s.to_string())
         .unwrap_or(request_id);
+
+    // #624 MF-4: 首跳返回 3xx（如 302 预签名 OSS URL）时手动执行第二跳裸 GET，严禁转发 Authorization/Cookie/X-CSRF-Token/X-Request-Id
+    if response.status().is_redirection() {
+        let location = response
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "DOWNLOAD_REDIRECT_ERROR: 重定向响应缺少 Location 头".to_string())?;
+        let base_url = reqwest::Url::parse(&input.url)
+            .map_err(|e| format!("DOWNLOAD_REDIRECT_ERROR: 无效请求 URL: {e}"))?;
+        let redirect_url = base_url
+            .join(location)
+            .map_err(|e| format!("DOWNLOAD_REDIRECT_ERROR: 无效重定向 Location: {e}"))?;
+        let second_req = client.get(redirect_url);
+        response = tokio::select! {
+            biased;
+            _ = V2SessionManager::wait_epoch_cancelled(&mut cancel_rx, epoch) => {
+                return Err(format!("SESSION_EPOCH_STALE: download aborted epoch={epoch}"));
+            }
+            _ = V2SessionManager::wait_transfer_cancelled(&mut transfer_cancel_rx) => {
+                if manager.current_epoch() != epoch {
+                    return Err(format!("SESSION_EPOCH_STALE: download aborted epoch={epoch}"));
+                }
+                return Err("TRANSFER_CANCELLED: 下载已取消".into());
+            }
+            res = tokio::time::timeout(chunk_idle_timeout, second_req.send()) => {
+                match res {
+                    Ok(Ok(resp)) => resp,
+                    Ok(Err(e)) => return Err(format!("DOWNLOAD_NETWORK_ERROR: {e}")),
+                    Err(_) => return Err("DOWNLOAD_IDLE_TIMEOUT: 连接/等待响应头超时".into()),
+                }
+            }
+        };
+        manager.require_epoch(epoch)?;
+        if *transfer_cancel_rx.borrow() {
+            return Err("TRANSFER_CANCELLED: 下载已取消".into());
+        }
+        if let Some(second_req_id) = response
+            .headers()
+            .get("x-request-id")
+            .and_then(|v| v.to_str().ok())
+        {
+            resp_request_id = second_req_id.to_string();
+        }
+    }
+
+    let status = response.status().as_u16();
 
     if status != 200 {
         let raw_error_body = read_bounded_response_text(
@@ -2599,6 +2647,109 @@ mod tests {
         assert!(!lower_req.contains("x-csrf-token:"));
         assert!(!lower_req.contains("x-request-id:"));
         assert!(raw_req.contains("hello-oss-staging-bytes"));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn download_attachment_follows_same_origin_302_without_credentials() {
+        let root = unique_temp_root("hula_v2_dl_302");
+        let mgr = Arc::new(V2SessionManager::new().unwrap());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let dep = format!("http://{addr}");
+        let snap = mgr
+            .activate_with_root(
+                &root,
+                &dep,
+                "usr_dl_302",
+                "sess_dl_302",
+                Some("secret_dl_bearer_tok".into()),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+
+        let body_bytes = b"oss-redirected-attachment-payload";
+        let (hops_tx, hops_rx) = tokio::sync::oneshot::channel::<(String, String)>();
+        let redirect_location = format!("http://{addr}/oss/obj?X-Amz-Signature=deadbeef");
+        tokio::spawn(async move {
+            async fn read_http_req(sock: &mut tokio::net::TcpStream) -> String {
+                let mut buf = Vec::new();
+                let mut tmp = [0_u8; 2048];
+                loop {
+                    let n = sock.read(&mut tmp).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                String::from_utf8_lossy(&buf).into_owned()
+            }
+
+            let (mut sock1, _) = listener.accept().await.unwrap();
+            let hop1 = read_http_req(&mut sock1).await;
+            let resp1 = format!(
+                "HTTP/1.1 302 Found\r\nLocation: {redirect_location}\r\nX-Request-Id: req_hop1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            let _ = sock1.write_all(resp1.as_bytes()).await;
+            let _ = sock1.flush().await;
+
+            let (mut sock2, _) = listener.accept().await.unwrap();
+            let hop2 = read_http_req(&mut sock2).await;
+            let resp2_head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body_bytes.len()
+            );
+            let _ = sock2.write_all(resp2_head.as_bytes()).await;
+            let _ = sock2.write_all(body_bytes).await;
+            let _ = sock2.flush().await;
+
+            let _ = hops_tx.send((hop1, hop2));
+        });
+
+        let out = download_attachment_core(
+            &mgr,
+            V2DownloadAttachmentInput {
+                url: format!("http://{addr}/api/v2/attachments/att_302_1/content"),
+                attachment_id: "att_302_1".into(),
+                room_id: "room_302".into(),
+                file_name: "report.bin".into(),
+                content_type: "application/octet-stream".into(),
+                expires_at: None,
+                transfer_id: Some("dl_302_1".into()),
+                session_epoch: snap.session_epoch,
+            },
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(out.status, 200);
+        assert_eq!(out.byte_size, body_bytes.len() as u64);
+        let rel_path = out.rel_path.expect("rel_path");
+        assert!(rel_path.starts_with("attachments/"), "got: {rel_path}");
+        let local_path = out.local_path.expect("local_path");
+        assert_eq!(std::fs::read(&local_path).unwrap(), body_bytes);
+
+        let (hop1, hop2) = hops_rx.await.unwrap();
+        let hop1_lower = hop1.to_ascii_lowercase();
+        let hop2_lower = hop2.to_ascii_lowercase();
+
+        // 首跳携带鉴权头访问 /api/v2/attachments/{id}/content
+        assert!(hop1.starts_with("GET /api/v2/attachments/att_302_1/content HTTP/1.1"));
+        assert!(hop1_lower.contains("authorization: bearer secret_dl_bearer_tok"));
+
+        // 同源 302 第二跳严禁携带 Authorization / Cookie / X-CSRF-Token / X-Request-Id
+        assert!(hop2.starts_with("GET /oss/obj?X-Amz-Signature=deadbeef HTTP/1.1"));
+        assert!(!hop2_lower.contains("authorization:"), "hop2 leaked Authorization: {hop2}");
+        assert!(!hop2_lower.contains("cookie:"), "hop2 leaked Cookie: {hop2}");
+        assert!(!hop2_lower.contains("x-csrf-token:"), "hop2 leaked X-CSRF-Token: {hop2}");
+        assert!(!hop2_lower.contains("x-request-id:"), "hop2 leaked X-Request-Id: {hop2}");
 
         let _ = std::fs::remove_dir_all(&root);
     }

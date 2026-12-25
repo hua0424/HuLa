@@ -855,5 +855,201 @@ describe('aichat V2 #624: messageBody, V2MessageBody & multi-attachment composer
 
       shell.unmount()
     })
+
+    it('MF-1..MF-3: surfaces new localError over stale sendError, hides retry for INVALID_ARGUMENT/ATTACHMENT_NOT_FOUND, and guards pickAndStage after room switch', async () => {
+      const platform = createPlatformContainer({ mode: 'mock', runtimePlatform: 'web' })
+      const sessionStore = useV2SessionStore()
+      const chatStore = useV2ChatStore()
+      sessionStore.bindPlatform(platform)
+
+      const roomA = makeRoomView({ roomId: 'grp_mf_a', name: '房间 A', displayName: '房间 A' })
+      const roomB = makeRoomView({ roomId: 'grp_mf_b', name: '房间 B', displayName: '房间 B' })
+
+      // MF-2: 构造 INVALID_ARGUMENT / ATTACHMENT_NOT_FOUND（不可重试）与 MESSAGE_CACHE_UNAVAILABLE（可重试对照）的失败 Outbox 项
+      const timeline: V2TimelineItem[] = [
+        {
+          key: 'outbox:cmid_invalid_arg',
+          roomId: 'grp_mf_a',
+          messageId: null,
+          clientMessageId: 'cmid_invalid_arg',
+          seq: null,
+          senderId: 'usr_alice_01',
+          senderType: 'HUMAN',
+          isSelf: true,
+          kind: 'MIXED',
+          body: { attachmentIds: ['att_bad_size'] },
+          text: '',
+          mentions: [],
+          inReplyTo: null,
+          status: 'FAILED',
+          errorCode: 'INVALID_ARGUMENT',
+          committedAt: null,
+          createdAtMs: 1_700_000_000_001
+        },
+        {
+          key: 'outbox:cmid_att_not_found',
+          roomId: 'grp_mf_a',
+          messageId: null,
+          clientMessageId: 'cmid_att_not_found',
+          seq: null,
+          senderId: 'usr_alice_01',
+          senderType: 'HUMAN',
+          isSelf: true,
+          kind: 'MIXED',
+          body: { attachmentIds: ['att_missing_1'] },
+          text: '',
+          mentions: [],
+          inReplyTo: null,
+          status: 'FAILED',
+          errorCode: 'ATTACHMENT_NOT_FOUND',
+          committedAt: null,
+          createdAtMs: 1_700_000_000_002
+        },
+        {
+          key: 'outbox:cmid_retryable_503',
+          roomId: 'grp_mf_a',
+          messageId: null,
+          clientMessageId: 'cmid_retryable_503',
+          seq: null,
+          senderId: 'usr_alice_01',
+          senderType: 'HUMAN',
+          isSelf: true,
+          kind: 'TEXT',
+          body: { text: 'retryable' },
+          text: 'retryable',
+          mentions: [],
+          inReplyTo: null,
+          status: 'FAILED',
+          errorCode: 'MESSAGE_CACHE_UNAVAILABLE',
+          committedAt: null,
+          createdAtMs: 1_700_000_000_003
+        }
+      ]
+
+      const wrapper = mount(V2ChatPane, {
+        props: {
+          room: roomA,
+          timeline,
+          currentUserId: 'usr_alice_01',
+          hasMore: false,
+          loadingHistory: false,
+          sending: false,
+          sendError: '旧发送失败错误 (503)'
+        }
+      })
+      await flushPromises()
+
+      // MF-2 UI 断言：INVALID_ARGUMENT 与 ATTACHMENT_NOT_FOUND 不展示重试按钮且给出清晰中文提示；503 对照项仍可重试
+      expect(wrapper.find('[data-testid="v2-msg-retry-cmid_invalid_arg"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="v2-msg-retry-cmid_att_not_found"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="v2-msg-retry-cmid_retryable_503"]').exists()).toBe(true)
+      const failedLabels = wrapper.findAll('[data-testid="v2-msg-status-failed"]').map((n) => n.text())
+      expect(failedLabels[0]).toContain('400 INVALID_ARGUMENT')
+      expect(failedLabels[0]).toContain('校验失败')
+      expect(failedLabels[1]).toContain('404 ATTACHMENT_NOT_FOUND')
+      expect(failedLabels[1]).toContain('附件不存在')
+
+      // MF-2 Store 断言：chatStore.retryOutboxMessage 与 UI 一致，本地直接拒绝重试
+      chatStore.outboxByRoom.grp_mf_a = [
+        {
+          clientMessageId: 'cmid_invalid_arg',
+          roomId: 'grp_mf_a',
+          memberEpoch: '1',
+          kind: 'MIXED',
+          bodyJson: JSON.stringify({ attachmentIds: ['att_bad_size'] }),
+          mentionsJson: '[]',
+          inReplyTo: null,
+          status: 'FAILED',
+          errorCode: 'INVALID_ARGUMENT',
+          createdAt: 1
+        },
+        {
+          clientMessageId: 'cmid_att_not_found',
+          roomId: 'grp_mf_a',
+          memberEpoch: '1',
+          kind: 'MIXED',
+          bodyJson: JSON.stringify({ attachmentIds: ['att_missing_1'] }),
+          mentionsJson: '[]',
+          inReplyTo: null,
+          status: 'FAILED',
+          errorCode: 'ATTACHMENT_NOT_FOUND',
+          createdAt: 2
+        }
+      ]
+      await expect(chatStore.retryOutboxMessage('grp_mf_a', 'cmid_invalid_arg')).rejects.toMatchObject({
+        status: 400,
+        code: 'INVALID_ARGUMENT'
+      })
+      await expect(chatStore.retryOutboxMessage('grp_mf_a', 'cmid_att_not_found')).rejects.toMatchObject({
+        status: 404,
+        code: 'ATTACHMENT_NOT_FOUND'
+      })
+
+      // MF-1 断言：已有陈旧 sendError 时，新的本地校验错误（>5 文件与 >16K 字符）必须优先展示而非被吞掉；
+      // 且随后有新的非空 sendError 到达时，自动清理旧 localError 并展示新的服务端错误
+      expect(wrapper.get('[data-testid="v2-chat-send-error"]').text()).toContain('旧发送失败错误 (503)')
+
+      const sixFiles = Array.from({ length: 6 }, (_, i) => new File(['x'], `f${i}.txt`, { type: 'text/plain' }))
+      await wrapper.get('[data-testid="v2-chat-pane"]').trigger('drop', {
+        dataTransfer: { files: sixFiles }
+      })
+      expect(wrapper.get('[data-testid="v2-chat-send-error"]').text()).toContain('单条消息最多 5 个附件')
+
+      await wrapper.get('[data-testid="v2-composer-input"]').setValue('字'.repeat(16_385))
+      await wrapper.get('[data-testid="v2-composer-send"]').trigger('click')
+      expect(wrapper.get('[data-testid="v2-chat-send-error"]').text()).toContain('16384')
+
+      await wrapper.setProps({ sendError: '新服务端发送失败 (500)' })
+      await flushPromises()
+      expect(wrapper.get('[data-testid="v2-chat-send-error"]').text()).toContain('新服务端发送失败 (500)')
+
+      // MF-3 断言：pickAndStage 在 await pickFiles 期间若切换房间，resolve 不得写入新房间暂存队列，reject 不得污染新房间 localError
+      let resolvePick!: (
+        files: Array<{ id: string; name: string; mimeType: string; byteSize: number; webFile: File }>
+      ) => void
+      let rejectPick!: (err: Error) => void
+      const pickSpy = vi
+        .spyOn(platform.file, 'pickFiles')
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              resolvePick = resolve
+            })
+        )
+        .mockImplementationOnce(
+          () =>
+            new Promise((_resolve, reject) => {
+              rejectPick = reject
+            })
+        )
+
+      await wrapper.setProps({ sendError: null })
+      await wrapper.get('[data-testid="v2-composer-pick-file"]').trigger('click')
+      await wrapper.setProps({ room: roomB })
+      await flushPromises()
+
+      resolvePick([
+        {
+          id: 'picked_stale_1',
+          name: 'stale.txt',
+          mimeType: 'text/plain',
+          byteSize: 4,
+          webFile: new File(['data'], 'stale.txt', { type: 'text/plain' })
+        }
+      ])
+      await flushPromises()
+      expect(wrapper.find('[data-testid="v2-composer-staged-files"]').exists()).toBe(false)
+
+      await wrapper.get('[data-testid="v2-composer-pick-file"]').trigger('click')
+      await wrapper.setProps({ room: roomA })
+      await flushPromises()
+
+      rejectPick(new Error('STALE_PICK_ERROR'))
+      await flushPromises()
+      expect(wrapper.find('[data-testid="v2-chat-send-error"]').exists()).toBe(false)
+      expect(pickSpy).toHaveBeenCalledTimes(2)
+
+      wrapper.unmount()
+    })
   })
 })

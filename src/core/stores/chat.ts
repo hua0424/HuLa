@@ -2260,6 +2260,22 @@ export const useV2ChatStore = defineStore(
       if (existing.errorCode === 'BOT_MUTED') {
         throw new V2HttpError(403, 'BOT_MUTED', BOT_MUTED_ERROR_MESSAGE, 'local-bot-muted')
       }
+      if (existing.errorCode === 'INVALID_ARGUMENT') {
+        throw new V2HttpError(
+          400,
+          'INVALID_ARGUMENT',
+          '消息参数或附件校验失败，请重新上传发送 (400 INVALID_ARGUMENT)',
+          'local-invalid-argument'
+        )
+      }
+      if (existing.errorCode === 'ATTACHMENT_NOT_FOUND') {
+        throw new V2HttpError(
+          404,
+          'ATTACHMENT_NOT_FOUND',
+          '附件不存在或无权绑定 (404 ATTACHMENT_NOT_FOUND)',
+          'local-attachment-not-found'
+        )
+      }
       return await executeOutboxSend(existing, epoch)
     }
 
