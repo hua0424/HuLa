@@ -64,9 +64,9 @@
             </div>
           </div>
 
-          <!-- 群主改名与头像管理 -->
-          <template v-if="isOwner">
-            <div class="flex gap-6px">
+          <!-- 群主/管理员群资料与全员禁言管控 -->
+          <template v-if="perms.canEditGroupInfo || perms.canToggleAllMuted">
+            <div v-if="perms.canEditGroupInfo" class="flex gap-6px">
               <input
                 v-model="groupNameInput"
                 type="text"
@@ -84,7 +84,7 @@
                 改名
               </button>
             </div>
-            <div class="flex flex-wrap gap-6px">
+            <div v-if="perms.canEditGroupInfo" class="flex flex-wrap gap-6px">
               <button
                 type="button"
                 class="inline-flex items-center gap-4px px-9px py-5px rounded-8px border border-solid border-v2-border bg-v2-canvas text-11px text-v2-ink hover:border-v2-accent cursor-pointer disabled:opacity-50 transition-colors"
@@ -103,6 +103,34 @@
                 @click="clearGroupAvatar">
                 清除头像
               </button>
+            </div>
+            <div
+              v-if="perms.canToggleAllMuted"
+              class="mt-4px p-10px rounded-8px bg-v2-sidebar border border-solid border-v2-border flex flex-col gap-6px"
+              data-testid="v2-group-management-section">
+              <div class="flex items-center justify-between gap-8px text-12px font-600 text-v2-ink">
+                <span class="flex items-center gap-6px">
+                  <VolumeX :size="14" class="text-v2-warn" />
+                  <span>全员禁言</span>
+                </span>
+                <button
+                  type="button"
+                  class="px-10px py-4px rounded-full border border-solid text-11px font-500 cursor-pointer disabled:opacity-50 transition-colors"
+                  :class="
+                    room.allMuted
+                      ? 'border-v2-warn-border bg-v2-warn-bg text-v2-warn'
+                      : 'border-v2-border bg-v2-canvas text-v2-muted hover:text-v2-ink'
+                  "
+                  data-testid="v2-group-all-muted-toggle"
+                  aria-label="切换全员禁言"
+                  :disabled="togglingAllMuted"
+                  @click="toggleAllMuted">
+                  {{ room.allMuted ? '已开启' : '未开启' }}
+                </button>
+              </div>
+              <p class="text-11px text-v2-muted m-0 leading-normal">
+                开启后仅群主和管理员可发言或上传文件；此为群级发言管控，区别于底部个人「消息免打扰」。
+              </p>
             </div>
           </template>
         </div>
@@ -219,7 +247,7 @@
 
           <ul class="m-0 p-0 list-none flex flex-col gap-8px" data-testid="v2-group-members-list">
             <li
-              v-for="member in members"
+              v-for="member in sortedMembers"
               :key="member.userId"
               class="flex items-start gap-10px p-8px rounded-8px bg-v2-sidebar/70 border border-solid border-v2-border/70"
               :data-testid="`v2-group-member-${member.userId}`">
@@ -249,6 +277,12 @@
                     群主
                   </span>
                   <span
+                    v-else-if="member.role === 'ADMIN'"
+                    class="px-5px py-1px rounded-4px bg-v2-ai-bg text-v2-ai-ink border border-solid border-v2-ai-border text-10px font-500"
+                    :data-testid="`v2-member-role-admin-${member.userId}`">
+                    管理员
+                  </span>
+                  <span
                     v-if="isBotAccount(member.user)"
                     class="px-5px py-1px rounded-4px bg-v2-active text-v2-ai-ink font-v2-mono text-10px font-600"
                     :data-testid="`v2-group-member-bot-badge-${member.userId}`">
@@ -258,6 +292,12 @@
                     v-else-if="member.userId === currentUserId"
                     class="px-5px py-1px rounded-4px bg-v2-rail text-v2-muted text-10px">
                     我
+                  </span>
+                  <span
+                    v-if="isMemberMuted(member)"
+                    class="px-5px py-1px rounded-4px bg-v2-warn-bg text-v2-warn border border-solid border-v2-warn-border text-10px font-500"
+                    :data-testid="`v2-member-muted-badge-${member.userId}`">
+                    {{ formatMemberMutedBadge(member) }}
                   </span>
                 </div>
 
@@ -298,16 +338,76 @@
                   </button>
                 </div>
 
-                <div
-                  v-if="isOwner && member.userId !== currentUserId && member.role !== 'OWNER'"
-                  class="flex items-center gap-6px mt-6px">
+                <div v-if="hasAnyMemberAction(member)" class="flex flex-wrap items-center gap-6px mt-6px">
                   <button
+                    v-if="memberPermsById[member.userId]?.canSetAdmin"
+                    type="button"
+                    class="px-7px py-2px rounded-6px border border-solid border-v2-border bg-v2-canvas text-10px text-v2-ink hover:border-v2-accent cursor-pointer"
+                    :data-testid="`v2-group-set-admin-${member.userId}`"
+                    aria-label="设为管理员"
+                    @click="handleSetAdmin(member.userId)">
+                    设为管理员
+                  </button>
+                  <button
+                    v-if="memberPermsById[member.userId]?.canRemoveAdmin"
+                    type="button"
+                    class="px-7px py-2px rounded-6px border border-solid border-v2-border bg-v2-canvas text-10px text-v2-muted hover:text-v2-ink cursor-pointer"
+                    :data-testid="`v2-group-remove-admin-${member.userId}`"
+                    aria-label="取消管理员"
+                    @click="handleRemoveAdmin(member.userId)">
+                    取消管理员
+                  </button>
+                  <button
+                    v-if="memberPermsById[member.userId]?.canTransferOwnerTo"
+                    type="button"
+                    class="px-7px py-2px rounded-6px border border-solid border-v2-ai-border bg-v2-ai-bg text-10px text-v2-ai-ink hover:border-v2-accent cursor-pointer"
+                    :data-testid="`v2-group-transfer-owner-${member.userId}`"
+                    aria-label="转让群主"
+                    @click="requestTransferOwner(member)">
+                    转让群主
+                  </button>
+                  <button
+                    v-if="memberPermsById[member.userId]?.canMuteOrUnmute"
+                    type="button"
+                    class="px-7px py-2px rounded-6px border border-solid border-v2-warn-border bg-v2-warn-bg text-10px text-v2-warn cursor-pointer"
+                    :data-testid="`v2-group-mute-trigger-${member.userId}`"
+                    aria-label="禁言群成员"
+                    @click="toggleMuteMenu(member.userId)">
+                    禁言
+                  </button>
+                  <button
+                    v-if="memberPermsById[member.userId]?.canMuteOrUnmute && isMemberMuted(member)"
+                    type="button"
+                    class="px-7px py-2px rounded-6px border border-solid border-v2-border bg-v2-canvas text-10px text-v2-ink hover:border-v2-accent cursor-pointer"
+                    :data-testid="`v2-group-unmute-${member.userId}`"
+                    aria-label="解除群成员禁言"
+                    @click="handleUnmuteMember(member.userId)">
+                    解禁
+                  </button>
+                  <button
+                    v-if="memberPermsById[member.userId]?.canKick"
                     type="button"
                     class="px-7px py-2px rounded-6px border border-solid border-#fecaca bg-v2-canvas text-10px text-v2-danger hover:bg-#fef2f2 cursor-pointer"
                     :data-testid="`v2-group-remove-${member.userId}`"
                     aria-label="移出群成员"
                     @click="kickMember(member.userId)">
                     移出
+                  </button>
+                </div>
+
+                <div
+                  v-if="openMutePickerUserId === member.userId && memberPermsById[member.userId]?.canMuteOrUnmute"
+                  class="flex flex-wrap items-center gap-4px mt-6px p-6px rounded-6px bg-v2-canvas border border-solid border-v2-warn-border"
+                  :data-testid="`v2-group-mute-picker-${member.userId}`">
+                  <span class="text-10px text-v2-muted mr-2px">禁言时长：</span>
+                  <button
+                    v-for="preset in GROUP_MUTE_DURATION_PRESETS"
+                    :key="preset.key"
+                    type="button"
+                    class="px-6px py-2px rounded-4px border border-solid border-v2-warn-border bg-v2-warn-bg text-10px text-v2-warn hover:opacity-85 cursor-pointer"
+                    :data-testid="`v2-group-mute-opt-${member.userId}-${preset.key}`"
+                    @click="handleMuteMember(member.userId, preset.durationSeconds)">
+                    {{ preset.label }}
                   </button>
                 </div>
               </div>
@@ -476,15 +576,52 @@
 
         <p class="text-11px text-v2-muted m-0 leading-normal">免打扰仅抑制提醒提示，未读数与消息收发不受影响。</p>
 
+        <div
+          v-if="pendingConfirm"
+          class="p-10px rounded-8px bg-#fef2f2 border border-solid border-#fecaca flex flex-col gap-8px"
+          data-testid="v2-group-confirm-dialog">
+          <div class="text-12px font-600 text-v2-danger">{{ pendingConfirmTitle }}</div>
+          <p class="text-11px text-v2-ink m-0 leading-normal">{{ pendingConfirmMessage }}</p>
+          <div class="flex items-center justify-end gap-6px">
+            <button
+              type="button"
+              class="px-10px py-4px rounded-6px border border-solid border-v2-border bg-v2-canvas text-11px text-v2-muted hover:text-v2-ink cursor-pointer"
+              data-testid="v2-group-confirm-cancel"
+              :disabled="confirmBusy"
+              @click="pendingConfirm = null">
+              取消
+            </button>
+            <button
+              type="button"
+              class="px-10px py-4px rounded-6px border-0 bg-v2-danger text-white text-11px font-500 cursor-pointer disabled:opacity-50"
+              data-testid="v2-group-confirm-ok"
+              :disabled="confirmBusy"
+              @click="executePendingConfirm">
+              {{ confirmBusy ? '处理中...' : '确认' }}
+            </button>
+          </div>
+        </div>
+
         <button
-          v-if="room.roomType === 'GROUP'"
+          v-if="room.roomType === 'GROUP' && perms.canLeaveGroup"
           type="button"
           class="mt-4px w-full inline-flex items-center justify-center gap-6px px-12px py-8px rounded-8px bg-v2-canvas hover:bg-#fef2f2 text-v2-danger border border-solid border-#fecaca text-13px font-500 cursor-pointer transition-colors"
           data-testid="v2-group-leave"
           aria-label="退出群聊"
-          @click="handleLeaveGroup">
+          @click="requestLeaveGroup">
           <LogOut :size="14" />
           <span>退出该群聊</span>
+        </button>
+
+        <button
+          v-else-if="room.roomType === 'GROUP' && perms.canDissolveGroup"
+          type="button"
+          class="mt-4px w-full inline-flex items-center justify-center gap-6px px-12px py-8px rounded-8px bg-v2-canvas hover:bg-#fef2f2 text-v2-danger border border-solid border-#fecaca text-13px font-500 cursor-pointer transition-colors"
+          data-testid="v2-group-dissolve"
+          aria-label="解散群聊"
+          @click="requestDissolveGroup">
+          <Trash2 :size="14" />
+          <span>解散该群聊</span>
         </button>
       </div>
     </div>
@@ -503,13 +640,26 @@ import {
   RefreshCw,
   Shield,
   ShieldOff,
+  Trash2,
   Upload,
   UserPlus,
+  VolumeX,
   X
 } from 'lucide-vue-next'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { copyTextToClipboard } from '@/core/clipboard'
 import { getV2CoreContext } from '@/core/context'
+import {
+  deriveGroupPermissions,
+  deriveMemberManagePermissions,
+  formatMuteUntilLabel,
+  GROUP_MUTE_DURATION_PRESETS,
+  isMemberCurrentlyMuted,
+  isPermanentMuteUntil,
+  type MemberManagePermissions,
+  resolveMyGroupRole,
+  sortGroupMembersForDisplay
+} from '@/core/groupPermissions'
 import { useV2BotStore } from '@/core/stores/bot'
 import { useV2ChatStore } from '@/core/stores/chat'
 import { useV2ContactsStore } from '@/core/stores/contacts'
@@ -517,7 +667,9 @@ import { useV2SessionStore } from '@/core/stores/session'
 import {
   type BotMode,
   formatBotShareAuthError,
+  formatGroupMuteOrPermissionError,
   isBotAccount,
+  type RoomMemberDto,
   resolveRoomDisplayName,
   type V2RoomView
 } from '@/core/types'
@@ -561,8 +713,61 @@ let nicknameSaveSeq = 0
 let isUnmounted = false
 
 const currentUserId = computed(() => sessionStore.currentAccount?.id ?? '')
-const isOwner = computed(() => props.room.roomType === 'GROUP' && props.room.ownerId === currentUserId.value)
 const members = computed(() => chatStore.membersByRoom[props.room.roomId] ?? [])
+const myRole = computed(() => resolveMyGroupRole(props.room, currentUserId.value, members.value))
+const perms = computed(() => deriveGroupPermissions(myRole.value))
+const sortedMembers = computed(() => sortGroupMembersForDisplay(members.value))
+const memberPermsById = computed<Record<string, MemberManagePermissions>>(() => {
+  const map: Record<string, MemberManagePermissions> = {}
+  for (const member of sortedMembers.value) {
+    map[member.userId] = deriveMemberManagePermissions(myRole.value, currentUserId.value, member)
+  }
+  return map
+})
+const togglingAllMuted = ref(false)
+const openMutePickerUserId = ref<string | null>(null)
+
+type GroupConfirmAction =
+  | { kind: 'transfer-owner'; targetUserId: string; targetName: string }
+  | { kind: 'leave' }
+  | { kind: 'dissolve' }
+
+const pendingConfirm = ref<GroupConfirmAction | null>(null)
+const confirmBusy = ref(false)
+
+const pendingConfirmTitle = computed(() => {
+  if (!pendingConfirm.value) return ''
+  if (pendingConfirm.value.kind === 'transfer-owner') return '确认转让群主'
+  if (pendingConfirm.value.kind === 'dissolve') return '确认解散群聊'
+  return '确认退出群聊'
+})
+
+const pendingConfirmMessage = computed(() => {
+  if (!pendingConfirm.value) return ''
+  if (pendingConfirm.value.kind === 'transfer-owner') {
+    return `确认将群主转让给「${pendingConfirm.value.targetName}」？转让后你将变为普通成员。`
+  }
+  if (pendingConfirm.value.kind === 'dissolve') {
+    return `确认解散群聊「${props.room.displayName}」？解散后所有成员都将无法继续访问该群聊。`
+  }
+  return `确认退出群聊「${props.room.displayName}」？退出后将清空本地会话状态。`
+})
+
+const isMemberMuted = (member: RoomMemberDto): boolean => isMemberCurrentlyMuted(member.speakMutedUntil)
+
+const formatMemberMutedBadge = (member: RoomMemberDto): string => {
+  if (isPermanentMuteUntil(member.speakMutedUntil)) {
+    return '禁言中 · 永久'
+  }
+  return `禁言中 · 至 ${formatMuteUntilLabel(member.speakMutedUntil ?? null, false)}`
+}
+
+const hasAnyMemberAction = (member: RoomMemberDto): boolean => {
+  const mp = memberPermsById.value[member.userId]
+  if (!mp) return false
+  return mp.canSetAdmin || mp.canRemoveAdmin || mp.canTransferOwnerTo || mp.canMuteOrUnmute || mp.canKick
+}
+
 const groupBotMembers = computed(() => members.value.filter((member) => isBotAccount(member.user)))
 const memberIdSet = computed(() => new Set(members.value.map((member) => member.userId)))
 
@@ -644,6 +849,8 @@ watch(
     groupNameInput.value = props.room.name
     directRemarkInput.value = props.room.remark ?? ''
     inviteUserIdInput.value = ''
+    openMutePickerUserId.value = null
+    pendingConfirm.value = null
     if (props.room.roomType === 'GROUP') {
       void chatStore.loadRoomMembers(props.room.roomId, { reset: true }).catch(() => {})
       ensureOwnBotsLoaded()
@@ -692,6 +899,10 @@ const formatError = (error: unknown): string => {
     if (error.code === 'GROUP_OWNER_CANNOT_LEAVE') return '群主无法退出或移出自己（409 GROUP_OWNER_CANNOT_LEAVE）'
     if (error.code === 'MEMBER_EPOCH_STALE') return '成员代次已过期，已自动刷新会话状态'
     if (error.code === 'MEMBER_NOT_FOUND') return '该用户不是群成员（404 MEMBER_NOT_FOUND）'
+    if (error.code === 'ROOM_FORBIDDEN') return '无权访问该群聊或群聊已解散 (404 ROOM_FORBIDDEN)'
+    if (error.code === 'INVALID_ARGUMENT') return `参数无效：${error.message || '请检查输入'} (400 INVALID_ARGUMENT)`
+    const groupMuteErr = formatGroupMuteOrPermissionError(error.code)
+    if (groupMuteErr) return groupMuteErr
     if (error.status === 403) {
       const authError = formatBotShareAuthError(error.code, error.message)
       if (authError) return authError
@@ -875,13 +1086,111 @@ const copyMemberAccountId = async (accountId: string) => {
   setFeedback(copied ? `账号 ID（${accountId}）已复制` : '复制失败，请手动选中复制', copied ? 'info' : 'error')
 }
 
-const handleLeaveGroup = async () => {
+const toggleAllMuted = async () => {
+  if (togglingAllMuted.value) return
   feedback.value = null
+  togglingAllMuted.value = true
   try {
-    await chatStore.leaveGroup(props.room.roomId)
-    emit('left-room')
+    const nextVal = !props.room.allMuted
+    await chatStore.setGroupAllMuted(props.room.roomId, nextVal)
+    setFeedback(nextVal ? '已开启全员禁言' : '已关闭全员禁言', 'info')
   } catch (error) {
     setFeedback(formatError(error), 'error')
+  } finally {
+    togglingAllMuted.value = false
+  }
+}
+
+const handleSetAdmin = async (userId: string) => {
+  feedback.value = null
+  try {
+    await chatStore.setGroupAdmin(props.room.roomId, userId)
+    setFeedback('已设为管理员', 'info')
+  } catch (error) {
+    setFeedback(formatError(error), 'error')
+  }
+}
+
+const handleRemoveAdmin = async (userId: string) => {
+  feedback.value = null
+  try {
+    await chatStore.removeGroupAdmin(props.room.roomId, userId)
+    setFeedback('已取消管理员', 'info')
+  } catch (error) {
+    setFeedback(formatError(error), 'error')
+  }
+}
+
+const toggleMuteMenu = (userId: string) => {
+  openMutePickerUserId.value = openMutePickerUserId.value === userId ? null : userId
+}
+
+const handleMuteMember = async (userId: string, durationSeconds: number | null) => {
+  feedback.value = null
+  try {
+    await chatStore.muteGroupMember(props.room.roomId, userId, durationSeconds)
+    openMutePickerUserId.value = null
+    setFeedback(durationSeconds === null ? '已永久禁言该成员' : '已禁言该成员', 'info')
+  } catch (error) {
+    setFeedback(formatError(error), 'error')
+  }
+}
+
+const handleUnmuteMember = async (userId: string) => {
+  feedback.value = null
+  try {
+    await chatStore.unmuteGroupMember(props.room.roomId, userId)
+    if (openMutePickerUserId.value === userId) {
+      openMutePickerUserId.value = null
+    }
+    setFeedback('已解除该成员禁言', 'info')
+  } catch (error) {
+    setFeedback(formatError(error), 'error')
+  }
+}
+
+const requestTransferOwner = (member: RoomMemberDto) => {
+  feedback.value = null
+  pendingConfirm.value = {
+    kind: 'transfer-owner',
+    targetUserId: member.userId,
+    targetName: resolveRoomDisplayName(member.nicknameInRoom, member.user.displayName)
+  }
+}
+
+const requestLeaveGroup = () => {
+  feedback.value = null
+  pendingConfirm.value = { kind: 'leave' }
+}
+
+const requestDissolveGroup = () => {
+  feedback.value = null
+  pendingConfirm.value = { kind: 'dissolve' }
+}
+
+const executePendingConfirm = async () => {
+  const action = pendingConfirm.value
+  if (!action || confirmBusy.value) return
+  feedback.value = null
+  confirmBusy.value = true
+  try {
+    if (action.kind === 'transfer-owner') {
+      await chatStore.transferGroupOwner(props.room.roomId, action.targetUserId)
+      pendingConfirm.value = null
+      setFeedback(`已将群主转让给「${action.targetName}」`, 'info')
+    } else if (action.kind === 'leave') {
+      await chatStore.leaveGroup(props.room.roomId)
+      pendingConfirm.value = null
+      emit('left-room')
+    } else {
+      await chatStore.dissolveGroup(props.room.roomId)
+      pendingConfirm.value = null
+      emit('left-room')
+    }
+  } catch (error) {
+    setFeedback(formatError(error), 'error')
+  } finally {
+    confirmBusy.value = false
   }
 }
 </script>

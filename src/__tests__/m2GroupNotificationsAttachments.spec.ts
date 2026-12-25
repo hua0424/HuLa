@@ -724,13 +724,14 @@ describe('v2 #541 M2 Group Chat, Preferences, Notifications, Attachments & Soft-
     expect(expiredImgErrorText).not.toContain('72 小时')
     expect(wrapper.find('[data-testid="v2-attachment-retry-att_410"]').exists()).toBe(false)
 
-    // 群设置面板正常挂载：展示群主控件，不包含群成员拉黑按钮 (#616)，但保留移出按钮与私聊拉黑开关
+    // 群设置面板正常挂载：展示群主控件（解散群聊而非退出群聊 #619），不包含群成员拉黑按钮 (#616)，但保留移出按钮与私聊拉黑开关
     const chatStore = useV2ChatStore()
     chatStore.membersByRoom = { [room.roomId]: members }
     const settingsWrapper = mount(V2RoomSettingsPanel, { props: { room } })
     expect(settingsWrapper.find('[data-testid="v2-group-name-input"]').exists()).toBe(true)
     expect(settingsWrapper.find('[data-testid="v2-group-my-nickname-input"]').exists()).toBe(true)
-    expect(settingsWrapper.find('[data-testid="v2-group-leave"]').exists()).toBe(true)
+    expect(settingsWrapper.find('[data-testid="v2-group-dissolve"]').exists()).toBe(true)
+    expect(settingsWrapper.find('[data-testid="v2-group-leave"]').exists()).toBe(false)
     expect(settingsWrapper.find('[data-testid="v2-group-block-usr_bob_02"]').exists()).toBe(false)
     expect(settingsWrapper.find('[data-testid="v2-group-block-usr_blocked"]').exists()).toBe(false)
     expect(settingsWrapper.find('[data-testid="v2-group-remove-usr_bob_02"]').exists()).toBe(true)

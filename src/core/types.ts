@@ -116,6 +116,9 @@ export interface RoomSummaryDto {
   name?: string | null
   avatarUrl?: string | null
   ownerId?: string | null
+  myRole?: RoomMemberRole | null
+  allMuted?: boolean
+  mySpeakMutedUntil?: string | null
   updatedAt: string
   memberEpoch: string
   membershipVersion: string
@@ -169,6 +172,23 @@ export function isNonRetryableBotAuthErrorCode(code: string | null | undefined):
   )
 }
 
+export const ROOM_MUTED_ERROR_MESSAGE = '当前已开启全员禁言，仅群主和管理员可发言或上传文件 (403 ROOM_MUTED)'
+export const MEMBER_MUTED_ERROR_MESSAGE = '你已被管理员禁言，暂无法发言或上传文件 (403 MEMBER_MUTED)'
+export const BOT_MUTED_ERROR_MESSAGE = '该 Bot 已被禁言，暂不可触发 (403 BOT_MUTED)'
+export const GROUP_PERMISSION_DENIED_ERROR_MESSAGE = '当前群角色无权执行此操作 (403 GROUP_PERMISSION_DENIED)'
+
+export function formatGroupMuteOrPermissionError(code: string | null | undefined): string | null {
+  if (code === 'ROOM_MUTED') return ROOM_MUTED_ERROR_MESSAGE
+  if (code === 'MEMBER_MUTED') return MEMBER_MUTED_ERROR_MESSAGE
+  if (code === 'BOT_MUTED') return BOT_MUTED_ERROR_MESSAGE
+  if (code === 'GROUP_PERMISSION_DENIED') return GROUP_PERMISSION_DENIED_ERROR_MESSAGE
+  return null
+}
+
+export function isNonRetryableGroupMuteErrorCode(code: string | null | undefined): boolean {
+  return code === 'ROOM_MUTED' || code === 'MEMBER_MUTED' || code === 'BOT_MUTED'
+}
+
 export interface RoomListPageDto {
   items: RoomSummaryDto[]
   nextCursor: string | null
@@ -203,23 +223,53 @@ export interface UpdateRoomPayload {
   name?: string
   /** 省略保持原头像；显式 null 清除头像；严禁发送空字符串 "" */
   avatarUrl?: string | null
+  /** 省略保持原状态；显式布尔值更新全员禁言 */
+  allMuted?: boolean
 }
 
 export interface UpdateRoomResponseDto {
   roomId: string
   name: string
   avatarUrl?: string | null
+  allMuted?: boolean
   membershipVersion: string
 }
 
-export type RoomMemberRole = 'OWNER' | 'MEMBER' | 'BOT' | (string & {})
+export type RoomMemberRole = 'OWNER' | 'ADMIN' | 'MEMBER' | 'BOT' | (string & {})
 
 export interface RoomMemberDto {
   userId: string
   role: RoomMemberRole
   memberEpoch: string
   nicknameInRoom?: string | null
+  speakMutedUntil?: string | null
   user: PublicUser
+}
+
+export interface GroupAdminRoleResponseDto {
+  roomId: string
+  userId: string
+  role: RoomMemberRole
+  membershipVersion: string
+}
+
+export interface GroupMemberMuteResponseDto {
+  roomId: string
+  userId: string
+  speakMutedUntil: string | null
+  membershipVersion: string
+}
+
+export interface GroupTransferOwnerResponseDto {
+  roomId: string
+  ownerId: string
+  membershipVersion: string
+}
+
+export interface GroupDissolveResponseDto {
+  roomId: string
+  dissolved: boolean
+  membershipVersion: string
 }
 
 export interface RoomMembersPageDto {
@@ -429,6 +479,7 @@ export interface ChatReadUpdatedFramePayload {
 export type RoomsChangedReason =
   | 'ROOM_CREATED'
   | 'ROOM_UPDATED'
+  | 'ROOM_DISSOLVED'
   | 'MEMBER_JOINED'
   | 'MEMBER_LEFT'
   | 'MEMBER_REMOVED'
@@ -896,11 +947,16 @@ export function buildCreateGroupPayload(input: { name: string; avatarUrl?: strin
 }
 
 /**
- * 构造 PATCH /api/v2/rooms/{roomId} 请求体（仅群主）：
+ * 构造 PATCH /api/v2/rooms/{roomId} 请求体（群主或管理员）：
  * - name 改动时不可为空串或 null（<= 64 字符）
  * - avatarUrl 省略保持，显式 null 清空，非空必须通过持久头像白名单校验，严禁发送 ""
+ * - allMuted 省略保持，显式布尔值更新全员禁言
  */
-export function buildUpdateRoomPayload(input: { name?: string; avatarUrl?: string | null }): UpdateRoomPayload {
+export function buildUpdateRoomPayload(input: {
+  name?: string
+  avatarUrl?: string | null
+  allMuted?: boolean
+}): UpdateRoomPayload {
   const payload: UpdateRoomPayload = {}
   if (input.name !== undefined) {
     if (typeof input.name !== 'string' || !input.name.trim()) {
@@ -921,8 +977,14 @@ export function buildUpdateRoomPayload(input: { name?: string; avatarUrl?: strin
       throw new Error('avatarUrl 必须为受信任的持久头像路径或 null')
     }
   }
-  if (payload.name === undefined && payload.avatarUrl === undefined) {
-    throw new Error('至少需要更新群名称或群头像中的一项')
+  if (input.allMuted !== undefined) {
+    if (typeof input.allMuted !== 'boolean') {
+      throw new Error('allMuted 必须为布尔值')
+    }
+    payload.allMuted = input.allMuted
+  }
+  if (payload.name === undefined && payload.avatarUrl === undefined && payload.allMuted === undefined) {
+    throw new Error('至少需要更新群名称、群头像或全员禁言中的一项')
   }
   return payload
 }

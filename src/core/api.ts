@@ -31,6 +31,10 @@ import {
   type ContactRequestDto,
   type CreateGroupResponseDto,
   type DirectRoomResponseDto,
+  type GroupAdminRoleResponseDto,
+  type GroupDissolveResponseDto,
+  type GroupMemberMuteResponseDto,
+  type GroupTransferOwnerResponseDto,
   type HostCreateResponseDto,
   type HostFrameworkModelsResponseDto,
   type HostListResponseDto,
@@ -342,7 +346,7 @@ export function createV2ApiClient(options: V2ApiClientOptions) {
 
     async updateRoom(
       roomId: string,
-      patch: { name?: string; avatarUrl?: string | null },
+      patch: { name?: string; avatarUrl?: string | null; allMuted?: boolean },
       sessionEpoch?: number
     ): Promise<HttpResponse<UpdateRoomResponseDto>> {
       const body = buildUpdateRoomPayload(patch)
@@ -350,6 +354,91 @@ export function createV2ApiClient(options: V2ApiClientOptions) {
         method: 'PATCH',
         path: `/api/v2/rooms/${encodeURIComponent(roomId)}`,
         body,
+        sessionEpoch
+      })
+    },
+
+    async updateGroup(
+      roomId: string,
+      patch: { name?: string; avatarUrl?: string | null; allMuted?: boolean },
+      sessionEpoch?: number
+    ): Promise<HttpResponse<UpdateRoomResponseDto>> {
+      const body = buildUpdateRoomPayload(patch)
+      return await request<UpdateRoomResponseDto>({
+        method: 'PATCH',
+        path: `/api/v2/rooms/${encodeURIComponent(roomId)}`,
+        body,
+        sessionEpoch
+      })
+    },
+
+    async setGroupAdmin(
+      roomId: string,
+      targetUserId: string,
+      sessionEpoch?: number
+    ): Promise<HttpResponse<GroupAdminRoleResponseDto>> {
+      return await request<GroupAdminRoleResponseDto>({
+        method: 'PUT',
+        path: `/api/v2/rooms/${encodeURIComponent(roomId)}/admins/${encodeURIComponent(targetUserId)}`,
+        sessionEpoch
+      })
+    },
+
+    async removeGroupAdmin(
+      roomId: string,
+      targetUserId: string,
+      sessionEpoch?: number
+    ): Promise<HttpResponse<GroupAdminRoleResponseDto>> {
+      return await request<GroupAdminRoleResponseDto>({
+        method: 'DELETE',
+        path: `/api/v2/rooms/${encodeURIComponent(roomId)}/admins/${encodeURIComponent(targetUserId)}`,
+        sessionEpoch
+      })
+    },
+
+    async muteGroupMember(
+      roomId: string,
+      targetUserId: string,
+      durationSeconds: number | null,
+      sessionEpoch?: number
+    ): Promise<HttpResponse<GroupMemberMuteResponseDto>> {
+      return await request<GroupMemberMuteResponseDto>({
+        method: 'PUT',
+        path: `/api/v2/rooms/${encodeURIComponent(roomId)}/members/${encodeURIComponent(targetUserId)}/mute`,
+        body: { durationSeconds },
+        sessionEpoch
+      })
+    },
+
+    async unmuteGroupMember(
+      roomId: string,
+      targetUserId: string,
+      sessionEpoch?: number
+    ): Promise<HttpResponse<GroupMemberMuteResponseDto>> {
+      return await request<GroupMemberMuteResponseDto>({
+        method: 'DELETE',
+        path: `/api/v2/rooms/${encodeURIComponent(roomId)}/members/${encodeURIComponent(targetUserId)}/mute`,
+        sessionEpoch
+      })
+    },
+
+    async transferGroupOwner(
+      roomId: string,
+      targetUserId: string,
+      sessionEpoch?: number
+    ): Promise<HttpResponse<GroupTransferOwnerResponseDto>> {
+      return await request<GroupTransferOwnerResponseDto>({
+        method: 'PUT',
+        path: `/api/v2/rooms/${encodeURIComponent(roomId)}/owner`,
+        body: { targetUserId },
+        sessionEpoch
+      })
+    },
+
+    async dissolveGroup(roomId: string, sessionEpoch?: number): Promise<HttpResponse<GroupDissolveResponseDto>> {
+      return await request<GroupDissolveResponseDto>({
+        method: 'DELETE',
+        path: `/api/v2/rooms/${encodeURIComponent(roomId)}`,
         sessionEpoch
       })
     },
