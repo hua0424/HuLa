@@ -13,13 +13,13 @@ export interface PickedFile {
   webFile?: File
 }
 
-export interface UploadedAttachment {
-  attachmentId: string
-  fileName: string
-  contentType: string
-  byteSize: number
-  sha256: string
-  expiresAt: string
+export interface PresignedUploadParams {
+  file: PickedFile
+  uploadUrl: string
+  uploadHeaders: Record<string, string>
+  sessionEpoch: number
+  signal?: AbortSignal
+  onProgress?: (loaded: number, total: number) => void
 }
 
 export interface AttachmentPreviewResult {
@@ -36,13 +36,8 @@ export interface ObjectUrlRegistry {
 
 export interface FilePort {
   pickFiles(options: { accept: 'image' | 'file'; multiple?: boolean; maxBytes: number }): Promise<PickedFile[]>
-  uploadRoomAttachment(params: {
-    roomId: string
-    file: PickedFile
-    sessionEpoch: number
-    signal?: AbortSignal
-    onProgress?: (loaded: number, total: number) => void
-  }): Promise<UploadedAttachment>
+  /** 使用服务端预签发的 OSS 暂存区 PUT 凭证直传附件（无站内凭证） */
+  uploadPresignedAttachment(params: PresignedUploadParams): Promise<void>
   uploadAvatar(params: { file: PickedFile; sessionEpoch: number; signal?: AbortSignal }): Promise<{ avatarUrl: string }>
   resolveAttachmentPreviewUrl(params: {
     attachmentId: string
@@ -50,10 +45,10 @@ export interface FilePort {
     fileName: string
     contentType: string
     expiresAt?: string | null
-    expectedSha256?: string | null
     sessionEpoch: number
     signal?: AbortSignal
   }): Promise<AttachmentPreviewResult>
+  /** Web 端执行 HEAD 预检 + 原生浏览器下载（不碰 IDB）；原生端打开已缓存本地文件 */
   openOrSaveAttachment(attachmentId: string, sessionEpoch: number, signal?: AbortSignal): Promise<void>
   /** H5 释放当前或历史全部受管 ObjectURL；原生端为 no-op */
   revokeAllObjectUrls(): void

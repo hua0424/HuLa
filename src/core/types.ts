@@ -1,3 +1,32 @@
+import {
+  type AttachmentKind,
+  type AttachmentMessageBody,
+  assertHumanTextLimit,
+  buildSendMessagePayload,
+  countUnicodeCodePoints,
+  countUtf8Bytes,
+  formatMessagePreviewText,
+  type HumanTextLimitValidationResult,
+  isAttachmentMessageBody,
+  isMixedAttachmentItem,
+  isMixedMessageBody,
+  isSupportedImageMime,
+  MAX_ATTACHMENTS_PER_MESSAGE,
+  MAX_HUMAN_TEXT_CODE_POINTS,
+  MAX_HUMAN_TEXT_UTF8_BYTES,
+  type MixedAttachmentItem,
+  type MixedMessageBody,
+  type NormalizedMessageBody,
+  normalizeMentions,
+  normalizeMessageBody,
+  type OutgoingAttachmentMessageBody,
+  type OutgoingMessageBody,
+  type OutgoingMixedMessageBody,
+  type SendMessagePayload,
+  type ServerMessageBody,
+  type TextMessageBody,
+  validateHumanTextLimit
+} from '@/core/messageBody'
 import type { AccountType, PublicUser, V2Account } from '@/platform/contracts/auth'
 import type {
   LocalMessageRecord,
@@ -8,42 +37,47 @@ import type {
   RoomType
 } from '@/platform/contracts/storage'
 
-/**
- * 文本消息体（与 #537 及 contract-decisions-20261211-v1.md 对齐）
- */
-export interface TextMessageBody {
-  text: string
+export {
+  type AttachmentKind,
+  type AttachmentMessageBody,
+  assertHumanTextLimit,
+  buildSendMessagePayload,
+  countUnicodeCodePoints,
+  countUtf8Bytes,
+  formatMessagePreviewText,
+  type HumanTextLimitValidationResult,
+  isAttachmentMessageBody,
+  isMixedAttachmentItem,
+  isMixedMessageBody,
+  isSupportedImageMime,
+  MAX_ATTACHMENTS_PER_MESSAGE,
+  MAX_HUMAN_TEXT_CODE_POINTS,
+  MAX_HUMAN_TEXT_UTF8_BYTES,
+  type MixedAttachmentItem,
+  type MixedMessageBody,
+  type NormalizedMessageBody,
+  normalizeMentions,
+  normalizeMessageBody,
+  type OutgoingAttachmentMessageBody,
+  type OutgoingMessageBody,
+  type OutgoingMixedMessageBody,
+  type SendMessagePayload,
+  type ServerMessageBody,
+  type TextMessageBody,
+  validateHumanTextLimit
 }
 
-/**
- * 上行发送 IMAGE / FILE 消息时的 body DTO（仅传 attachmentId，供 #541/#542 复用）
- */
-export interface OutgoingAttachmentMessageBody {
-  attachmentId: string
-}
-
-/**
- * 下行读接口 / WS chat.message / 会话预览中的 IMAGE / FILE 消息体（严格 6 字段，与 POST /attachments 201 响应一致）
- */
-export interface AttachmentMessageBody {
-  attachmentId: string
+export interface PresignAttachmentPayload {
   fileName: string
   contentType: string
   byteSize: number
-  sha256: string
-  expiresAt: string
 }
 
-export type OutgoingMessageBody = TextMessageBody | OutgoingAttachmentMessageBody
-export type ServerMessageBody = TextMessageBody | AttachmentMessageBody
-
-export interface SendMessagePayload {
-  clientMessageId: string
-  memberEpoch: string
-  kind: MessageKind
-  body: OutgoingMessageBody
-  mentions?: string[]
-  inReplyTo?: string
+export interface PresignAttachmentResponseDto {
+  attachmentId: string
+  uploadUrl: string
+  uploadHeaders: Record<string, string>
+  uploadBy: string
 }
 
 export interface SendMessageReceiptDto {
@@ -841,7 +875,6 @@ export interface V2TimelineItem {
   errorCode: string | null
 }
 
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const TRUSTED_PERSISTENT_AVATAR_PATH_RE = /^\/api\/v2\/assets\/avatars\/[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
 
 /**
@@ -989,28 +1022,6 @@ export function buildUpdateRoomPayload(input: {
   return payload
 }
 
-export function normalizeMentions(mentions?: string[] | null): string[] {
-  if (!Array.isArray(mentions) || mentions.length === 0) return []
-  const seen = new Set<string>()
-  const deduped: string[] = []
-  for (const raw of mentions) {
-    if (typeof raw !== 'string') continue
-    const id = raw.trim()
-    if (!id || seen.has(id)) continue
-    seen.add(id)
-    deduped.push(id)
-  }
-  return deduped
-}
-
-const SUPPORTED_IMAGE_MIME_SET = new Set(['image/png', 'image/jpeg', 'image/jpg', 'image/gif', 'image/webp'])
-
-export function isSupportedImageMime(contentType: string | null | undefined): boolean {
-  if (typeof contentType !== 'string') return false
-  const base = contentType.split(';')[0]?.trim().toLowerCase() ?? ''
-  return SUPPORTED_IMAGE_MIME_SET.has(base)
-}
-
 /**
  * 构造 PATCH /api/v2/contacts/{peerUserId}/remark 请求体：
  * - 必填字符串，空串 "" 表示清空，严禁传 null
@@ -1059,67 +1070,6 @@ export function isBotAccount(account: { id?: string | null; accountType?: string
   return account?.accountType === 'BOT' || Boolean(account?.id?.startsWith('bot_'))
 }
 
-/**
- * 构造 POST /api/v2/rooms/{roomId}/messages 请求体：
- * - 严格保留 #537 TEXT 无 @ 时的最小请求体字节语义（省略空 mentions 与缺失 inReplyTo，绝不发 null）
- * - IMAGE / FILE 上行 body 仅含 { attachmentId }
- */
-export function buildSendMessagePayload(input: {
-  clientMessageId: string
-  memberEpoch: string
-  kind: MessageKind
-  body: OutgoingMessageBody
-  mentions?: string[]
-  inReplyTo?: string | null
-}): SendMessagePayload {
-  const clientId = input.clientMessageId.trim().toLowerCase()
-  if (!UUID_RE.test(clientId)) {
-    throw new Error(`clientMessageId 必须为标准 UUID: ${input.clientMessageId}`)
-  }
-  const memberEpoch = input.memberEpoch.trim()
-  if (!/^\d+$/.test(memberEpoch)) {
-    throw new Error(`无效的 memberEpoch: ${input.memberEpoch}`)
-  }
-
-  let body: OutgoingMessageBody
-  if (input.kind === 'TEXT') {
-    const text = (input.body as TextMessageBody)?.text
-    if (typeof text !== 'string' || !text.trim()) {
-      throw new Error('消息正文不能为空')
-    }
-    if (Array.from(text).length > 32_768) {
-      throw new Error('消息正文不能超过 32768 字符')
-    }
-    body = { text }
-  } else {
-    const attachmentId = (input.body as OutgoingAttachmentMessageBody)?.attachmentId?.trim()
-    if (!attachmentId) {
-      throw new Error(`${input.kind} 消息缺少 attachmentId`)
-    }
-    body = { attachmentId }
-  }
-
-  const payload: SendMessagePayload = {
-    clientMessageId: clientId,
-    memberEpoch,
-    kind: input.kind,
-    body
-  }
-
-  if (Array.isArray(input.mentions) && input.mentions.length > 0) {
-    const deduped = normalizeMentions(input.mentions)
-    if (deduped.length > 0) {
-      payload.mentions = deduped
-    }
-  }
-
-  if (typeof input.inReplyTo === 'string' && input.inReplyTo.trim().length > 0) {
-    payload.inReplyTo = input.inReplyTo.trim()
-  }
-
-  return payload
-}
-
 export function buildRoomPreferencesPayload(input: {
   memberEpoch: string
   pinned?: boolean
@@ -1140,37 +1090,6 @@ export function buildRoomPreferencesPayload(input: {
     throw new Error('至少需要传入 pinned 或 muted 布尔值')
   }
   return payload
-}
-
-export function isAttachmentMessageBody(body: unknown): body is AttachmentMessageBody {
-  if (!body || typeof body !== 'object') return false
-  const rec = body as Record<string, unknown>
-  return (
-    typeof rec.attachmentId === 'string' &&
-    typeof rec.fileName === 'string' &&
-    typeof rec.contentType === 'string' &&
-    typeof rec.byteSize === 'number' &&
-    Number.isInteger(rec.byteSize) &&
-    typeof rec.sha256 === 'string' &&
-    typeof rec.expiresAt === 'string'
-  )
-}
-
-export function formatMessagePreviewText(kind: MessageKind, body: unknown): string {
-  if (kind === 'TEXT') {
-    const text = (body as Partial<TextMessageBody> | null)?.text
-    return typeof text === 'string' ? text : ''
-  }
-  if (kind === 'IMAGE') {
-    if (isAttachmentMessageBody(body) && body.fileName) {
-      return `[图片] ${body.fileName}`
-    }
-    return '[图片]'
-  }
-  if (isAttachmentMessageBody(body) && body.fileName) {
-    return `[文件] ${body.fileName}`
-  }
-  return '[文件]'
 }
 
 export function serverMessageToLocalRecord(roomId: string, msg: ServerMessageDto): LocalMessageRecord {

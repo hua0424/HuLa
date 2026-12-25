@@ -968,6 +968,9 @@ describe('aichat V2 #619: group admin, mute, owner transfer & soft dissolve', ()
             nextCursor: null
           }
         }
+        if (req.method === 'POST' && req.path === '/api/v2/rooms/grp_mute_403/attachments/presign') {
+          throw new V2HttpError(403, sendFailCode, sendFailCode, 'req_presign_muted')
+        }
         if (req.method === 'POST' && req.path === '/api/v2/rooms/grp_mute_403/messages') {
           sendPostCalls += 1
           throw new V2HttpError(403, sendFailCode, sendFailCode, `req_${sendPostCalls}`)
@@ -994,12 +997,9 @@ describe('aichat V2 #619: group admin, mute, owner transfer & soft dissolve', ()
       })
       expect(sendPostCalls).toBe(postsBeforeRetry1)
 
-      // 2) Attachment upload 403 MEMBER_MUTED -> triggers syncRooms
+      // 2) Attachment presign 403 MEMBER_MUTED -> triggers syncRooms
       sendFailCode = 'MEMBER_MUTED'
       const callsBeforeUpload = listRoomsCalls
-      vi.spyOn(platform.file, 'uploadRoomAttachment').mockRejectedValueOnce(
-        new V2HttpError(403, 'MEMBER_MUTED', 'muted', 'req_up_muted')
-      )
       await expect(
         chatStore.sendAttachmentMessage('grp_mute_403', {
           id: 'picked_a',

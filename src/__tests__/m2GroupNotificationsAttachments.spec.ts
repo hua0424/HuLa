@@ -429,6 +429,7 @@ describe('v2 #541 M2 Group Chat, Preferences, Notifications, Attachments & Soft-
     sessionStore.bindPlatform(platform)
 
     const sendBodies: unknown[] = []
+    let presignSeq = 0
     platform.mockControls!.setHttpHandler((req) => {
       if (req.method === 'GET' && req.path === '/api/v2/rooms') {
         return {
@@ -436,35 +437,44 @@ describe('v2 #541 M2 Group Chat, Preferences, Notifications, Attachments & Soft-
           nextCursor: null
         }
       }
+      if (req.method === 'POST' && req.path === '/api/v2/rooms/grp_att/attachments/presign') {
+        presignSeq += 1
+        const pBody = req.body as { fileName: string; contentType: string; byteSize: number }
+        return {
+          attachmentId: `att_presign_${presignSeq}`,
+          uploadUrl: `https://oss.example.test/staging/att_presign_${presignSeq}`,
+          uploadHeaders: { 'Content-Type': pBody.contentType },
+          uploadBy: '2026-12-12T10:15:00.000Z'
+        }
+      }
       if (req.method === 'POST' && req.path === '/api/v2/rooms/grp_att/messages') {
         sendBodies.push(req.body)
         const body = req.body as {
           clientMessageId: string
-          kind: 'IMAGE' | 'FILE'
-          body: { attachmentId: string }
+          kind?: 'IMAGE' | 'FILE' | 'MIXED'
+          body: { attachmentIds?: string[]; attachmentId?: string }
           mentions?: string[]
           inReplyTo?: string
         }
+        const firstAttId = body.body.attachmentIds?.[0] ?? body.body.attachmentId ?? 'att_1'
         return {
           receipt: {
-            messageId: `msg_${body.body.attachmentId}`,
+            messageId: `msg_${firstAttId}`,
             seq: '56',
             clientMessageId: body.clientMessageId,
             committedAt: '2026-12-12T10:00:00.000Z'
           },
           message: {
-            messageId: `msg_${body.body.attachmentId}`,
+            messageId: `msg_${firstAttId}`,
             seq: '56',
             senderId: 'usr_alice_01',
             senderType: 'HUMAN',
-            kind: body.kind,
+            kind: 'IMAGE',
             body: {
-              attachmentId: body.body.attachmentId,
-              fileName: body.kind === 'IMAGE' ? 'photo.png' : 'spec.pdf',
-              contentType: body.kind === 'IMAGE' ? 'image/png' : 'application/pdf',
-              byteSize: 2048,
-              sha256: 'a'.repeat(64),
-              expiresAt: '2026-12-15T10:00:00.000Z'
+              attachmentId: firstAttId,
+              fileName: 'photo.png',
+              contentType: 'image/png',
+              byteSize: 2048
             },
             mentions: body.mentions ?? [],
             inReplyTo: body.inReplyTo ?? null,
@@ -555,7 +565,7 @@ describe('v2 #541 M2 Group Chat, Preferences, Notifications, Attachments & Soft-
       })
     ).rejects.toMatchObject({ status: 413, code: 'ATTACHMENT_TOO_LARGE' })
 
-    // 正常单步上传图片 + 发送 IMAGE 消息（body 精确仅含 { attachmentId }，回读为 6 字段）
+    // 正常两步预签直传图片 + 统一 attachmentIds 发送（省略 kind，由服务端魔数嗅探裁定，无 sha256）
     const sentImg = await chatStore.sendAttachmentMessage(
       'grp_att',
       {
@@ -568,21 +578,14 @@ describe('v2 #541 M2 Group Chat, Preferences, Notifications, Attachments & Soft-
     )
     expect(sentImg.kind).toBe('IMAGE')
     expect(sendBodies[0]).toMatchObject({
-      kind: 'IMAGE',
-      body: { attachmentId: expect.stringMatching(/^att_/) },
+      body: { attachmentIds: [expect.stringMatching(/^att_/)] },
       inReplyTo: 'm_55',
       mentions: ['usr_bob_02']
     })
-    expect(Object.keys((sendBodies[0] as { body: Record<string, unknown> }).body)).toEqual(['attachmentId'])
+    expect('kind' in (sendBodies[0] as Record<string, unknown>)).toBe(false)
+    expect(Object.keys((sendBodies[0] as { body: Record<string, unknown> }).body)).toEqual(['attachmentIds'])
     const storedBody = JSON.parse(sentImg.bodyJson)
-    expect(Object.keys(storedBody).sort()).toEqual([
-      'attachmentId',
-      'byteSize',
-      'contentType',
-      'expiresAt',
-      'fileName',
-      'sha256'
-    ])
+    expect(Object.keys(storedBody).sort()).toEqual(['attachmentId', 'byteSize', 'contentType', 'fileName'])
 
     // H5 粘贴/拖放转换校验
     const validWebFile = new File([new Uint8Array(12)], 'clip.png', { type: 'image/png' })
@@ -1124,16 +1127,16 @@ describe('v2 #541 M2 Group Chat, Preferences, Notifications, Attachments & Soft-
     await sessionStore.login({ username: 'alice', password: 'password123' })
 
     let capturedSignal: AbortSignal | undefined
-    let resolvePreview!: (val: { url: string; localCached: boolean }) => void
-    const resolveSpy = vi.spyOn(platform.file, 'resolveAttachmentPreviewUrl').mockImplementation(
-      (params) =>
-        new Promise((res, rej) => {
-          capturedSignal = params.signal
-          resolvePreview = res
-          params.signal?.addEventListener('abort', () => rej(new DOMException('aborted', 'AbortError')))
+    let resolveOpen!: () => void
+    const resolveSpy = vi.spyOn(platform.file, 'resolveAttachmentPreviewUrl')
+    const openSpy = vi.spyOn(platform.file, 'openOrSaveAttachment').mockImplementation(
+      (_attId, _epoch, signal) =>
+        new Promise<void>((res, rej) => {
+          capturedSignal = signal
+          resolveOpen = res
+          signal?.addEventListener('abort', () => rej(new DOMException('aborted', 'AbortError')))
         })
     )
-    const openSpy = vi.spyOn(platform.file, 'openOrSaveAttachment').mockResolvedValue()
 
     const room: V2RoomView = {
       roomId: 'grp_file_ui',
@@ -1224,24 +1227,25 @@ describe('v2 #541 M2 Group Chat, Preferences, Notifications, Attachments & Soft-
       }
     })
 
-    // 1) 点击打开大文件 -> 出现取消按钮 -> 点击取消后立即中止且不调 openOrSaveAttachment
+    // 1) Web 端点击打开大文件：直走 HEAD 预检原生下载（绝不调 resolveAttachmentPreviewUrl），出现取消按钮 -> 点击取消后立即中止
     await wrapper.get('[data-testid="v2-attachment-open-att_50m"]').trigger('click')
+    expect(resolveSpy).not.toHaveBeenCalled()
     expect(wrapper.find('[data-testid="v2-attachment-cancel-att_50m"]').exists()).toBe(true)
     await wrapper.get('[data-testid="v2-attachment-cancel-att_50m"]').trigger('click')
     await flushPromises()
     expect(capturedSignal?.aborted).toBe(true)
-    expect(openSpy).not.toHaveBeenCalled()
     expect(wrapper.find('[data-testid="v2-attachment-error-att_50m"]').exists()).toBe(false)
 
-    // 2) 再次点击并完成下载 -> openOrSaveAttachment 收到 AbortSignal
+    // 2) 再次点击并完成 HEAD 预检下载 -> openOrSaveAttachment 收到 AbortSignal
     await wrapper.get('[data-testid="v2-attachment-open-att_50m"]').trigger('click')
-    resolvePreview({ url: 'blob:att_50m', localCached: false })
+    resolveOpen()
     await flushPromises()
-    expect(openSpy).toHaveBeenCalledTimes(1)
-    expect(openSpy.mock.calls[0][2]).toBeInstanceOf(AbortSignal)
+    expect(openSpy).toHaveBeenCalledTimes(2)
+    expect(openSpy.mock.calls[1][2]).toBeInstanceOf(AbortSignal)
+    expect(resolveSpy).not.toHaveBeenCalled()
 
     // 3) P2-6: 永久 410 FILE 附件后禁用下载按钮
-    resolveSpy.mockRejectedValueOnce(new V2HttpError(410, 'ATTACHMENT_EXPIRED', 'expired', 'req-410'))
+    openSpy.mockRejectedValueOnce(new V2HttpError(410, 'ATTACHMENT_EXPIRED', 'expired', 'req-410'))
     await wrapper.get('[data-testid="v2-attachment-open-att_file_410"]').trigger('click')
     await flushPromises()
     const expiredFileErrorText = wrapper.get('[data-testid="v2-attachment-error-att_file_410"]').text()
@@ -1375,11 +1379,13 @@ describe('v2 #541 M2 Group Chat, Preferences, Notifications, Attachments & Soft-
     )
     nativeWrapper.unmount()
 
-    // 2) Web/H5 端：已缓存附件保持 "离线打开 / 保存" 文案与行为不变
+    // 2) Web/H5 端：FILE 永不自动拉取/进 IDB，点击直走 openOrSaveAttachment 原生下载，按钮文案保持 "下载 / 打开"
     const webPlatform = createPlatformContainer({ mode: 'mock', runtimePlatform: 'web' })
     sessionStore.bindPlatform(webPlatform)
     webPlatform.mockControls!.setHttpHandler(() => ({ items: [], nextCursor: null }))
     await sessionStore.login({ username: 'alice', password: 'password123' })
+    const webPreviewSpy = vi.spyOn(webPlatform.file, 'resolveAttachmentPreviewUrl')
+    const webOpenSpy = vi.spyOn(webPlatform.file, 'openOrSaveAttachment')
 
     const webWrapper = mount(V2ChatPane, {
       props: {
@@ -1392,7 +1398,9 @@ describe('v2 #541 M2 Group Chat, Preferences, Notifications, Attachments & Soft-
     })
     await webWrapper.get('[data-testid="v2-attachment-open-att_t08_doc"]').trigger('click')
     await flushPromises()
-    expect(webWrapper.get('[data-testid="v2-attachment-open-att_t08_doc"]').text().trim()).toBe('离线打开 / 保存')
+    expect(webPreviewSpy).not.toHaveBeenCalled()
+    expect(webOpenSpy).toHaveBeenCalledWith('att_t08_doc', webPlatform.sessionEpoch.current, expect.any(AbortSignal))
+    expect(webWrapper.get('[data-testid="v2-attachment-open-att_t08_doc"]').text().trim()).toBe('下载 / 打开')
     webWrapper.unmount()
   })
 

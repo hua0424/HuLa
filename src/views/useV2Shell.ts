@@ -31,6 +31,10 @@ export function useV2Shell() {
   const activeTab = ref<V2ShellTab>('chat')
   const initializing = ref(!sessionStore.isAuthenticated)
   const sendError = ref<string | null>(null)
+  const sendingComposedByRoom = ref<Record<string, boolean>>({})
+  const sendingComposed = computed(() =>
+    Boolean(chatStore.activeRoomId && sendingComposedByRoom.value[chatStore.activeRoomId])
+  )
   const cancelError = ref<string | null>(null)
   const cancellingKeys = ref<Record<string, boolean>>({})
   const creatingGroup = ref(false)
@@ -111,6 +115,7 @@ export function useV2Shell() {
     () => sessionStore.sessionEpoch,
     () => {
       sendError.value = null
+      sendingComposedByRoom.value = {}
       cancelError.value = null
       cancellingKeys.value = {}
       creatingGroup.value = false
@@ -340,6 +345,49 @@ export function useV2Shell() {
     }
   }
 
+  const handleSendComposed = async (payload: {
+    text: string
+    files: PickedFile[]
+    inReplyTo?: string | null
+    mentions?: string[]
+    onUploadsReady?: () => void
+    onSuccess?: () => void
+    onError?: (message: string) => void
+  }) => {
+    const targetRoomId = chatStore.activeRoomId
+    if (!targetRoomId || sendingComposedByRoom.value[targetRoomId]) return
+    sendingComposedByRoom.value = { ...sendingComposedByRoom.value, [targetRoomId]: true }
+    sendError.value = null
+    try {
+      await chatStore.sendComposedMessage(targetRoomId, {
+        text: payload.text,
+        files: payload.files,
+        inReplyTo: payload.inReplyTo,
+        mentions: payload.mentions,
+        onUploadsReady: payload.onUploadsReady
+      })
+      payload.onSuccess?.()
+    } catch (error) {
+      if (error instanceof SessionEpochStaleError) return
+      if (error instanceof Error && error.name === 'AbortError') {
+        payload.onError?.('')
+        return
+      }
+      syncRoomsIfUserMutedError(error)
+      const msg = formatSendError(error)
+      if (chatStore.activeRoomId === targetRoomId) {
+        sendError.value = msg
+      }
+      payload.onError?.(msg)
+    } finally {
+      if (sendingComposedByRoom.value[targetRoomId]) {
+        const next = { ...sendingComposedByRoom.value }
+        delete next[targetRoomId]
+        sendingComposedByRoom.value = next
+      }
+    }
+  }
+
   const handleUploadFile = async (payload: {
     file: PickedFile
     kind?: 'IMAGE' | 'FILE'
@@ -416,6 +464,7 @@ export function useV2Shell() {
     activeTab,
     initializing,
     sendError,
+    sendingComposed,
     cancelError,
     cancellingKeys,
     creatingGroup,
@@ -439,6 +488,7 @@ export function useV2Shell() {
     handleStartDirect,
     handleCreateGroup,
     handleSend,
+    handleSendComposed,
     handleRefreshTask,
     handleCancelTask,
     handleUploadFile,

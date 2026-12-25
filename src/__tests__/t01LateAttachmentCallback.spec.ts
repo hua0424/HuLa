@@ -302,7 +302,7 @@ describe('T01 late attachment callback isolation (TauriFilePort & V2ChatPane)', 
 
     const filePort: FilePort = {
       pickFiles: vi.fn(async () => []),
-      uploadRoomAttachment: vi.fn(),
+      uploadPresignedAttachment: vi.fn(),
       uploadAvatar: vi.fn(),
       resolveAttachmentPreviewUrl: vi.fn((params) => {
         const deferred = makeDeferred<AttachmentPreviewResult>()
@@ -402,7 +402,7 @@ describe('T01 late attachment callback isolation (TauriFilePort & V2ChatPane)', 
 
     const filePort: FilePort = {
       pickFiles: vi.fn(async () => []),
-      uploadRoomAttachment: vi.fn(),
+      uploadPresignedAttachment: vi.fn(),
       uploadAvatar: vi.fn(),
       resolveAttachmentPreviewUrl: vi.fn((params) => {
         const deferred = makeDeferred<AttachmentPreviewResult>()

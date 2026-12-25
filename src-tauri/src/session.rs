@@ -116,6 +116,7 @@ pub struct V2SessionManager {
     transfers: std::sync::Mutex<TransferRegistry>,
     http_client: reqwest::Client,
     streaming_client: reqwest::Client,
+    no_redirect_streaming_client: reqwest::Client,
 }
 
 impl std::fmt::Debug for V2SessionManager {
@@ -137,6 +138,11 @@ impl V2SessionManager {
             .connect_timeout(Duration::from_secs(15))
             .build()
             .map_err(|e| format!("初始化 V2 Streaming HTTP Client 失败: {e}"))?;
+        let no_redirect_streaming_client = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(15))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|e| format!("初始化 V2 No-Redirect Streaming HTTP Client 失败: {e}"))?;
         let (epoch_tx, _) = watch::channel(0_u64);
 
         Ok(Self {
@@ -151,6 +157,7 @@ impl V2SessionManager {
             transfers: std::sync::Mutex::new(TransferRegistry::new()),
             http_client,
             streaming_client,
+            no_redirect_streaming_client,
         })
     }
 
@@ -220,6 +227,10 @@ impl V2SessionManager {
 
     pub fn streaming_client(&self) -> &reqwest::Client {
         &self.streaming_client
+    }
+
+    pub fn no_redirect_streaming_client(&self) -> &reqwest::Client {
+        &self.no_redirect_streaming_client
     }
 
     pub fn subscribe_epoch_cancel(&self) -> watch::Receiver<u64> {

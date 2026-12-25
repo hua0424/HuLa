@@ -104,12 +104,14 @@ describe('v2 #589 web desktop fixes', () => {
       expect(unoIdx).toBeGreaterThan(resetIdx)
     })
 
-    it('uses normal bubble line-height and restores .v2-bot-markdown base rules in V2ChatPane.vue', () => {
+    it('uses normal bubble line-height and restores .v2-bot-markdown base rules in V2MessageBody.vue', () => {
       const chatPaneSource = readFileSync(resolve(process.cwd(), 'src/components/V2ChatPane.vue'), 'utf8')
+      const messageBodySource = readFileSync(resolve(process.cwd(), 'src/components/V2MessageBody.vue'), 'utf8')
       expect(chatPaneSource).not.toContain('leading-1.5')
-      expect(chatPaneSource).toMatch(/leading-normal|leading-\[1\.5\]/)
+      expect(messageBodySource).not.toContain('leading-1.5')
+      expect(messageBodySource).toMatch(/leading-normal|leading-\[1\.5\]/)
 
-      const styleMatch = chatPaneSource.match(/<style scoped>([\s\S]*?)<\/style>/)
+      const styleMatch = messageBodySource.match(/<style scoped>([\s\S]*?)<\/style>/)
       expect(styleMatch).not.toBeNull()
       const styleBlock = styleMatch![1]
       expect(styleBlock).toMatch(/\.v2-bot-markdown\s*\{[^}]*line-height:\s*1\.6/)

@@ -915,6 +915,9 @@ describe('v2 #618 Bot Share Security Baseline & Public Account Description', () 
           hasMore: false
         }
       }
+      if (req.path === '/api/v2/rooms/dm_ext_bot/attachments/presign' && req.method === 'POST') {
+        throw new V2HttpError(403, sendMode, sendMode, `req_presign_${sendMode}`)
+      }
       if (req.path === '/api/v2/rooms/dm_ext_bot/messages' && req.method === 'POST') {
         sendPostCalls += 1
         throw new V2HttpError(403, sendMode, sendMode, `req_${sendMode}`)
@@ -979,11 +982,13 @@ describe('v2 #618 Bot Share Security Baseline & Public Account Description', () 
     })
     expect(sendPostCalls).toBe(2)
 
-    // 3) Attachment upload -> 403 BOT_PRIVATE and 403 BOT_NOT_FRIEND: clear Chinese error, zero follow-up /messages POST
-    const uploadSpy = vi.spyOn(platform.file, 'uploadRoomAttachment')
-    uploadSpy.mockRejectedValueOnce(new V2HttpError(403, 'BOT_PRIVATE', 'private', 'req_up_priv'))
+    // 3) Attachment presign -> 403 BOT_PRIVATE and 403 BOT_NOT_FRIEND on Send: clear Chinese error, zero follow-up /messages POST
+    sendMode = 'BOT_PRIVATE'
     platform.mockControls!.queuePickedFiles([{ id: 'f_1', name: 'doc.txt', mimeType: 'text/plain', byteSize: 64 }])
     await shell.get('[data-testid="v2-composer-pick-file"]').trigger('click')
+    await flushPromises()
+    expect(shell.find('[data-testid="v2-staged-file-f_1"]').exists()).toBe(true)
+    await shell.get('[data-testid="v2-composer-send"]').trigger('click')
     await flushPromises()
     expect(shell.get('[data-testid="v2-chat-send-error"]').text()).toContain('BOT_PRIVATE')
     expect(shell.get('[data-testid="v2-chat-send-error"]').text()).toContain('仅主人可用')
@@ -991,9 +996,12 @@ describe('v2 #618 Bot Share Security Baseline & Public Account Description', () 
     expect(sessionStore.isAuthenticated).toBe(true)
     expect(chatStore.roomsById.dm_ext_bot).toBeDefined()
 
-    uploadSpy.mockRejectedValueOnce(new V2HttpError(403, 'BOT_NOT_FRIEND', 'not friend', 'req_up_nf'))
+    sendMode = 'BOT_NOT_FRIEND'
+    await shell.get('[data-testid="v2-staged-clear"]').trigger('click')
     platform.mockControls!.queuePickedFiles([{ id: 'f_2', name: 'doc2.txt', mimeType: 'text/plain', byteSize: 64 }])
     await shell.get('[data-testid="v2-composer-pick-file"]').trigger('click')
+    await flushPromises()
+    await shell.get('[data-testid="v2-composer-send"]').trigger('click')
     await flushPromises()
     expect(shell.get('[data-testid="v2-chat-send-error"]').text()).toContain('BOT_NOT_FRIEND')
     expect(shell.get('[data-testid="v2-chat-send-error"]').text()).toContain('尚非好友')

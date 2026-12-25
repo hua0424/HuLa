@@ -108,6 +108,26 @@ pub struct V2UploadMultipartOutput {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct V2UploadPresignedPutInput {
+    pub upload_id: String,
+    pub upload_url: String,
+    #[serde(default)]
+    pub upload_headers: std::collections::HashMap<String, String>,
+    pub file_path: String,
+    pub session_epoch: u64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct V2UploadPresignedPutOutput {
+    pub status: u16,
+    pub request_id: String,
+    pub body_text: String,
+    pub byte_size: u64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct V2DownloadAttachmentInput {
     pub url: String,
     pub attachment_id: String,
@@ -115,8 +135,6 @@ pub struct V2DownloadAttachmentInput {
     pub file_name: String,
     pub content_type: String,
     pub expires_at: Option<String>,
-    #[serde(default)]
-    pub expected_sha256: Option<String>,
     #[serde(default)]
     pub transfer_id: Option<String>,
     pub session_epoch: u64,
@@ -130,7 +148,6 @@ pub struct V2DownloadAttachmentOutput {
     pub local_path: Option<String>,
     pub rel_path: Option<String>,
     pub byte_size: u64,
-    pub sha256: Option<String>,
     pub error_body: Option<String>,
 }
 
@@ -229,9 +246,11 @@ fn fallback_http_error_body(status: u16, request_id: &str, raw_body: &str) -> St
     .to_string()
 }
 
-fn normalize_sha256_hex(raw: Option<&str>) -> Option<String> {
-    raw.map(|s| s.trim().to_ascii_lowercase())
-        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+fn is_forbidden_presigned_put_header(name: &str) -> bool {
+    matches!(
+        name.trim().to_ascii_lowercase().as_str(),
+        "authorization" | "cookie" | "x-csrf-token" | "x-request-id" | "host" | "content-length"
+    )
 }
 
 fn sanitize_attachment_id(attachment_id: &str) -> String {
@@ -548,6 +567,201 @@ pub async fn upload_multipart_core(
     })
 }
 
+/// 无 Authorization / Cookie / CSRF 头的流式 Presigned PUT 上传（#624 直传 OSS 暂存区），
+/// 仅转发服务端签发的 upload_headers，支持进度回报、分块空闲超时、显式取消与切号实时中断。
+pub async fn upload_presigned_put_core(
+    manager: &Arc<V2SessionManager>,
+    input: V2UploadPresignedPutInput,
+    chunk_idle_timeout: Duration,
+    on_progress: Option<Arc<dyn Fn(V2UploadProgressPayload) + Send + Sync>>,
+) -> Result<V2UploadPresignedPutOutput, String> {
+    let mut transfer_cancel_rx = manager.register_transfer(&input.upload_id);
+    let _transfer_guard = TransferRegistryGuard::new(manager, input.upload_id.clone());
+    if *transfer_cancel_rx.borrow() {
+        return Err("TRANSFER_CANCELLED: 上传已取消".into());
+    }
+
+    let _binding = manager.get_binding_for_epoch(input.session_epoch).await?;
+    if *transfer_cancel_rx.borrow() {
+        return Err("TRANSFER_CANCELLED: 上传已取消".into());
+    }
+
+    let path = PathBuf::from(&input.file_path);
+    let metadata = tokio::fs::metadata(&path)
+        .await
+        .map_err(|e| format!("读取本地文件失败 ({}): {e}", input.file_path))?;
+    if !metadata.is_file() {
+        return Err("UPLOAD_INVALID_FILE: 目标不是常规文件".into());
+    }
+    let total_size = metadata.len();
+    if total_size < MIN_ATTACHMENT_BYTES {
+        return Err("FILE_EMPTY: 空文件 (0 B) 不允许上传".into());
+    }
+    if total_size > MAX_ATTACHMENT_BYTES {
+        return Err(format!(
+            "FILE_TOO_LARGE: byteSize={total_size} exceeds limit={MAX_ATTACHMENT_BYTES}"
+        ));
+    }
+
+    let file = tokio::fs::File::open(&path)
+        .await
+        .map_err(|e| format!("打开本地文件失败 ({}): {e}", input.file_path))?;
+    if *transfer_cancel_rx.borrow() {
+        return Err("TRANSFER_CANCELLED: 上传已取消".into());
+    }
+
+    let loaded = Arc::new(AtomicU64::new(0));
+    let last_activity_ms = Arc::new(AtomicU64::new(now_epoch_ms()));
+    let loaded_clone = Arc::clone(&loaded);
+    let last_activity_clone = Arc::clone(&last_activity_ms);
+    let manager_clone = Arc::clone(manager);
+    let upload_id = input.upload_id.clone();
+    let epoch = input.session_epoch;
+    let stream_cancel_rx = transfer_cancel_rx.clone();
+
+    let stream = futures_util::stream::try_unfold(file, move |mut f| {
+        let loaded_ref = Arc::clone(&loaded_clone);
+        let activity_ref = Arc::clone(&last_activity_clone);
+        let mgr_ref = Arc::clone(&manager_clone);
+        let progress_cb = on_progress.clone();
+        let uid = upload_id.clone();
+        let cancel_rx = stream_cancel_rx.clone();
+        async move {
+            if mgr_ref.current_epoch() != epoch {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Interrupted,
+                    "SESSION_EPOCH_STALE",
+                ));
+            }
+            if *cancel_rx.borrow() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Interrupted,
+                    "TRANSFER_CANCELLED",
+                ));
+            }
+            let mut buf = vec![0_u8; STREAM_CHUNK_SIZE];
+            let n = f.read(&mut buf).await?;
+            if n == 0 {
+                return Ok::<Option<(Bytes, tokio::fs::File)>, std::io::Error>(None);
+            }
+            if mgr_ref.current_epoch() != epoch {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Interrupted,
+                    "SESSION_EPOCH_STALE",
+                ));
+            }
+            if *cancel_rx.borrow() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Interrupted,
+                    "TRANSFER_CANCELLED",
+                ));
+            }
+            buf.truncate(n);
+            let current = loaded_ref.fetch_add(n as u64, Ordering::Relaxed) + n as u64;
+            if current > MAX_ATTACHMENT_BYTES {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!(
+                        "FILE_TOO_LARGE: streamed={current} exceeds limit={MAX_ATTACHMENT_BYTES}"
+                    ),
+                ));
+            }
+            activity_ref.store(now_epoch_ms(), Ordering::Relaxed);
+            if let Some(cb) = progress_cb {
+                cb(V2UploadProgressPayload {
+                    upload_id: uid,
+                    session_epoch: epoch,
+                    loaded: current,
+                    total: total_size,
+                });
+            }
+            Ok(Some((Bytes::from(buf), f)))
+        }
+    });
+
+    let body = reqwest::Body::wrap_stream(stream);
+    let mut req = manager
+        .streaming_client()
+        .put(&input.upload_url)
+        .header(reqwest::header::CONTENT_LENGTH, total_size)
+        .body(body);
+
+    for (raw_key, raw_val) in &input.upload_headers {
+        let key = raw_key.trim();
+        if key.is_empty() || is_forbidden_presigned_put_header(key) {
+            continue;
+        }
+        req = req.header(key, raw_val);
+    }
+
+    let mut cancel_rx = manager.subscribe_epoch_cancel();
+    let response = tokio::select! {
+        biased;
+        _ = V2SessionManager::wait_epoch_cancelled(&mut cancel_rx, epoch) => {
+            return Err(format!("SESSION_EPOCH_STALE: upload aborted epoch={epoch}"));
+        }
+        _ = V2SessionManager::wait_transfer_cancelled(&mut transfer_cancel_rx) => {
+            if manager.current_epoch() != epoch {
+                return Err(format!("SESSION_EPOCH_STALE: upload aborted epoch={epoch}"));
+            }
+            return Err("TRANSFER_CANCELLED: 上传已取消".into());
+        }
+        _ = wait_stream_idle_timeout(&last_activity_ms, chunk_idle_timeout) => {
+            return Err("UPLOAD_IDLE_TIMEOUT: 流式上传空闲超时".into());
+        }
+        res = req.send() => {
+            if manager.current_epoch() != epoch {
+                return Err(format!("SESSION_EPOCH_STALE: upload aborted epoch={epoch}"));
+            }
+            if *transfer_cancel_rx.borrow() {
+                return Err("TRANSFER_CANCELLED: 上传已取消".into());
+            }
+            res.map_err(|e| format!("UPLOAD_NETWORK_ERROR: {e}"))?
+        }
+    };
+
+    let status = response.status().as_u16();
+    let resp_request_id = response
+        .headers()
+        .get("x-request-id")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+
+    let body_cap = if status >= 400 {
+        MAX_ERROR_BODY_BYTES
+    } else {
+        MAX_UPLOAD_RESPONSE_BYTES
+    };
+    let raw_body_text = read_bounded_response_text(
+        response,
+        manager,
+        epoch,
+        &mut cancel_rx,
+        &mut transfer_cancel_rx,
+        chunk_idle_timeout,
+        body_cap,
+        "UPLOAD_IDLE_TIMEOUT",
+        "UPLOAD_BODY_ERROR",
+    )
+    .await?;
+
+    let body_text = if status >= 400 {
+        fallback_http_error_body(status, &resp_request_id, &raw_body_text)
+    } else {
+        raw_body_text
+    };
+
+    manager.require_epoch(epoch)?;
+
+    Ok(V2UploadPresignedPutOutput {
+        status,
+        request_id: resp_request_id,
+        body_text,
+        byte_size: total_size,
+    })
+}
+
 pub async fn download_attachment_core(
     manager: &Arc<V2SessionManager>,
     input: V2DownloadAttachmentInput,
@@ -570,9 +784,8 @@ pub async fn download_attachment_core(
     if *transfer_cancel_rx.borrow() {
         return Err("TRANSFER_CANCELLED: 下载已取消".into());
     }
-    let expected_sha256 = normalize_sha256_hex(input.expected_sha256.as_deref());
 
-    // 先检查本地附件索引是否已存在、物理文件严格位于当前账号 attachments/ 内、字节在有效区间且 SHA-256 一致
+    // 先检查本地附件索引是否已存在、物理文件严格位于当前账号 attachments/ 内且字节在有效区间
     if let Some(meta) = storage::get_attachment_meta_db(&binding.db, &input.attachment_id).await? {
         if *transfer_cancel_rx.borrow() {
             return Err("TRANSFER_CANCELLED: 下载已取消".into());
@@ -581,19 +794,13 @@ pub async fn download_attachment_core(
             let abs = binding.paths.root.join(rel);
             if let Ok(canonical) = validate_path_within_dir(&abs, &binding.paths.attachments_dir) {
                 let file_len = std::fs::metadata(&canonical).map(|m| m.len()).unwrap_or(0);
-                let sha_ok = match (&expected_sha256, meta.sha256.as_deref()) {
-                    (Some(exp), Some(actual)) => actual.eq_ignore_ascii_case(exp),
-                    (Some(_), None) => false,
-                    (None, _) => true,
-                };
-                if (MIN_ATTACHMENT_BYTES..=MAX_ATTACHMENT_BYTES).contains(&file_len) && sha_ok {
+                if (MIN_ATTACHMENT_BYTES..=MAX_ATTACHMENT_BYTES).contains(&file_len) {
                     return Ok(V2DownloadAttachmentOutput {
                         status: 200,
                         request_id: "local-cache".to_string(),
                         local_path: Some(canonical.to_string_lossy().to_string()),
                         rel_path: Some(rel.clone()),
                         byte_size: file_len,
-                        sha256: meta.sha256,
                         error_body: None,
                     });
                 }
@@ -606,8 +813,8 @@ pub async fn download_attachment_core(
     }
 
     let request_id = uuid::Uuid::new_v4().to_string();
-    let mut req = manager
-        .streaming_client()
+    let client = manager.no_redirect_streaming_client();
+    let mut req = client
         .get(&input.url)
         .header("X-Request-Id", &request_id)
         .header("Cache-Control", "no-store");
@@ -616,7 +823,7 @@ pub async fn download_attachment_core(
     }
 
     let mut cancel_rx = manager.subscribe_epoch_cancel();
-    let response = tokio::select! {
+    let mut response = tokio::select! {
         biased;
         _ = V2SessionManager::wait_epoch_cancelled(&mut cancel_rx, epoch) => {
             return Err(format!("SESSION_EPOCH_STALE: download aborted epoch={epoch}"));
@@ -641,13 +848,61 @@ pub async fn download_attachment_core(
         return Err("TRANSFER_CANCELLED: 下载已取消".into());
     }
 
-    let status = response.status().as_u16();
-    let resp_request_id = response
+    let mut resp_request_id = response
         .headers()
         .get("x-request-id")
         .and_then(|v| v.to_str().ok())
         .map(|s| s.to_string())
         .unwrap_or(request_id);
+
+    // #624 MF-4: 首跳返回 3xx（如 302 预签名 OSS URL）时手动执行第二跳裸 GET，严禁转发 Authorization/Cookie/X-CSRF-Token/X-Request-Id
+    if response.status().is_redirection() {
+        let location = response
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "DOWNLOAD_REDIRECT_ERROR: 重定向响应缺少 Location 头".to_string())?;
+        let base_url = reqwest::Url::parse(&input.url)
+            .map_err(|e| format!("DOWNLOAD_REDIRECT_ERROR: 无效请求 URL: {e}"))?;
+        let redirect_url = base_url
+            .join(location)
+            .map_err(|e| format!("DOWNLOAD_REDIRECT_ERROR: 无效重定向 Location: {e}"))?;
+        let second_req = client.get(redirect_url);
+        response = tokio::select! {
+            biased;
+            _ = V2SessionManager::wait_epoch_cancelled(&mut cancel_rx, epoch) => {
+                return Err(format!("SESSION_EPOCH_STALE: download aborted epoch={epoch}"));
+            }
+            _ = V2SessionManager::wait_transfer_cancelled(&mut transfer_cancel_rx) => {
+                if manager.current_epoch() != epoch {
+                    return Err(format!("SESSION_EPOCH_STALE: download aborted epoch={epoch}"));
+                }
+                return Err("TRANSFER_CANCELLED: 下载已取消".into());
+            }
+            res = tokio::time::timeout(chunk_idle_timeout, second_req.send()) => {
+                match res {
+                    Ok(Ok(resp)) => resp,
+                    Ok(Err(e)) => return Err(format!("DOWNLOAD_NETWORK_ERROR: {e}")),
+                    Err(_) => return Err("DOWNLOAD_IDLE_TIMEOUT: 连接/等待响应头超时".into()),
+                }
+            }
+        };
+        manager.require_epoch(epoch)?;
+        if *transfer_cancel_rx.borrow() {
+            return Err("TRANSFER_CANCELLED: 下载已取消".into());
+        }
+        if let Some(second_req_id) = response
+            .headers()
+            .get("x-request-id")
+            .and_then(|v| v.to_str().ok())
+        {
+            resp_request_id = second_req_id.to_string();
+        }
+    }
+
+    let status = response.status().as_u16();
 
     if status != 200 {
         let raw_error_body = read_bounded_response_text(
@@ -672,7 +927,6 @@ pub async fn download_attachment_core(
             local_path: None,
             rel_path: None,
             byte_size: 0,
-            sha256: None,
             error_body: Some(fallback_http_error_body(
                 status,
                 &resp_request_id,
@@ -710,7 +964,6 @@ pub async fn download_attachment_core(
         .await
         .map_err(|e| format!("创建临时下载文件失败: {e}"))?;
     let mut byte_stream = response.bytes_stream();
-    let mut hasher = Sha256::new();
     let mut total_bytes: u64 = 0;
 
     let stream_result: Result<(), String> = async {
@@ -750,7 +1003,6 @@ pub async fn download_attachment_core(
             if total_bytes > MAX_ATTACHMENT_BYTES {
                 return Err("DOWNLOAD_TOO_LARGE: 附件大小超出 50 MiB 上限".into());
             }
-            hasher.update(&chunk);
             tmp_file
                 .write_all(&chunk)
                 .await
@@ -772,21 +1024,6 @@ pub async fn download_attachment_core(
     manager.require_epoch(epoch)?;
     if *transfer_cancel_rx.borrow() {
         return Err("TRANSFER_CANCELLED: 下载已取消".into());
-    }
-
-    let digest = hasher.finalize();
-    let mut sha256 = String::with_capacity(digest.len() * 2);
-    for b in digest {
-        use std::fmt::Write;
-        let _ = write!(&mut sha256, "{b:02x}");
-    }
-
-    if let Some(exp) = expected_sha256.as_deref() {
-        if !sha256.eq_ignore_ascii_case(exp) {
-            return Err(format!(
-                "DOWNLOAD_SHA256_MISMATCH: expected={exp}, actual={sha256}"
-            ));
-        }
     }
 
     if let Ok(meta) = std::fs::symlink_metadata(&final_path) {
@@ -811,7 +1048,7 @@ pub async fn download_attachment_core(
             file_name: safe_display_name,
             content_type: input.content_type,
             byte_size: total_bytes as i64,
-            sha256: Some(sha256.clone()),
+            sha256: None,
             local_path_or_key: Some(rel_path.clone()),
             cached_locally: true,
             expires_at: input.expires_at,
@@ -826,12 +1063,11 @@ pub async fn download_attachment_core(
         local_path: Some(final_path.to_string_lossy().to_string()),
         rel_path: Some(rel_path),
         byte_size: total_bytes,
-        sha256: Some(sha256),
         error_body: None,
     })
 }
 
-/// 零整文件读入内存的流式 multipart 上传（支持 <=50 MiB 附件与 <=2 MiB 头像），
+/// 零整文件读入内存的流式 multipart 上传（#624 仅保留用于 <=2 MiB 头像），
 /// 适配分块空闲超时与切号实时取消。
 #[tauri::command]
 pub async fn v2_upload_multipart(
@@ -845,6 +1081,27 @@ pub async fn v2_upload_multipart(
             let _ = app_clone.emit(V2_UPLOAD_PROGRESS_EVENT, payload);
         });
     upload_multipart_core(
+        &state.v2_session,
+        input,
+        DEFAULT_STREAM_CHUNK_IDLE_TIMEOUT,
+        Some(on_progress),
+    )
+    .await
+}
+
+/// 无 Authorization / Cookie 的流式 Presigned PUT 上传命令（#624 直传 OSS 暂存区）。
+#[tauri::command]
+pub async fn v2_upload_presigned_put(
+    app_handle: AppHandle,
+    state: State<'_, crate::AppData>,
+    input: V2UploadPresignedPutInput,
+) -> Result<V2UploadPresignedPutOutput, String> {
+    let app_clone = app_handle.clone();
+    let on_progress: Arc<dyn Fn(V2UploadProgressPayload) + Send + Sync> =
+        Arc::new(move |payload| {
+            let _ = app_clone.emit(V2_UPLOAD_PROGRESS_EVENT, payload);
+        });
+    upload_presigned_put_core(
         &state.v2_session,
         input,
         DEFAULT_STREAM_CHUNK_IDLE_TIMEOUT,
@@ -1147,7 +1404,6 @@ mod tests {
                 file_name: "slow.bin".into(),
                 content_type: "application/octet-stream".into(),
                 expires_at: None,
-                expected_sha256: None,
                 transfer_id: None,
                 session_epoch: snap1.session_epoch,
             },
@@ -1190,7 +1446,6 @@ mod tests {
                     file_name: "abort.bin".into(),
                     content_type: "application/octet-stream".into(),
                     expires_at: None,
-                    expected_sha256: None,
                     transfer_id: None,
                     session_epoch: snap1.session_epoch,
                 },
@@ -1448,7 +1703,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn download_enforces_bounds_sha256_raii_cleanup_status_mapping_and_startup_sweep() {
+    async fn download_enforces_bounds_raii_cleanup_status_mapping_and_startup_sweep() {
         let root = unique_temp_root("hula_v2_file_dl_gates");
         let mgr = Arc::new(V2SessionManager::new().unwrap());
         let dep = "http://127.0.0.1:8088";
@@ -1514,7 +1769,6 @@ mod tests {
                 file_name: "big.bin".into(),
                 content_type: "application/octet-stream".into(),
                 expires_at: None,
-                expected_sha256: None,
                 transfer_id: None,
                 session_epoch: snap.session_epoch,
             },
@@ -1538,7 +1792,6 @@ mod tests {
                 file_name: "empty.bin".into(),
                 content_type: "application/octet-stream".into(),
                 expires_at: None,
-                expected_sha256: None,
                 transfer_id: None,
                 session_epoch: snap.session_epoch,
             },
@@ -1548,47 +1801,7 @@ mod tests {
         .unwrap_err();
         assert!(empty_err.starts_with("DOWNLOAD_EMPTY"), "got: {empty_err}");
 
-        // 3) SHA-256 校验失败必须拒绝且 RAII 清理 .part、不落盘 attachments/
-        let payload = b"corrupted-payload";
-        let addr_sha = serve_once(
-            format!(
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                payload.len(),
-                std::str::from_utf8(payload).unwrap()
-            )
-            .into_bytes(),
-        )
-        .await;
-        let sha_err = download_attachment_core(
-            &mgr,
-            V2DownloadAttachmentInput {
-                url: format!("http://{addr_sha}/sha"),
-                attachment_id: "att_bad_sha".into(),
-                room_id: "r1".into(),
-                file_name: "bad.bin".into(),
-                content_type: "application/octet-stream".into(),
-                expires_at: None,
-                expected_sha256: Some("0".repeat(64)),
-                transfer_id: None,
-                session_epoch: snap.session_epoch,
-            },
-            Duration::from_secs(5),
-        )
-        .await
-        .unwrap_err();
-        assert!(
-            sha_err.starts_with("DOWNLOAD_SHA256_MISMATCH"),
-            "got: {sha_err}"
-        );
-        assert!(
-            !binding
-                .paths
-                .attachments_dir
-                .join("att_bad_sha.bin")
-                .exists()
-        );
-
-        // 4) 410 / 404 / 503 清晰区分映射（含纯文本错误体兜底）
+        // 3) 410 / 404 / 503 清晰区分映射（含纯文本错误体兜底）
         for (status, expected_code) in [
             (410_u16, "ATTACHMENT_EXPIRED"),
             (404_u16, "ATTACHMENT_NOT_FOUND"),
@@ -1610,7 +1823,6 @@ mod tests {
                     file_name: "a.png".into(),
                     content_type: "image/png".into(),
                     expires_at: None,
-                    expected_sha256: None,
                     transfer_id: None,
                     session_epoch: snap.session_epoch,
                 },
@@ -1662,7 +1874,6 @@ mod tests {
                     file_name: "drop.bin".into(),
                     content_type: "application/octet-stream".into(),
                     expires_at: None,
-                    expected_sha256: None,
                     transfer_id: Some("dl_drop_1".into()),
                     session_epoch: snap.session_epoch,
                 },
@@ -1727,7 +1938,6 @@ mod tests {
                 file_name: "a.bin".into(),
                 content_type: "application/octet-stream".into(),
                 expires_at: None,
-                expected_sha256: None,
                 transfer_id: Some("pre_dl_1".into()),
                 session_epoch: snap.session_epoch,
             },
@@ -1835,7 +2045,6 @@ mod tests {
                     file_name: "a.bin".into(),
                     content_type: "application/octet-stream".into(),
                     expires_at: None,
-                    expected_sha256: None,
                     transfer_id: Some("dl_stalled_503".into()),
                     session_epoch: snap1.session_epoch,
                 },
@@ -1863,7 +2072,6 @@ mod tests {
                 file_name: "a.bin".into(),
                 content_type: "application/octet-stream".into(),
                 expires_at: None,
-                expected_sha256: None,
                 transfer_id: Some("dl_stalled_413".into()),
                 session_epoch: snap1.session_epoch,
             },
@@ -1889,7 +2097,6 @@ mod tests {
                     file_name: "a.bin".into(),
                     content_type: "application/octet-stream".into(),
                     expires_at: None,
-                    expected_sha256: None,
                     transfer_id: Some("dl_stalled_410".into()),
                     session_epoch: snap1.session_epoch,
                 },
@@ -2327,5 +2534,223 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&base_tmp);
+    }
+
+    #[tokio::test]
+    async fn presigned_put_streams_without_authorization_and_enforces_bounds() {
+        let root = unique_temp_root("hula_v2_presigned_put");
+        let mgr = Arc::new(V2SessionManager::new().unwrap());
+        let dep = "http://127.0.0.1:8088";
+        let snap = mgr
+            .activate_with_root(
+                &root,
+                dep,
+                "usr_put_1",
+                "sess_put_1",
+                Some("secret_bearer_tok".into()),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+
+        // 1) 0 B 文件被拒
+        let empty_path = root.join("empty.bin");
+        std::fs::write(&empty_path, b"").unwrap();
+        let empty_err = upload_presigned_put_core(
+            &mgr,
+            V2UploadPresignedPutInput {
+                upload_id: "put_empty".into(),
+                upload_url: "http://127.0.0.1:1/staging/att_1".into(),
+                upload_headers: std::collections::HashMap::new(),
+                file_path: empty_path.to_string_lossy().to_string(),
+                session_epoch: snap.session_epoch,
+            },
+            Duration::from_secs(5),
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(empty_err.starts_with("FILE_EMPTY"), "got: {empty_err}");
+
+        // 2) 正常流式 PUT：携带 upload_headers（如 Content-Type / x-amz-meta），严禁携带 Authorization / Cookie / X-CSRF-Token / X-Request-Id
+        let payload = b"hello-oss-staging-bytes";
+        let file_path = root.join("note.txt");
+        std::fs::write(&file_path, payload).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (req_tx, req_rx) = tokio::sync::oneshot::channel::<String>();
+        tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = Vec::new();
+            let mut tmp = [0_u8; 2048];
+            loop {
+                let n = sock.read(&mut tmp).await.unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&tmp[..n]);
+                if buf.windows(4).any(|w| w == b"\r\n\r\n") && buf.len() >= payload.len() {
+                    let s = String::from_utf8_lossy(&buf);
+                    if s.contains("hello-oss-staging-bytes") {
+                        break;
+                    }
+                }
+            }
+            let _ = req_tx.send(String::from_utf8_lossy(&buf).into_owned());
+            let _ = sock
+                .write_all(b"HTTP/1.1 200 OK\r\nETag: \"abc123\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await;
+            let _ = sock.flush().await;
+        });
+
+        let mut headers = std::collections::HashMap::new();
+        headers.insert("Content-Type".into(), "text/plain".into());
+        headers.insert("x-amz-meta-test".into(), "ok".into());
+        // 即使错误传入敏感头也必须被过滤
+        headers.insert("Authorization".into(), "Bearer leaked".into());
+        headers.insert("Cookie".into(), "sid=leaked".into());
+        headers.insert("X-CSRF-Token".into(), "csrf_leaked".into());
+        headers.insert("X-Request-Id".into(), "req_leaked".into());
+
+        let progress_loaded = Arc::new(AtomicU64::new(0));
+        let progress_clone = Arc::clone(&progress_loaded);
+        let out = upload_presigned_put_core(
+            &mgr,
+            V2UploadPresignedPutInput {
+                upload_id: "put_ok_1".into(),
+                upload_url: format!("http://{addr}/staging/att_ok_1"),
+                upload_headers: headers,
+                file_path: file_path.to_string_lossy().to_string(),
+                session_epoch: snap.session_epoch,
+            },
+            Duration::from_secs(5),
+            Some(Arc::new(move |p| {
+                progress_clone.store(p.loaded, Ordering::SeqCst);
+            })),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(out.status, 200);
+        assert_eq!(out.byte_size, payload.len() as u64);
+        assert_eq!(progress_loaded.load(Ordering::SeqCst), payload.len() as u64);
+
+        let raw_req = req_rx.await.unwrap();
+        let lower_req = raw_req.to_ascii_lowercase();
+        assert!(raw_req.starts_with("PUT /staging/att_ok_1 HTTP/1.1"));
+        assert!(lower_req.contains("content-type: text/plain"));
+        assert!(lower_req.contains("x-amz-meta-test: ok"));
+        assert!(!lower_req.contains("authorization:"));
+        assert!(!lower_req.contains("cookie:"));
+        assert!(!lower_req.contains("x-csrf-token:"));
+        assert!(!lower_req.contains("x-request-id:"));
+        assert!(raw_req.contains("hello-oss-staging-bytes"));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn download_attachment_follows_same_origin_302_without_credentials() {
+        let root = unique_temp_root("hula_v2_dl_302");
+        let mgr = Arc::new(V2SessionManager::new().unwrap());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let dep = format!("http://{addr}");
+        let snap = mgr
+            .activate_with_root(
+                &root,
+                &dep,
+                "usr_dl_302",
+                "sess_dl_302",
+                Some("secret_dl_bearer_tok".into()),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+
+        let body_bytes = b"oss-redirected-attachment-payload";
+        let (hops_tx, hops_rx) = tokio::sync::oneshot::channel::<(String, String)>();
+        let redirect_location = format!("http://{addr}/oss/obj?X-Amz-Signature=deadbeef");
+        tokio::spawn(async move {
+            async fn read_http_req(sock: &mut tokio::net::TcpStream) -> String {
+                let mut buf = Vec::new();
+                let mut tmp = [0_u8; 2048];
+                loop {
+                    let n = sock.read(&mut tmp).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                String::from_utf8_lossy(&buf).into_owned()
+            }
+
+            let (mut sock1, _) = listener.accept().await.unwrap();
+            let hop1 = read_http_req(&mut sock1).await;
+            let resp1 = format!(
+                "HTTP/1.1 302 Found\r\nLocation: {redirect_location}\r\nX-Request-Id: req_hop1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            let _ = sock1.write_all(resp1.as_bytes()).await;
+            let _ = sock1.flush().await;
+
+            let (mut sock2, _) = listener.accept().await.unwrap();
+            let hop2 = read_http_req(&mut sock2).await;
+            let resp2_head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body_bytes.len()
+            );
+            let _ = sock2.write_all(resp2_head.as_bytes()).await;
+            let _ = sock2.write_all(body_bytes).await;
+            let _ = sock2.flush().await;
+
+            let _ = hops_tx.send((hop1, hop2));
+        });
+
+        let out = download_attachment_core(
+            &mgr,
+            V2DownloadAttachmentInput {
+                url: format!("http://{addr}/api/v2/attachments/att_302_1/content"),
+                attachment_id: "att_302_1".into(),
+                room_id: "room_302".into(),
+                file_name: "report.bin".into(),
+                content_type: "application/octet-stream".into(),
+                expires_at: None,
+                transfer_id: Some("dl_302_1".into()),
+                session_epoch: snap.session_epoch,
+            },
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(out.status, 200);
+        assert_eq!(out.byte_size, body_bytes.len() as u64);
+        let rel_path = out.rel_path.expect("rel_path");
+        assert!(rel_path.starts_with("attachments/"), "got: {rel_path}");
+        let local_path = out.local_path.expect("local_path");
+        assert_eq!(std::fs::read(&local_path).unwrap(), body_bytes);
+
+        let (hop1, hop2) = hops_rx.await.unwrap();
+        let hop1_lower = hop1.to_ascii_lowercase();
+        let hop2_lower = hop2.to_ascii_lowercase();
+
+        // 首跳携带鉴权头访问 /api/v2/attachments/{id}/content
+        assert!(hop1.starts_with("GET /api/v2/attachments/att_302_1/content HTTP/1.1"));
+        assert!(hop1_lower.contains("authorization: bearer secret_dl_bearer_tok"));
+
+        // 同源 302 第二跳严禁携带 Authorization / Cookie / X-CSRF-Token / X-Request-Id
+        assert!(hop2.starts_with("GET /oss/obj?X-Amz-Signature=deadbeef HTTP/1.1"));
+        assert!(!hop2_lower.contains("authorization:"), "hop2 leaked Authorization: {hop2}");
+        assert!(!hop2_lower.contains("cookie:"), "hop2 leaked Cookie: {hop2}");
+        assert!(!hop2_lower.contains("x-csrf-token:"), "hop2 leaked X-CSRF-Token: {hop2}");
+        assert!(!hop2_lower.contains("x-request-id:"), "hop2 leaked X-Request-Id: {hop2}");
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

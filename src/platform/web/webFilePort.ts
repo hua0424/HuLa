@@ -6,7 +6,7 @@ import {
   MAX_AVATAR_BYTES,
   MIN_ATTACHMENT_BYTES,
   type PickedFile,
-  type UploadedAttachment
+  type PresignedUploadParams
 } from '@/platform/contracts/file'
 import { canRetryAfterCsrfRefresh, SessionEpochStaleError, V2HttpError } from '@/platform/contracts/http'
 import { generateRequestId, parseV2ErrorBody } from '@/platform/native/tauriInvoke'
@@ -80,21 +80,14 @@ function normalizeAttachmentHttpError(status: number, text: string, requestId: s
   return parsed
 }
 
-function normalizeExpectedSha256(raw?: string | null): string | null {
-  if (typeof raw !== 'string') return null
-  const trimmed = raw.trim().toLowerCase()
-  return /^[0-9a-f]{64}$/.test(trimmed) ? trimmed : null
-}
-
-async function computeBlobSha256Hex(blob: Blob): Promise<string | null> {
-  const subtle = globalThis.crypto?.subtle
-  if (!subtle || typeof subtle.digest !== 'function') {
-    return null
-  }
-  const buffer = await blob.arrayBuffer()
-  const digest = await subtle.digest('SHA-256', buffer)
-  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('')
-}
+const FORBIDDEN_PRESIGNED_PUT_HEADERS = new Set([
+  'content-length',
+  'host',
+  'cookie',
+  'authorization',
+  'x-csrf-token',
+  'x-request-id'
+])
 
 export function createWebFilePort(options: CreateWebFilePortOptions): FilePort {
   const apiBaseUrl = options.apiBaseUrl ?? DEFAULT_V2_API_PATH
@@ -266,7 +259,6 @@ export function createWebFilePort(options: CreateWebFilePortOptions): FilePort {
     fileName: string
     contentType: string
     expiresAt?: string | null
-    expectedSha256?: string | null
     sessionEpoch: number
     signal?: AbortSignal
   }): Promise<ResolvedPreviewEntry> => {
@@ -313,18 +305,17 @@ export function createWebFilePort(options: CreateWebFilePortOptions): FilePort {
 
     const controller = new AbortController()
     const scopedSignal = options.sessionEpoch.createScopedSignal(params.sessionEpoch, controller.signal)
-    const requestId = generateRequestId()
 
     const flightPromise: Promise<ResolvedPreviewEntry> = (async () => {
       let resp: Response
       try {
+        // #624：图片预览严禁 credentials:'include' 与 X-Request-Id 等非 safelisted 头，确保跨源 302 到 OSS 零预检
         resp = await fetchFn(
           resolveV2ApiUrl(apiBaseUrl, `/api/v2/attachments/${encodeURIComponent(params.attachmentId)}/content`),
           {
             method: 'GET',
-            credentials: 'include',
+            credentials: 'same-origin',
             cache: 'no-store',
-            headers: { 'X-Request-Id': requestId },
             signal: scopedSignal
           }
         )
@@ -352,7 +343,11 @@ export function createWebFilePort(options: CreateWebFilePortOptions): FilePort {
         if (controller.signal.aborted) {
           throw createAbortError('下载已取消')
         }
-        const httpErr = normalizeAttachmentHttpError(resp.status, text, resp.headers.get('x-request-id') || requestId)
+        const httpErr = normalizeAttachmentHttpError(
+          resp.status,
+          text,
+          resp.headers.get('x-request-id') || generateRequestId()
+        )
         if (resp.status === 401) {
           options.onUnauthorized?.(httpErr, params.sessionEpoch)
         }
@@ -377,23 +372,6 @@ export function createWebFilePort(options: CreateWebFilePortOptions): FilePort {
       options.sessionEpoch.assertCurrent(params.sessionEpoch, 'webFile.resolveAttachmentPreviewUrl.afterBlob')
       if (controller.signal.aborted) {
         throw createAbortError('下载已取消')
-      }
-
-      const expectedSha = normalizeExpectedSha256(params.expectedSha256)
-      if (expectedSha) {
-        const actualSha = await raceWithSignal(
-          computeBlobSha256Hex(blob),
-          scopedSignal,
-          params.sessionEpoch,
-          '下载已取消'
-        )
-        options.sessionEpoch.assertCurrent(params.sessionEpoch, 'webFile.resolveAttachmentPreviewUrl.afterSha256')
-        if (controller.signal.aborted) {
-          throw createAbortError('下载已取消')
-        }
-        if (actualSha && actualSha !== expectedSha) {
-          throw new Error(`DOWNLOAD_SHA256_MISMATCH: expected=${expectedSha}, actual=${actualSha}`)
-        }
       }
 
       const putResult = await options.storage.putBlob(
@@ -421,7 +399,7 @@ export function createWebFilePort(options: CreateWebFilePortOptions): FilePort {
           fileName: params.fileName,
           contentType: params.contentType || blob.type || 'application/octet-stream',
           byteSize: blob.size,
-          sha256: params.expectedSha256 ?? null,
+          sha256: null,
           localPathOrKey: putResult.cached ? params.attachmentId : null,
           cachedLocally: putResult.cached,
           expiresAt: params.expiresAt ?? null,
@@ -726,6 +704,151 @@ export function createWebFilePort(options: CreateWebFilePortOptions): FilePort {
     }
   }
 
+  const sendPresignedPutOnce = (params: PresignedUploadParams): Promise<void> => {
+    const webFile = params.file.webFile
+    if (!webFile) {
+      return Promise.reject(new Error('H5 上传缺少浏览器 File 对象'))
+    }
+    if (!options.sessionEpoch.isCurrent(params.sessionEpoch)) {
+      return Promise.reject(
+        new SessionEpochStaleError(params.sessionEpoch, options.sessionEpoch.current, 'webFile.beforePresignedPut')
+      )
+    }
+    if (params.signal?.aborted) {
+      return Promise.reject(createAbortError('上传已取消'))
+    }
+
+    return new Promise<void>((resolve, reject) => {
+      const xhr = createXhr()
+      const signal = options.sessionEpoch.createScopedSignal(params.sessionEpoch, params.signal)
+      let settled = false
+
+      const finish = (fn: () => void) => {
+        if (settled) return
+        settled = true
+        cleanup()
+        fn()
+      }
+
+      const abortTransfer = () => {
+        try {
+          xhr.abort()
+        } catch {
+          // ignore
+        }
+        finish(() => {
+          if (!options.sessionEpoch.isCurrent(params.sessionEpoch)) {
+            reject(
+              new SessionEpochStaleError(params.sessionEpoch, options.sessionEpoch.current, 'webFile.presignedAborted')
+            )
+          } else {
+            reject(createAbortError('上传已取消'))
+          }
+        })
+      }
+
+      const onEpochChange = () => {
+        if (!options.sessionEpoch.isCurrent(params.sessionEpoch)) {
+          abortTransfer()
+        }
+      }
+      const unsub = options.sessionEpoch.onChange(onEpochChange)
+      signal.addEventListener('abort', abortTransfer, { once: true })
+
+      const cleanup = () => {
+        unsub()
+        signal.removeEventListener('abort', abortTransfer)
+      }
+
+      if (signal.aborted) {
+        abortTransfer()
+        return
+      }
+
+      // #624：直传 OSS 严禁凭证与任何站内请求头（withCredentials = false）
+      xhr.open('PUT', params.uploadUrl, true)
+      xhr.withCredentials = false
+      try {
+        xhr.timeout = uploadTimeoutMs
+      } catch {
+        // 部分测试桩 XHR 可能不支持设置 timeout
+      }
+
+      for (const [rawKey, rawVal] of Object.entries(params.uploadHeaders ?? {})) {
+        const key = rawKey.trim()
+        if (!key || FORBIDDEN_PRESIGNED_PUT_HEADERS.has(key.toLowerCase())) {
+          continue
+        }
+        xhr.setRequestHeader(key, rawVal)
+      }
+
+      if (xhr.upload && params.onProgress) {
+        xhr.upload.onprogress = (evt) => {
+          if (settled || signal.aborted || !options.sessionEpoch.isCurrent(params.sessionEpoch)) {
+            abortTransfer()
+            return
+          }
+          if (evt.lengthComputable) {
+            params.onProgress?.(evt.loaded, evt.total)
+          }
+        }
+      }
+
+      xhr.onload = () => {
+        finish(() => {
+          if (!options.sessionEpoch.isCurrent(params.sessionEpoch)) {
+            reject(
+              new SessionEpochStaleError(params.sessionEpoch, options.sessionEpoch.current, 'webFile.afterPresignedPut')
+            )
+            return
+          }
+          if (params.signal?.aborted) {
+            reject(createAbortError('上传已取消'))
+            return
+          }
+          if (xhr.status >= 200 && xhr.status < 300) {
+            resolve()
+            return
+          }
+          const respRequestId = xhr.getResponseHeader?.('x-request-id') || generateRequestId()
+          reject(normalizeAttachmentHttpError(xhr.status, xhr.responseText || '', respRequestId))
+        })
+      }
+
+      xhr.ontimeout = () => {
+        finish(() => {
+          if (!options.sessionEpoch.isCurrent(params.sessionEpoch)) {
+            reject(new SessionEpochStaleError(params.sessionEpoch, options.sessionEpoch.current, 'webFile.timeout'))
+          } else {
+            reject(new Error('上传超时'))
+          }
+        })
+      }
+
+      xhr.onerror = () => {
+        finish(() => {
+          if (!options.sessionEpoch.isCurrent(params.sessionEpoch)) {
+            reject(new SessionEpochStaleError(params.sessionEpoch, options.sessionEpoch.current, 'webFile.error'))
+          } else {
+            reject(new Error('网络错误导致上传失败'))
+          }
+        })
+      }
+
+      xhr.onabort = () => {
+        finish(() => {
+          if (!options.sessionEpoch.isCurrent(params.sessionEpoch)) {
+            reject(new SessionEpochStaleError(params.sessionEpoch, options.sessionEpoch.current, 'webFile.aborted'))
+          } else {
+            reject(createAbortError('上传已取消'))
+          }
+        })
+      }
+
+      xhr.send(webFile)
+    })
+  }
+
   return {
     async pickFiles(pickOptions): Promise<PickedFile[]> {
       if (typeof document === 'undefined') {
@@ -816,8 +939,8 @@ export function createWebFilePort(options: CreateWebFilePortOptions): FilePort {
       })
     },
 
-    async uploadRoomAttachment(params): Promise<UploadedAttachment> {
-      options.sessionEpoch.assertCurrent(params.sessionEpoch, 'webFile.uploadRoomAttachment')
+    async uploadPresignedAttachment(params): Promise<void> {
+      options.sessionEpoch.assertCurrent(params.sessionEpoch, 'webFile.uploadPresignedAttachment')
       if (params.signal?.aborted) {
         throw createAbortError('上传已取消')
       }
@@ -827,13 +950,7 @@ export function createWebFilePort(options: CreateWebFilePortOptions): FilePort {
       if (params.file.byteSize > MAX_ATTACHMENT_BYTES) {
         throw new V2HttpError(413, 'ATTACHMENT_TOO_LARGE', '单附件超过 50 MiB 上限', generateRequestId())
       }
-      return await uploadViaXhr<UploadedAttachment>({
-        url: resolveV2ApiUrl(apiBaseUrl, `/api/v2/rooms/${encodeURIComponent(params.roomId)}/attachments`),
-        file: params.file,
-        sessionEpoch: params.sessionEpoch,
-        signal: params.signal,
-        onProgress: params.onProgress
-      })
+      await sendPresignedPutOnce(params)
     },
 
     async uploadAvatar(params): Promise<{ avatarUrl: string }> {
@@ -865,42 +982,52 @@ export function createWebFilePort(options: CreateWebFilePortOptions): FilePort {
       if (signal?.aborted) {
         throw createAbortError('下载已取消')
       }
-      const key = getDownloadKey(sessionEpoch, attachmentId)
-      const cachedPreview = resolvedPreviews.get(key)
-      let preview: ResolvedPreviewEntry
-      let downloadName: string
 
-      if (cachedPreview && options.objectUrlRegistry.has(cachedPreview.url)) {
-        preview = cachedPreview
-        const meta = await options.storage.getAttachmentMeta(attachmentId, sessionEpoch).catch(() => null)
-        downloadName = meta?.fileName || cachedPreview.fileName || attachmentId
-      } else {
-        if (cachedPreview) {
-          resolvedPreviews.delete(key)
+      const contentPath = `/api/v2/attachments/${encodeURIComponent(attachmentId)}/content`
+      const headUrl = resolveV2ApiUrl(apiBaseUrl, contentPath)
+      const scopedSignal = options.sessionEpoch.createScopedSignal(sessionEpoch, signal)
+
+      // #624：所有 FILE 严禁自动拉取/进 IDB/调用 response.blob()；先发同源 HEAD 预检再触发原生浏览器下载
+      let resp: Response
+      try {
+        resp = await fetchFn(headUrl, {
+          method: 'HEAD',
+          credentials: 'same-origin',
+          cache: 'no-store',
+          signal: scopedSignal
+        })
+      } catch (error) {
+        if (!options.sessionEpoch.isCurrent(sessionEpoch)) {
+          throw new SessionEpochStaleError(sessionEpoch, options.sessionEpoch.current, 'webFile.headAborted')
         }
-        const meta = await options.storage.getAttachmentMeta(attachmentId, sessionEpoch)
-        options.sessionEpoch.assertCurrent(sessionEpoch, 'webFile.openOrSaveAttachment.afterMeta')
         if (signal?.aborted) {
           throw createAbortError('下载已取消')
         }
-        preview = await resolveAttachmentPreviewEntry({
-          attachmentId,
-          roomId: meta?.roomId ?? '',
-          fileName: meta?.fileName ?? attachmentId,
-          contentType: meta?.contentType ?? 'application/octet-stream',
-          expiresAt: meta?.expiresAt ?? null,
-          expectedSha256: meta?.sha256 ?? null,
-          sessionEpoch,
-          signal
-        })
-        downloadName = meta?.fileName || preview.fileName || attachmentId
+        throw error
+      }
+
+      options.sessionEpoch.assertCurrent(sessionEpoch, 'webFile.openOrSaveAttachment.afterHead')
+      if (signal?.aborted) {
+        throw createAbortError('下载已取消')
+      }
+
+      if (resp.status >= 400) {
+        const httpErr = normalizeAttachmentHttpError(
+          resp.status,
+          '',
+          resp.headers.get('x-request-id') || generateRequestId()
+        )
+        if (resp.status === 401) {
+          options.onUnauthorized?.(httpErr, sessionEpoch)
+        }
+        throw httpErr
       }
 
       options.sessionEpoch.assertCurrent(sessionEpoch, 'webFile.openOrSaveAttachment.beforeClick')
       if (signal?.aborted || typeof document === 'undefined') return
+      const downloadUrl = resolveV2ApiUrl(apiBaseUrl, `${contentPath}?disposition=attachment`)
       const anchor = document.createElement('a')
-      anchor.href = preview.url
-      anchor.download = downloadName
+      anchor.href = downloadUrl
       anchor.rel = 'noopener'
       document.body.appendChild(anchor)
       anchor.click()

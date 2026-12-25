@@ -45,6 +45,8 @@ import {
   type NicknameInRoomResponseDto,
   type NotificationListPageDto,
   type NotificationSeenResponseDto,
+  type PresignAttachmentPayload,
+  type PresignAttachmentResponseDto,
   type ProfilePatchResponseDto,
   type ReadPositionResponseDto,
   type RemarkPatchResponseDto,
@@ -571,12 +573,31 @@ export function createV2ApiClient(options: V2ApiClientOptions) {
       })
     },
 
+    async presignRoomAttachment(
+      roomId: string,
+      input: PresignAttachmentPayload,
+      sessionEpoch?: number
+    ): Promise<HttpResponse<PresignAttachmentResponseDto>> {
+      const fileName = input.fileName.trim() || 'attachment.bin'
+      const contentType = input.contentType.trim() || 'application/octet-stream'
+      return await request<PresignAttachmentResponseDto>({
+        method: 'POST',
+        path: `/api/v2/rooms/${encodeURIComponent(roomId)}/attachments/presign`,
+        body: {
+          fileName,
+          contentType,
+          byteSize: input.byteSize
+        },
+        sessionEpoch
+      })
+    },
+
     async sendMessage(
       roomId: string,
       input: {
         clientMessageId: string
         memberEpoch: string
-        kind: MessageKind
+        kind?: MessageKind
         body: SendMessagePayload['body']
         mentions?: string[]
         inReplyTo?: string | null
