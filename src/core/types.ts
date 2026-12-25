@@ -431,12 +431,34 @@ export interface ChatRunStatusFramePayload {
   version: string
 }
 
+export const BOT_RUN_PHASES = [
+  'waiting_model',
+  'thinking',
+  'responding',
+  'compacting',
+  'run_command',
+  'read_file',
+  'edit_file',
+  'search',
+  'web',
+  'fetch',
+  'subagent',
+  'mcp',
+  'wait',
+  'other'
+] as const
+
+export type BotRunPhase = (typeof BOT_RUN_PHASES)[number]
+
+const BOT_RUN_PHASE_SET: ReadonlySet<string> = new Set(BOT_RUN_PHASES)
+
 export interface ChatRunProgressFramePayload {
   roomId: string
   triggerMessageId: string
   botId: string
   chunkSeq: number
   text: string
+  phase?: BotRunPhase
 }
 
 export function parseChatRunProgressPayload(raw: unknown): ChatRunProgressFramePayload | null {
@@ -456,12 +478,18 @@ export function parseChatRunProgressPayload(raw: unknown): ChatRunProgressFrameP
   ) {
     return null
   }
+  const phase =
+    typeof rec.phase === 'string' && BOT_RUN_PHASE_SET.has(rec.phase) ? (rec.phase as BotRunPhase) : undefined
+  if (rec.text.length === 0 && !phase) {
+    return null
+  }
   return {
     roomId: rec.roomId.trim(),
     triggerMessageId: rec.triggerMessageId.trim(),
     botId: rec.botId.trim(),
     chunkSeq: rec.chunkSeq,
-    text: rec.text
+    text: rec.text,
+    ...(phase ? { phase } : {})
   }
 }
 
@@ -646,6 +674,15 @@ export interface BotRunRefreshResponseDto {
   replySeq?: string | null
   failureCode?: string | null
   failureSummary?: string | null
+}
+
+export interface CancelBotTaskResponseDto {
+  roomId: string
+  messageId: string
+  targetBotId: string
+  state: BotTaskState
+  stateVersion: number | string
+  cancelled: boolean
 }
 
 export interface V2RoomView extends LocalRoomRecord {
