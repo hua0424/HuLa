@@ -93,70 +93,12 @@
           @start-bot-direct="handleStartDirect" />
         <V2ContactsPane v-else-if="activeTab === 'contacts'" @start-direct="handleStartDirect" />
         <V2NotificationsPane v-else-if="activeTab === 'notifications'" />
-        <!-- 移动端 Bot 引导屏（屏 15：桌面端配置引导 + 已启用 Bot 快捷发起私聊） -->
-        <section
+        <div
           v-else-if="activeTab === 'bot'"
-          class="v2-scroll flex-1 overflow-y-auto bg-v2-sidebar p-16px flex flex-col gap-16px box-border"
+          class="flex-1 min-h-0 h-full flex flex-col overflow-hidden"
           data-testid="v2-mobile-bot-panel">
-          <div
-            class="rounded-14px bg-v2-canvas border border-solid border-v2-border p-22px flex flex-col items-center text-center gap-12px">
-            <div
-              class="w-48px h-48px rounded-12px bg-v2-ai-bg border border-solid border-v2-ai-border text-v2-accent flex items-center justify-center">
-              <Monitor :size="22" />
-            </div>
-            <h2 class="text-16px font-700 m-0 text-v2-ink">Host 与 Bot 详细配置请在桌面端操作</h2>
-            <p class="text-12px text-v2-muted m-0 leading-relaxed" data-testid="v2-mobile-bot-placeholder">
-              移动端 Host/Bot 两级管理正在适配，请在桌面端操作
-            </p>
-            <button
-              v-if="isWebRuntime"
-              type="button"
-              class="mt-4px w-full inline-flex items-center justify-center gap-6px px-14px py-10px rounded-10px bg-v2-accent hover:bg-v2-accent-hover text-white border-0 text-13px font-600 cursor-pointer transition-colors"
-              data-testid="v2-mobile-bot-switch-desktop"
-              @click="switchToDesktopLayout">
-              <Monitor :size="15" />
-              <span>切换为桌面版布局管理 Bot</span>
-            </button>
-          </div>
-
-          <div v-if="botStore.enabledBots.length > 0" class="flex flex-col gap-8px">
-            <div class="text-12px font-600 text-v2-muted px-4px">
-              当前已启用的 Bot ({{ botStore.enabledBots.length }})
-            </div>
-            <div
-              v-for="bot in botStore.enabledBots"
-              :key="bot.botId"
-              class="flex items-center justify-between gap-10px p-12px rounded-12px bg-v2-canvas border border-solid border-v2-border">
-              <div class="flex items-center gap-10px min-w-0">
-                <div
-                  class="w-36px h-36px rounded-8px bg-v2-ai-bg border border-solid border-v2-ai-border text-v2-accent flex items-center justify-center shrink-0">
-                  <Bot :size="18" />
-                </div>
-                <div class="min-w-0">
-                  <div class="flex items-center gap-6px">
-                    <span class="text-13px font-600 text-v2-ink truncate">{{ bot.displayName }}</span>
-                    <span
-                      class="px-5px py-1px rounded-4px bg-v2-active text-v2-ai-ink font-v2-mono text-10px font-600 leading-none">
-                      AI
-                    </span>
-                  </div>
-                  <div
-                    v-if="bot.frameworkId || bot.modelId"
-                    class="font-v2-mono text-11px text-v2-muted truncate mt-2px">
-                    {{ [bot.frameworkId, bot.modelId].filter(Boolean).join(' · ') }}
-                  </div>
-                </div>
-              </div>
-              <button
-                type="button"
-                class="px-12px py-6px rounded-8px border border-solid border-v2-border bg-v2-canvas hover:border-v2-accent text-12px font-500 text-v2-ink cursor-pointer shrink-0"
-                :data-testid="`v2-mobile-bot-chat-${bot.botId}`"
-                @click="handleStartDirect(bot.botId)">
-                发消息
-              </button>
-            </div>
-          </div>
-        </section>
+          <V2BotManagementPanel :desktop-layout="false" @start-direct="handleStartDirect" />
+        </div>
         <V2ProfilePane v-else @logout="handleLogout" @password-changed="handlePasswordChanged" />
       </div>
 
@@ -227,8 +169,9 @@
 </template>
 
 <script setup lang="ts">
-import { Bell, Bot, MessageSquare, Monitor, Settings, Users } from 'lucide-vue-next'
+import { Bell, Bot, MessageSquare, Settings, Users } from 'lucide-vue-next'
 import { computed, watch } from 'vue'
+import V2BotManagementPanel from '@/components/V2BotManagementPanel.vue'
 import V2ChatPane from '@/components/V2ChatPane.vue'
 import V2ContactsPane from '@/components/V2ContactsPane.vue'
 import V2NotificationsPane from '@/components/V2NotificationsPane.vue'
@@ -239,7 +182,6 @@ import { DEFAULT_V2_API_PATH, resolveV2Endpoints } from '@/config/deployment'
 import { resolveAvatarDisplayUrl } from '@/core/api'
 import { getV2CoreContext } from '@/core/context'
 import { useV2BotStore } from '@/core/stores/bot'
-import { switchWebLayoutMode } from '@/router/webLayout'
 import { useV2Shell } from '@/views/useV2Shell'
 
 const {
@@ -288,13 +230,6 @@ const {
 } = useV2Shell()
 
 const botStore = useV2BotStore()
-const isWebRuntime = computed(() => {
-  try {
-    return getV2CoreContext().platform.runtime.isWeb
-  } catch {
-    return false
-  }
-})
 
 watch(
   () => sessionStore.isAuthenticated,
@@ -326,8 +261,4 @@ const pinnedBotInfo = computed<V2PinnedBotInfo | null>(() => {
     hostOnline: Boolean(host?.online)
   }
 })
-
-const switchToDesktopLayout = () => {
-  switchWebLayoutMode('desktop')
-}
 </script>

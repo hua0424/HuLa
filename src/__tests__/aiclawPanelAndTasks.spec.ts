@@ -1331,7 +1331,7 @@ describe('v2 #545/#602 BotManagementPanel, Task Status, Group Busy, Manual Refre
     expect(botStore.bots.map((b) => b.botId)).toEqual(['bot_bob_only'])
   })
 
-  it('mounts BotManagementPanel on desktop and minimal placeholder on mobile inside single main V2ShellView window without opening any extra Tauri window', async () => {
+  it('mounts BotManagementPanel on desktop and mobile two-tier Host/Bot management inside single main V2ShellView window without opening any extra Tauri window', async () => {
     for (const runtimePlatform of ['tauri-windows', 'web'] as const) {
       setActivePinia(createPinia())
       resetV2CoreContextForTest()
@@ -1367,12 +1367,15 @@ describe('v2 #545/#602 BotManagementPanel, Task Status, Group Busy, Manual Refre
         await wrapper.get('[data-testid="v2-nav-bot"]').trigger('click')
         await flushPromises()
         expect(wrapper.find('[data-testid="v2-bot-panel"]').exists()).toBe(true)
+        expect(wrapper.get('[data-testid="v2-bot-panel"]').attributes('data-layout-mode')).toBe('desktop')
       } else {
         await wrapper.get('[data-testid="v2-tab-bot"]').trigger('click')
         await flushPromises()
-        expect(wrapper.get('[data-testid="v2-mobile-bot-placeholder"]').text()).toBe(
-          '移动端 Host/Bot 两级管理正在适配，请在桌面端操作'
-        )
+        expect(wrapper.find('[data-testid="v2-mobile-bot-placeholder"]').exists()).toBe(false)
+        expect(wrapper.find('[data-testid="v2-bot-panel"]').exists()).toBe(true)
+        expect(wrapper.get('[data-testid="v2-bot-panel"]').attributes('data-layout-mode')).toBe('mobile')
+        expect(wrapper.find('[data-testid="v2-mobile-host-stage"]').exists()).toBe(true)
+        expect(wrapper.find('[data-testid="v2-mobile-bot-stage"]').exists()).toBe(false)
       }
       expect(platform.mockControls!.getWindowEvents()).toEqual([])
       wrapper.unmount()
