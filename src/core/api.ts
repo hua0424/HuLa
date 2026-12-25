@@ -4,12 +4,14 @@ import {
   type BatchUsersResponseDto,
   type BlockItemDto,
   type BlockListResponseDto,
+  type BotAccessResponseDto,
   type BotCreateResponseDto,
   type BotHistorySessionsPageDto,
   type BotHistoryTurnsPageDto,
   type BotListResponseDto,
   type BotPatchResponseDto,
   type BotRunRefreshResponseDto,
+  type BotSharePolicy,
   type BotTasksStatusResponseDto,
   buildCreateBotPayload,
   buildCreateGroupPayload,
@@ -145,7 +147,7 @@ export function createV2ApiClient(options: V2ApiClientOptions) {
 
   return {
     async updateProfile(
-      patch: { displayName?: string; avatarUrl?: string | null },
+      patch: { displayName?: string; avatarUrl?: string | null; description?: string | null },
       sessionEpoch?: number
     ): Promise<HttpResponse<ProfilePatchResponseDto>> {
       const body = buildProfilePatchPayload(patch)
@@ -608,7 +610,9 @@ export function createV2ApiClient(options: V2ApiClientOptions) {
         hostId: string
         displayName: string
         avatarUrl?: string | null
+        description?: string | null
         persona?: string | null
+        sharePolicy?: BotSharePolicy
         frameworkId?: string | null
         modelId?: string | null
         reasoningEffort?: string | null
@@ -639,7 +643,9 @@ export function createV2ApiClient(options: V2ApiClientOptions) {
       patch: {
         displayName?: string
         avatarUrl?: string | null
+        description?: string | null
         persona?: string | null
+        sharePolicy?: BotSharePolicy
         frameworkId?: string | null
         modelId?: string | null
         reasoningEffort?: string | null
@@ -660,6 +666,30 @@ export function createV2ApiClient(options: V2ApiClientOptions) {
       return await request<void>({
         method: 'DELETE',
         path: `/api/v2/bots/${encodeURIComponent(botId)}`,
+        sessionEpoch
+      })
+    },
+
+    async getBotAccess(botId: string, sessionEpoch?: number): Promise<HttpResponse<BotAccessResponseDto>> {
+      return await request<BotAccessResponseDto>({
+        method: 'GET',
+        path: `/api/v2/bots/${encodeURIComponent(botId)}/access`,
+        sessionEpoch
+      })
+    },
+
+    async removeBotFromGroup(botId: string, roomId: string, sessionEpoch?: number): Promise<HttpResponse<void>> {
+      return await request<void>({
+        method: 'DELETE',
+        path: `/api/v2/bots/${encodeURIComponent(botId)}/groups/${encodeURIComponent(roomId)}`,
+        sessionEpoch
+      })
+    },
+
+    async removeBotFriend(botId: string, userId: string, sessionEpoch?: number): Promise<HttpResponse<void>> {
+      return await request<void>({
+        method: 'DELETE',
+        path: `/api/v2/bots/${encodeURIComponent(botId)}/friends/${encodeURIComponent(userId)}`,
         sessionEpoch
       })
     },

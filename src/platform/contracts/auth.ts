@@ -15,6 +15,7 @@ export interface PublicUser {
   displayName: string
   avatarUrl: string | null
   accountType: AccountType
+  description?: string | null
 }
 
 export interface V2Account {
@@ -23,6 +24,7 @@ export interface V2Account {
   displayName: string
   avatarUrl: string | null
   accountType?: AccountType
+  description?: string | null
 }
 
 export interface V2Session {

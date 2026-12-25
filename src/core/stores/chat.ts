@@ -25,7 +25,9 @@ import { V2_STORE_OPTIONS } from '@/core/storeOptions'
 import { useV2BotStore } from '@/core/stores/bot'
 import { useV2ContactsStore } from '@/core/stores/contacts'
 import {
+  BOT_NOT_FRIEND_ERROR_MESSAGE,
   BOT_POLICY_DENIED_FALLBACK,
+  BOT_PRIVATE_ERROR_MESSAGE,
   type BotMode,
   type ChatMessageFramePayload,
   type ChatReadUpdatedFramePayload,
@@ -2006,8 +2008,14 @@ export const useV2ChatStore = defineStore(
       if (!existing) {
         throw new Error(`找不到待重试消息: ${clientMessageId}`)
       }
-      if (existing.errorCode === 'BOT_POLICY_DENIED') {
+      if (existing.errorCode === 'BOT_POLICY_DENIED' || existing.errorCode === 'AICLAW_POLICY_DENIED') {
         throw new V2HttpError(403, 'BOT_POLICY_DENIED', BOT_POLICY_DENIED_FALLBACK, 'local-policy-denied')
+      }
+      if (existing.errorCode === 'BOT_PRIVATE') {
+        throw new V2HttpError(403, 'BOT_PRIVATE', BOT_PRIVATE_ERROR_MESSAGE, 'local-bot-private')
+      }
+      if (existing.errorCode === 'BOT_NOT_FRIEND') {
+        throw new V2HttpError(403, 'BOT_NOT_FRIEND', BOT_NOT_FRIEND_ERROR_MESSAGE, 'local-bot-not-friend')
       }
       return await executeOutboxSend(existing, epoch)
     }

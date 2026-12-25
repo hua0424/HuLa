@@ -145,6 +145,32 @@
             保存昵称
           </button>
         </div>
+
+        <div class="flex flex-col gap-6px pt-8px border-t border-solid border-v2-border">
+          <div class="flex items-center justify-between text-12px text-v2-muted">
+            <label for="v2-profile-description-textarea" class="font-500 text-v2-ink">公开简介</label>
+            <span class="font-v2-mono text-11px">{{ descriptionCharCount }}/256</span>
+          </div>
+          <textarea
+            id="v2-profile-description-textarea"
+            v-model="descriptionInput"
+            rows="2"
+            maxlength="256"
+            class="v2-search-input w-full rounded-8px border border-solid border-v2-border bg-v2-canvas px-10px py-7px text-13px leading-normal text-v2-ink resize-y box-border outline-none"
+            placeholder="填写对外展示的公开简介（可选，最多 256 字，留空保存即清空）"
+            data-testid="v2-profile-description-input"
+            aria-label="个人公开简介" />
+          <div class="flex justify-end">
+            <button
+              type="button"
+              class="px-14px py-6px rounded-8px bg-v2-accent hover:bg-v2-accent-hover text-white border-0 text-12px font-600 cursor-pointer shrink-0 transition-colors"
+              data-testid="v2-profile-description-save"
+              aria-label="保存公开简介"
+              @click="saveDescription">
+              保存简介
+            </button>
+          </div>
+        </div>
       </div>
 
       <!-- 2. 我的 AIClaw 状态概览 -->
@@ -312,6 +338,8 @@ const targetLayoutMode = computed<LayoutMode>(() => (currentLayoutMode.value ===
 const sessionStore = useV2SessionStore()
 const botStore = useV2BotStore()
 const displayNameInput = ref(sessionStore.currentAccount?.displayName ?? '')
+const descriptionInput = ref(sessionStore.currentAccount?.description ?? '')
+const descriptionCharCount = computed(() => Array.from(descriptionInput.value).length)
 const oldPassword = ref('')
 const newPassword = ref('')
 const feedback = ref<string | null>(null)
@@ -347,6 +375,7 @@ watch(
   () => sessionStore.sessionEpoch,
   () => {
     displayNameInput.value = sessionStore.currentAccount?.displayName ?? ''
+    descriptionInput.value = sessionStore.currentAccount?.description ?? ''
     oldPassword.value = ''
     newPassword.value = ''
     feedback.value = null
@@ -361,11 +390,29 @@ watch(
   }
 )
 
+watch(
+  () => sessionStore.currentAccount?.description,
+  (val) => {
+    descriptionInput.value = val ?? ''
+  }
+)
+
 const saveDisplayName = async () => {
   feedback.value = null
   try {
     await sessionStore.updateProfile({ displayName: displayNameInput.value })
     feedback.value = '昵称已更新'
+  } catch (error) {
+    feedback.value = error instanceof Error ? error.message : String(error)
+  }
+}
+
+const saveDescription = async () => {
+  feedback.value = null
+  try {
+    const updated = await sessionStore.updateProfile({ description: descriptionInput.value })
+    descriptionInput.value = updated.description ?? ''
+    feedback.value = updated.description ? '公开简介已更新' : '公开简介已清空'
   } catch (error) {
     feedback.value = error instanceof Error ? error.message : String(error)
   }

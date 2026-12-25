@@ -55,8 +55,7 @@
             </span>
             <span class="truncate text-13px">{{ contact.remark || contact.user.displayName }}</span>
           </span>
-          <span
-            class="px-5px py-1px rounded-4px bg-v2-active text-v2-ai-ink font-v2-mono text-10px font-600 shrink-0">
+          <span class="px-5px py-1px rounded-4px bg-v2-active text-v2-ai-ink font-v2-mono text-10px font-600 shrink-0">
             Bot
           </span>
         </button>
@@ -86,7 +85,8 @@
       </div>
 
       <!-- 黑名单数量摘要 -->
-      <div class="mt-auto pt-10px border-t border-solid border-v2-border flex items-center justify-between px-6px text-12px text-v2-muted">
+      <div
+        class="mt-auto pt-10px border-t border-solid border-v2-border flex items-center justify-between px-6px text-12px text-v2-muted">
         <span class="inline-flex items-center gap-6px">
           <Shield :size="13" />
           <span>黑名单</span>
@@ -178,6 +178,12 @@
                   <div v-if="!isBotAccount(user) && user.username" class="text-11px text-v2-muted truncate">
                     @{{ user.username }}
                   </div>
+                  <div
+                    v-if="user.description?.trim()"
+                    class="text-12px text-v2-muted mt-2px break-words"
+                    :data-testid="`v2-search-result-desc-${user.id}`">
+                    {{ user.description.trim() }}
+                  </div>
                   <div class="flex items-center gap-6px flex-wrap mt-2px">
                     <code
                       class="font-v2-mono text-11px text-v2-muted break-all select-all"
@@ -227,71 +233,93 @@
             </button>
           </div>
 
-          <div v-if="contactsStore.notifications.length === 0" class="text-12px text-v2-muted">暂无待处理申请与通知</div>
+          <div v-if="contactsStore.notifications.length === 0" class="text-12px text-v2-muted">
+            暂无待处理申请与通知
+          </div>
           <ul v-else class="m-0 p-0 list-none flex flex-col gap-8px" data-testid="v2-notifications-list">
             <li
-              v-for="item in contactsStore.notifications"
-              :key="item.notificationId"
+              v-for="entry in formattedNotifications"
+              :key="entry.item.notificationId"
               class="p-10px rounded-10px border border-solid flex items-center justify-between gap-10px flex-wrap"
               :class="
-                item.status === 'PENDING'
+                entry.item.status === 'PENDING'
                   ? 'border-v2-ai-border bg-v2-ai-bg/60'
                   : 'border-v2-border bg-v2-sidebar'
               "
-              :data-testid="`v2-notification-${item.notificationId}`">
+              :data-testid="`v2-notification-${entry.item.notificationId}`">
               <div class="min-w-0 flex-1">
-                <div class="flex items-center gap-8px text-13px">
-                  <span class="font-600 text-v2-ink truncate">{{ resolveActorLabel(item.actorId) }}</span>
-                  <span class="px-6px py-1px rounded-4px bg-v2-canvas border border-solid border-v2-border text-10px text-v2-muted">
-                    {{ item.kind === 'CONTACT_REQUEST' ? '好友申请' : item.kind === 'ROOM_INVITE' ? '群聊邀请' : item.kind }}
+                <div class="flex items-center gap-8px text-13px flex-wrap">
+                  <span
+                    class="px-6px py-1px rounded-4px text-10px shrink-0"
+                    :class="
+                      entry.card.isBotApproval
+                        ? 'bg-v2-active text-v2-ai-ink font-600'
+                        : 'bg-v2-canvas border border-solid border-v2-border text-v2-muted'
+                    "
+                    :data-testid="`v2-notification-kind-${entry.item.notificationId}`">
+                    {{ entry.card.kindLabel }}
+                  </span>
+                  <span
+                    class="font-600 text-v2-ink truncate"
+                    :data-testid="`v2-notification-title-${entry.item.notificationId}`">
+                    {{ entry.card.title }}
                   </span>
                 </div>
-                <div class="text-11px text-v2-muted mt-2px font-v2-mono">{{ item.status }}</div>
+                <div
+                  v-if="entry.card.greeting"
+                  class="text-12px text-v2-ink/90 mt-3px break-words"
+                  :data-testid="`v2-notification-greeting-${entry.item.notificationId}`">
+                  附言：{{ entry.card.greeting }}
+                </div>
+                <div class="text-11px text-v2-muted mt-2px font-v2-mono flex flex-wrap gap-x-8px gap-y-2px">
+                  <span>{{ entry.item.status }}</span>
+                  <span v-if="entry.card.roomName">群聊: {{ entry.card.roomName }}</span>
+                </div>
               </div>
               <div class="flex flex-wrap items-center gap-6px shrink-0">
                 <button
-                  v-if="item.seenAt === null"
+                  v-if="entry.item.seenAt === null"
                   type="button"
                   class="px-9px py-5px rounded-8px border border-solid border-v2-border bg-v2-canvas text-11px text-v2-muted hover:text-v2-ink cursor-pointer"
-                  :data-testid="`v2-notification-seen-${item.notificationId}`"
+                  :data-testid="`v2-notification-seen-${entry.item.notificationId}`"
                   aria-label="标记通知已查看"
-                  @click="markSeen(item.notificationId)">
+                  @click="markSeen(entry.item.notificationId)">
                   标为已读
                 </button>
-                <template v-if="item.kind === 'CONTACT_REQUEST' && item.status === 'PENDING'">
+                <template v-if="entry.item.kind === 'CONTACT_REQUEST' && entry.item.status === 'PENDING'">
                   <button
                     type="button"
                     class="px-10px py-5px rounded-8px border border-solid border-v2-border bg-v2-canvas text-12px text-v2-muted hover:text-v2-danger hover:border-#fecaca cursor-pointer"
-                    :data-testid="`v2-request-decline-${item.subjectId}`"
+                    :data-testid="`v2-request-decline-${entry.item.subjectId}`"
                     aria-label="拒绝好友申请"
-                    @click="decide(item.subjectId, 'decline')">
-                    拒绝
+                    @click="decide(entry.item.subjectId, 'decline')">
+                    {{ entry.card.declineLabel }}
                   </button>
                   <button
                     type="button"
                     class="px-12px py-5px rounded-8px bg-v2-accent hover:bg-v2-accent-hover text-white border-0 text-12px font-500 cursor-pointer"
-                    :data-testid="`v2-request-accept-${item.subjectId}`"
+                    :data-testid="`v2-request-accept-${entry.item.subjectId}`"
                     aria-label="同意好友申请"
-                    @click="decide(item.subjectId, 'accept')">
-                    同意
+                    @click="decide(entry.item.subjectId, 'accept')">
+                    {{ entry.card.acceptLabel }}
                   </button>
                 </template>
-                <template v-else-if="item.kind === 'ROOM_INVITE' && item.status === 'PENDING'">
+                <template v-else-if="entry.item.kind === 'ROOM_INVITE' && entry.item.status === 'PENDING'">
                   <button
                     type="button"
                     class="px-10px py-5px rounded-8px border border-solid border-v2-border bg-v2-canvas text-12px text-v2-muted hover:text-v2-danger hover:border-#fecaca cursor-pointer"
-                    :data-testid="`v2-invite-decline-${item.subjectId}`"
+                    :data-testid="`v2-invite-decline-${entry.item.subjectId}`"
                     aria-label="拒绝群聊邀请"
-                    @click="decideInvite(item.subjectId, 'decline')">
-                    拒绝邀请
+                    @click="decideInvite(entry.item.subjectId, 'decline')">
+                    {{ entry.card.declineLabel }}
                   </button>
                   <button
                     type="button"
                     class="px-12px py-5px rounded-8px bg-v2-accent hover:bg-v2-accent-hover text-white border-0 text-12px font-500 cursor-pointer"
-                    :data-testid="`v2-invite-accept-${item.subjectId}`"
+                    :data-testid="`v2-invite-accept-${entry.item.subjectId}`"
                     aria-label="同意群聊邀请"
-                    @click="decideInvite(item.subjectId, 'accept')">
-                    同意入群
+                    @click="decideInvite(entry.item.subjectId, 'accept')">
+                    {{ entry.card.acceptLabel }}
                   </button>
                 </template>
               </div>
@@ -364,6 +392,12 @@
                     <div class="text-12px text-v2-muted truncate mt-1px">
                       <template v-if="isBotAccount(contact.user)">{{ contact.user.displayName }}</template>
                       <template v-else>{{ contact.user.displayName }} (@{{ contact.user.username }})</template>
+                    </div>
+                    <div
+                      v-if="contact.user.description?.trim()"
+                      class="text-12px text-v2-muted mt-3px break-words"
+                      :data-testid="`v2-contact-desc-${contact.user.id}`">
+                      {{ contact.user.description.trim() }}
                     </div>
                     <div class="flex items-center gap-6px flex-wrap mt-4px">
                       <code
@@ -520,10 +554,21 @@
 import { Bot, Copy, MessageSquare, RefreshCw, Search, Shield, UserPlus } from 'lucide-vue-next'
 import { computed, ref, watch } from 'vue'
 import { copyTextToClipboard } from '@/core/clipboard'
+import {
+  formatNotificationActionError,
+  formatNotificationCard,
+  resolveNotificationActorLabel
+} from '@/core/notificationFormat'
 import { useV2ChatStore } from '@/core/stores/chat'
 import { useV2ContactsStore } from '@/core/stores/contacts'
 import { useV2SessionStore } from '@/core/stores/session'
-import { type ContactRequestDecision, isBotAccount, type RoomInviteDecision } from '@/core/types'
+import {
+  type ContactRequestDecision,
+  formatBotShareAuthError,
+  isBotAccount,
+  type RoomInviteDecision
+} from '@/core/types'
+import { V2HttpError } from '@/platform/contracts/http'
 
 const props = defineProps<{
   desktopLayout?: boolean
@@ -545,6 +590,12 @@ const selectedContactId = ref<string | null>(null)
 
 const botContacts = computed(() => contactsStore.contacts.filter((c) => isBotAccount(c.user)))
 const humanContacts = computed(() => contactsStore.contacts.filter((c) => !isBotAccount(c.user)))
+const formattedNotifications = computed(() =>
+  contactsStore.notifications.map((item) => ({
+    item,
+    card: formatNotificationCard(item, contactsStore.usersById)
+  }))
+)
 const pendingNotificationsCount = computed(
   () => contactsStore.notifications.filter((n) => n.status === 'PENDING' || n.seenAt === null).length
 )
@@ -591,9 +642,7 @@ watch(
 )
 
 const resolveActorLabel = (actorId: string): string => {
-  const user = contactsStore.usersById[actorId]
-  if (!user) return actorId
-  return isBotAccount(user) ? `${user.displayName} (${user.id})` : `${user.displayName} (@${user.username})`
+  return resolveNotificationActorLabel(actorId, contactsStore.usersById)
 }
 
 const copyAccountId = async (accountId: string) => {
@@ -617,11 +666,25 @@ const runSearch = async () => {
 const sendRequest = async (targetUserId: string) => {
   feedback.value = null
   try {
+    const matchedUser =
+      contactsStore.searchResults.find((u) => u.id === targetUserId) ?? contactsStore.usersById[targetUserId]
+    const isTargetBot = isBotAccount(matchedUser) || isBotAccount({ id: targetUserId })
     const res = await contactsStore.sendFriendRequest(targetUserId, greeting.value)
-    feedback.value = res.autoAccepted ? '已直接添加为联系人（Bot 自动通过）' : '好友申请已发送'
+    feedback.value = res.autoAccepted
+      ? '已直接添加为联系人（Bot 自动通过）'
+      : isTargetBot
+        ? '好友申请已发送，等待 Bot 主人审批'
+        : '好友申请已发送'
     greeting.value = ''
   } catch (error) {
     feedbackKind.value = 'error'
+    if (error instanceof V2HttpError && error.status === 403) {
+      const authError = formatBotShareAuthError(error.code, error.message)
+      if (authError) {
+        feedback.value = authError
+        return
+      }
+    }
     feedback.value = error instanceof Error ? error.message : String(error)
   }
 }
@@ -633,7 +696,7 @@ const decide = async (requestId: string, decision: ContactRequestDecision) => {
     feedback.value = decision === 'accept' ? '已同意好友申请' : '已拒绝好友申请'
   } catch (error) {
     feedbackKind.value = 'error'
-    feedback.value = error instanceof Error ? error.message : String(error)
+    feedback.value = formatNotificationActionError(error)
   }
 }
 
@@ -644,7 +707,7 @@ const decideInvite = async (inviteId: string, decision: RoomInviteDecision) => {
     feedback.value = decision === 'accept' ? '已同意群聊邀请' : '已拒绝群聊邀请'
   } catch (error) {
     feedbackKind.value = 'error'
-    feedback.value = error instanceof Error ? error.message : String(error)
+    feedback.value = formatNotificationActionError(error)
   }
 }
 
@@ -654,7 +717,7 @@ const markSeen = async (notificationId: string) => {
     await contactsStore.markNotificationSeen(notificationId)
   } catch (error) {
     feedbackKind.value = 'error'
-    feedback.value = error instanceof Error ? error.message : String(error)
+    feedback.value = formatNotificationActionError(error)
   }
 }
 

@@ -932,11 +932,15 @@ import {
 import type { V2InFlightUpload } from '@/core/stores/chat'
 import {
   type AttachmentMessageBody,
+  BOT_NOT_FRIEND_ERROR_MESSAGE,
   BOT_POLICY_DENIED_FALLBACK,
+  BOT_PRIVATE_ERROR_MESSAGE,
   type BotMode,
+  formatBotShareAuthError,
   isAttachmentMessageBody,
   isBotAccount,
   isBotRefreshableTask,
+  isNonRetryableBotAuthErrorCode,
   normalizeMentions,
   type RoomMemberDto,
   resolveRoomDisplayName,
@@ -1418,12 +1422,14 @@ const isRetryableOutboxError = (errorCode: string | null): boolean => {
     errorCode !== 'ATTACHMENT_ALREADY_BOUND' &&
     errorCode !== 'ATTACHMENT_EXPIRED' &&
     errorCode !== 'USER_NOT_FOUND' &&
-    errorCode !== 'BOT_POLICY_DENIED'
+    !isNonRetryableBotAuthErrorCode(errorCode)
   )
 }
 
 const formatOutboxError = (errorCode: string | null): string => {
-  if (errorCode === 'BOT_POLICY_DENIED') return BOT_POLICY_DENIED_FALLBACK
+  if (errorCode === 'BOT_POLICY_DENIED' || errorCode === 'AICLAW_POLICY_DENIED') return BOT_POLICY_DENIED_FALLBACK
+  if (errorCode === 'BOT_PRIVATE') return BOT_PRIVATE_ERROR_MESSAGE
+  if (errorCode === 'BOT_NOT_FRIEND') return BOT_NOT_FRIEND_ERROR_MESSAGE
   if (errorCode === 'SEND_KEY_CONFLICT') return '发送键冲突 (409 SEND_KEY_CONFLICT)'
   if (errorCode === 'SEND_IN_PROGRESS') return '消息正在处理中，请稍后重试 (503 SEND_IN_PROGRESS)'
   if (errorCode === 'MESSAGE_CACHE_UNAVAILABLE') return '消息缓存暂不可用，请稍后重试 (503 MESSAGE_CACHE_UNAVAILABLE)'
@@ -1780,6 +1786,14 @@ const maybeRequestBotNotifyPermission = (mentions?: string[]) => {
   }
 }
 
+const formatLocalUploadError = (error: unknown): string => {
+  if (error instanceof V2HttpError && error.status === 403) {
+    const authError = formatBotShareAuthError(error.code, error.message)
+    if (authError) return authError
+  }
+  return error instanceof Error ? error.message : String(error)
+}
+
 const pickAndUpload = async (accept: 'image' | 'file') => {
   if (!props.room) return
   if (!canUploadAttachment.value) {
@@ -1807,7 +1821,7 @@ const pickAndUpload = async (accept: 'image' | 'file') => {
       ...(mentions ? { mentions } : {})
     })
   } catch (error) {
-    localError.value = error instanceof Error ? error.message : String(error)
+    localError.value = formatLocalUploadError(error)
   }
 }
 
@@ -1829,7 +1843,7 @@ const dispatchWebFiles = (files: FileList | File[]) => {
       })
     }
   } catch (error) {
-    localError.value = error instanceof Error ? error.message : String(error)
+    localError.value = formatLocalUploadError(error)
   }
 }
 

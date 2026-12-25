@@ -274,6 +274,13 @@
                   </span>
                 </div>
 
+                <div
+                  v-if="member.user.description?.trim()"
+                  class="text-11px text-v2-muted mt-2px break-words"
+                  :data-testid="`v2-group-member-desc-${member.userId}`">
+                  {{ member.user.description.trim() }}
+                </div>
+
                 <div class="flex items-center gap-4px flex-wrap mt-4px">
                   <code
                     class="font-v2-mono text-10px text-v2-muted break-all select-all"
@@ -354,6 +361,12 @@
                 v-if="room.peerUser?.username && !isBotAccount(room.peerUser)"
                 class="text-12px text-v2-muted mt-1px">
                 @{{ room.peerUser.username }}
+              </div>
+              <div
+                v-if="directPeerDescription"
+                class="text-12px text-v2-muted mt-2px break-words"
+                data-testid="v2-direct-peer-desc">
+                {{ directPeerDescription }}
               </div>
               <div class="flex items-center gap-4px mt-3px">
                 <code class="font-v2-mono text-11px text-v2-muted truncate">{{ room.peerUserId }}</code>
@@ -503,7 +516,7 @@ import { useV2ContactsStore } from '@/core/stores/contacts'
 import { useV2SessionStore } from '@/core/stores/session'
 import {
   type BotMode,
-  formatBotPolicyDeniedError,
+  formatBotShareAuthError,
   isBotAccount,
   resolveRoomDisplayName,
   type V2RoomView
@@ -608,6 +621,15 @@ const loadingMembers = computed(() => Boolean(chatStore.loadingMembersByRoom[pro
 const isPeerBlocked = computed(() =>
   props.room.peerUserId ? contactsStore.isUserBlocked(props.room.peerUserId) : false
 )
+const directPeerDescription = computed<string | null>(() => {
+  const fromPeer = props.room.peerUser?.description?.trim()
+  if (fromPeer) return fromPeer
+  if (props.room.peerUserId) {
+    const fromCache = contactsStore.usersById[props.room.peerUserId]?.description?.trim()
+    if (fromCache) return fromCache
+  }
+  return null
+})
 
 watch(
   () => props.room.roomId,
@@ -670,8 +692,9 @@ const formatError = (error: unknown): string => {
     if (error.code === 'GROUP_OWNER_CANNOT_LEAVE') return '群主无法退出或移出自己（409 GROUP_OWNER_CANNOT_LEAVE）'
     if (error.code === 'MEMBER_EPOCH_STALE') return '成员代次已过期，已自动刷新会话状态'
     if (error.code === 'MEMBER_NOT_FOUND') return '该用户不是群成员（404 MEMBER_NOT_FOUND）'
-    if (error.status === 403 && error.code === 'BOT_POLICY_DENIED') {
-      return formatBotPolicyDeniedError(error.message)
+    if (error.status === 403) {
+      const authError = formatBotShareAuthError(error.code, error.message)
+      if (authError) return authError
     }
     if (error.code === 'USER_BLOCKED') return '存在屏蔽关系，无法执行此操作（403 USER_BLOCKED）'
     return `${error.code}: ${error.message}`
@@ -792,7 +815,14 @@ const submitInvite = async (rawUserId: string) => {
     } else if (res.status === 'ALREADY_MEMBER') {
       setFeedback('对方已在群聊中', 'info')
     } else {
-      setFeedback(`入群邀请已发送（inviteId=${res.inviteId}）`, 'info')
+      const targetUser = contactsStore.usersById[targetUserId]
+      const isTargetBot = isBotAccount(targetUser) || isBotAccount({ id: targetUserId })
+      setFeedback(
+        isTargetBot
+          ? `入群邀请已发送，等待 Bot 主人审批（inviteId=${res.inviteId}）`
+          : `入群邀请已发送（inviteId=${res.inviteId}）`,
+        'info'
+      )
     }
   } catch (error) {
     setFeedback(formatError(error), 'error')

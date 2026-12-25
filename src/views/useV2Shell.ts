@@ -6,7 +6,7 @@ import { useV2BotStore } from '@/core/stores/bot'
 import { useV2ChatStore } from '@/core/stores/chat'
 import { useV2ContactsStore } from '@/core/stores/contacts'
 import { useV2SessionStore } from '@/core/stores/session'
-import { formatBotPolicyDeniedError } from '@/core/types'
+import { formatBotShareAuthError } from '@/core/types'
 import type { PublicUser } from '@/platform/contracts/auth'
 import type { PickedFile } from '@/platform/contracts/file'
 import { SessionEpochStaleError, V2HttpError } from '@/platform/contracts/http'
@@ -61,13 +61,22 @@ export function useV2Shell() {
   const usersByIdWithSelf = computed<Record<string, PublicUser>>(() => {
     const merged: Record<string, PublicUser> = { ...contactsStore.usersById }
     for (const bot of botStore.bots) {
-      if (!merged[bot.botId]) {
+      const existing = merged[bot.botId]
+      if (!existing) {
         merged[bot.botId] = {
           id: bot.botId,
           username: bot.botId,
           displayName: bot.displayName,
           avatarUrl: bot.avatarUrl,
-          accountType: 'BOT'
+          accountType: 'BOT',
+          ...(bot.description !== undefined ? { description: bot.description } : {})
+        }
+      } else if (bot.description !== undefined) {
+        merged[bot.botId] = {
+          ...existing,
+          displayName: bot.displayName || existing.displayName,
+          avatarUrl: bot.avatarUrl ?? existing.avatarUrl,
+          description: bot.description
         }
       }
     }
@@ -78,7 +87,8 @@ export function useV2Shell() {
         username: account.username,
         displayName: account.displayName,
         avatarUrl: account.avatarUrl,
-        accountType: account.accountType ?? 'HUMAN'
+        accountType: account.accountType ?? 'HUMAN',
+        ...(account.description !== undefined ? { description: account.description } : {})
       }
     }
     return merged
@@ -245,8 +255,9 @@ export function useV2Shell() {
   }
 
   const formatSendError = (error: unknown): string => {
-    if (error instanceof V2HttpError && error.status === 403 && error.code === 'BOT_POLICY_DENIED') {
-      return formatBotPolicyDeniedError(error.message)
+    if (error instanceof V2HttpError && error.status === 403) {
+      const authError = formatBotShareAuthError(error.code, error.message)
+      if (authError) return authError
     }
     if (error instanceof V2HttpError && error.status === 404 && error.code === 'USER_NOT_FOUND') {
       return '该 Bot 已停用或已删除，无法发送消息 (404 USER_NOT_FOUND)'

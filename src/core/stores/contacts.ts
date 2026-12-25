@@ -4,12 +4,13 @@ import { getV2CoreContext, registerV2EpochResetHandler } from '@/core/context'
 import { mergeNotificationsByVersion, parseSeqBigInt } from '@/core/seq'
 import { V2_STORE_OPTIONS } from '@/core/storeOptions'
 import { useV2ChatStore } from '@/core/stores/chat'
-import type {
-  ContactItemDto,
-  ContactRequestDecision,
-  NotificationItemDto,
-  NotificationsChangedFramePayload,
-  RoomInviteDecision
+import {
+  type ContactItemDto,
+  type ContactRequestDecision,
+  isBotAccount,
+  type NotificationItemDto,
+  type NotificationsChangedFramePayload,
+  type RoomInviteDecision
 } from '@/core/types'
 import type { PublicUser } from '@/platform/contracts/auth'
 import { SessionEpochStaleError, V2HttpError } from '@/platform/contracts/http'
@@ -269,7 +270,14 @@ export const useV2ContactsStore = defineStore(
         notifications.value = mergeNotificationsByVersion(notifications.value, patched)
       }
 
-      if (decision === 'accept') {
+      const currentAccountId = ctx.platform.auth.getSession()?.account.id ?? null
+      const targetUserId = resp.data.contactRequest.targetUserId
+      const isBotApproval =
+        matching.some((item) => Boolean(item.payload?.targetBotId?.trim())) ||
+        isBotAccount({ id: targetUserId }) ||
+        Boolean(currentAccountId && targetUserId && targetUserId !== currentAccountId)
+
+      if (decision === 'accept' && !isBotApproval) {
         contactsMutationSeq += 1
         await syncContacts(epoch)
         ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Contacts.decideFriendRequest.afterContacts')
@@ -308,7 +316,14 @@ export const useV2ContactsStore = defineStore(
         notifications.value = mergeNotificationsByVersion(notifications.value, patched)
       }
 
-      if (decision === 'accept' && nextStatus === 'ACCEPTED') {
+      const currentAccountId = ctx.platform.auth.getSession()?.account.id ?? null
+      const targetUserId = resp.data.targetUserId
+      const isBotApproval =
+        matching.some((item) => Boolean(item.payload?.targetBotId?.trim())) ||
+        isBotAccount({ id: targetUserId }) ||
+        Boolean(currentAccountId && targetUserId && targetUserId !== currentAccountId)
+
+      if (decision === 'accept' && nextStatus === 'ACCEPTED' && !isBotApproval) {
         await useV2ChatStore()
           .syncRooms(epoch)
           .catch(() => {})
@@ -541,6 +556,10 @@ export const useV2ContactsStore = defineStore(
       await refreshNotifications(epoch)
       if (!ctx.platform.sessionEpoch.isCurrent(epoch)) return
       if (payload.status === 'ACCEPTED') {
+        const matched = notifications.value.find((item) => item.notificationId === payload.notificationId)
+        if (matched?.payload?.targetBotId?.trim()) {
+          return
+        }
         if (payload.kind === 'ROOM_INVITE') {
           await useV2ChatStore()
             .syncRooms(epoch)
