@@ -22,6 +22,7 @@ import {
   buildRoomPreferencesPayload,
   buildSendMessagePayload,
   buildUpdateRoomPayload,
+  type CancelBotTaskResponseDto,
   type ContactListPageDto,
   type ContactRequestCreateResponseDto,
   type ContactRequestDecision,
@@ -725,6 +726,20 @@ export function createV2ApiClient(options: V2ApiClientOptions) {
       return await request<BotRunRefreshResponseDto>({
         method: 'POST',
         path: `/api/v2/rooms/${encodeURIComponent(roomId)}/runs/${encodeURIComponent(runId)}/refresh`,
+        body: {},
+        sessionEpoch
+      })
+    },
+
+    async cancelRoomBotTask(
+      roomId: string,
+      messageId: string,
+      botId: string,
+      sessionEpoch?: number
+    ): Promise<HttpResponse<CancelBotTaskResponseDto>> {
+      return await request<CancelBotTaskResponseDto>({
+        method: 'POST',
+        path: `/api/v2/rooms/${encodeURIComponent(roomId)}/messages/${encodeURIComponent(messageId)}/bot-tasks/${encodeURIComponent(botId)}/cancel`,
         body: {},
         sessionEpoch
       })

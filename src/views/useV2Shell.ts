@@ -1,5 +1,6 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { setBotTerminalSelectRoomHandler } from '@/core/botTerminalNotifier'
 import { getV2CoreContext } from '@/core/context'
 import { useV2BotStore } from '@/core/stores/bot'
 import { useV2ChatStore } from '@/core/stores/chat'
@@ -8,7 +9,7 @@ import { useV2SessionStore } from '@/core/stores/session'
 import { formatBotPolicyDeniedError } from '@/core/types'
 import type { PublicUser } from '@/platform/contracts/auth'
 import type { PickedFile } from '@/platform/contracts/file'
-import { V2HttpError } from '@/platform/contracts/http'
+import { SessionEpochStaleError, V2HttpError } from '@/platform/contracts/http'
 import type { WebStoragePort } from '@/platform/web/webStoragePort'
 import { resolveEffectiveLayoutMode, resolveRouteFamily } from '@/router/webLayout'
 
@@ -30,12 +31,15 @@ export function useV2Shell() {
   const activeTab = ref<V2ShellTab>('chat')
   const initializing = ref(!sessionStore.isAuthenticated)
   const sendError = ref<string | null>(null)
+  const cancelError = ref<string | null>(null)
+  const cancellingKeys = ref<Record<string, boolean>>({})
   const creatingGroup = ref(false)
   const createGroupError = ref<string | null>(null)
   const settingsOpen = ref(false)
   const quotaWarning = ref<string | null>(null)
   const incomingToast = ref<string | null>(null)
   let incomingToastTimer: ReturnType<typeof setTimeout> | null = null
+  let cancelErrorTimer: ReturnType<typeof setTimeout> | null = null
   let unsubQuotaWarning: (() => void) | null = null
 
   const activeRoomHasMore = computed(() =>
@@ -53,6 +57,7 @@ export function useV2Shell() {
   const activeRoomBusyRuns = computed(() => botStore.getBusyRunsForRoom(chatStore.activeRoomId))
   const activeRoomRunProgress = computed(() => botStore.getRunProgressForRoom(chatStore.activeRoomId))
   const ownedBotIds = computed(() => botStore.ownedBotIds)
+  const allOwnedBotIds = computed(() => botStore.allOwnedBotIds)
   const usersByIdWithSelf = computed<Record<string, PublicUser>>(() => {
     const merged: Record<string, PublicUser> = { ...contactsStore.usersById }
     for (const bot of botStore.bots) {
@@ -96,6 +101,8 @@ export function useV2Shell() {
     () => sessionStore.sessionEpoch,
     () => {
       sendError.value = null
+      cancelError.value = null
+      cancellingKeys.value = {}
       creatingGroup.value = false
       createGroupError.value = null
       settingsOpen.value = false
@@ -140,6 +147,10 @@ export function useV2Shell() {
 
   onMounted(async () => {
     sessionStore.bindPlatform()
+    setBotTerminalSelectRoomHandler((roomId) => {
+      activeTab.value = 'chat'
+      void handleSelectRoom(roomId)
+    })
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', handleForegroundCalibrate)
     }
@@ -176,6 +187,7 @@ export function useV2Shell() {
 
   onBeforeUnmount(() => {
     botStore.stopRoomTaskPolling()
+    setBotTerminalSelectRoomHandler(null)
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', handleForegroundCalibrate)
     }
@@ -188,11 +200,16 @@ export function useV2Shell() {
       clearTimeout(incomingToastTimer)
       incomingToastTimer = null
     }
+    if (cancelErrorTimer !== null) {
+      clearTimeout(cancelErrorTimer)
+      cancelErrorTimer = null
+    }
   })
 
   const handleSelectRoom = async (roomId: string) => {
     const epoch = platform.sessionEpoch.current
     sendError.value = null
+    cancelError.value = null
     settingsOpen.value = false
     await chatStore.selectRoom(roomId)
     if (!platform.sessionEpoch.isCurrent(epoch) || chatStore.activeRoomId !== roomId) {
@@ -262,6 +279,41 @@ export function useV2Shell() {
         targetBotId: payload.targetBotId
       })
       .catch(() => {})
+  }
+
+  const formatCancelTaskError = (error: unknown): string => {
+    if (error instanceof V2HttpError) {
+      if (error.status === 403) {
+        return '无权停止该 Bot 任务 (403)'
+      }
+      return `停止 Bot 任务失败 (${error.status} ${error.code || 'HTTP_ERROR'}): ${error.message}`
+    }
+    return `停止 Bot 任务失败：${error instanceof Error ? error.message : String(error)}`
+  }
+
+  const handleCancelTask = async (payload: { roomId: string; messageId: string; botId: string }) => {
+    const key = `${payload.roomId}::${payload.messageId}::${payload.botId}`
+    if (cancellingKeys.value[key]) return
+    cancellingKeys.value = { ...cancellingKeys.value, [key]: true }
+    cancelError.value = null
+    if (cancelErrorTimer !== null) {
+      clearTimeout(cancelErrorTimer)
+      cancelErrorTimer = null
+    }
+    try {
+      await botStore.cancelBotTask(payload.roomId, payload.messageId, payload.botId)
+    } catch (error) {
+      if (error instanceof SessionEpochStaleError) return
+      cancelError.value = formatCancelTaskError(error)
+      cancelErrorTimer = setTimeout(() => {
+        cancelError.value = null
+        cancelErrorTimer = null
+      }, 5000)
+    } finally {
+      const next = { ...cancellingKeys.value }
+      delete next[key]
+      cancellingKeys.value = next
+    }
   }
 
   const handleUploadFile = async (payload: {
@@ -339,6 +391,8 @@ export function useV2Shell() {
     activeTab,
     initializing,
     sendError,
+    cancelError,
+    cancellingKeys,
     creatingGroup,
     createGroupError,
     settingsOpen,
@@ -353,6 +407,7 @@ export function useV2Shell() {
     activeRoomBusyRuns,
     activeRoomRunProgress,
     ownedBotIds,
+    allOwnedBotIds,
     usersByIdWithSelf,
     handleSelectRoom,
     handleMobileBack,
@@ -360,6 +415,7 @@ export function useV2Shell() {
     handleCreateGroup,
     handleSend,
     handleRefreshTask,
+    handleCancelTask,
     handleUploadFile,
     handleRetry,
     handleDiscard,

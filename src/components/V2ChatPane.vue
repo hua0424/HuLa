@@ -627,6 +627,17 @@
                   <RefreshCw :size="11" />
                   <span>{{ task.refreshing ? '刷新中...' : '手动刷新' }}</span>
                 </button>
+                <button
+                  v-if="item.isSelf && isBotCancellableTask(task)"
+                  type="button"
+                  class="inline-flex items-center gap-4px px-8px py-2px rounded-6px border border-solid border-v2-danger/40 bg-v2-canvas/90 text-v2-danger hover:border-v2-danger text-11px cursor-pointer disabled:opacity-50"
+                  :data-testid="`v2-task-cancel-${task.messageId}-${task.targetBotId}`"
+                  aria-label="停止该 Bot 任务"
+                  :disabled="isTaskCancelling(task.messageId, task.targetBotId)"
+                  @click="emitCancelTask(task.messageId, task.targetBotId)">
+                  <Square :size="10" />
+                  <span>{{ isTaskCancelling(task.messageId, task.targetBotId) ? '停止中…' : '停止' }}</span>
+                </button>
               </div>
               <div
                 v-if="task.refreshNotice"
@@ -672,11 +683,23 @@
                     class="inline-flex items-center gap-4px px-7px py-2px rounded-full bg-v2-canvas border border-solid border-v2-ai-border text-11px font-500 text-v2-ai-ink leading-none"
                     :data-testid="`v2-run-progress-badge-${progress.triggerMessageId}-${progress.botId}`">
                     <span class="w-6px h-6px rounded-full bg-v2-ai-bar animate-pulse" aria-hidden="true" />
-                    <span>生成中…</span>
+                    <span>{{ describeRunPhase(progress.phase) }}</span>
                   </span>
+                  <button
+                    v-if="canCancelRunProgress(progress)"
+                    type="button"
+                    class="inline-flex items-center gap-4px px-8px py-2px rounded-6px border border-solid border-v2-danger/40 bg-v2-canvas text-v2-danger hover:border-v2-danger text-11px cursor-pointer disabled:opacity-50"
+                    :data-testid="`v2-run-progress-cancel-${progress.triggerMessageId}-${progress.botId}`"
+                    aria-label="停止该 Bot 任务"
+                    :disabled="isTaskCancelling(progress.triggerMessageId, progress.botId)"
+                    @click="emitCancelTask(progress.triggerMessageId, progress.botId)">
+                    <Square :size="10" />
+                    <span>{{ isTaskCancelling(progress.triggerMessageId, progress.botId) ? '停止中…' : '停止' }}</span>
+                  </button>
                 </div>
 
                 <div
+                  v-if="progress.text"
                   class="mt-8px max-w-72ch text-14px leading-normal text-v2-ink whitespace-pre-wrap break-words"
                   :data-testid="`v2-run-progress-text-${progress.triggerMessageId}-${progress.botId}`">
                   {{ progress.text }}
@@ -783,6 +806,14 @@
         </div>
 
         <div
+          v-if="cancelError"
+          class="flex items-center gap-6px text-12px text-v2-danger"
+          data-testid="v2-bot-cancel-error">
+          <AlertCircle :size="14" class="shrink-0" />
+          <span>{{ cancelError }}</span>
+        </div>
+
+        <div
           v-if="isBotDirectOff"
           class="px-12px py-8px rounded-8px bg-v2-warn-bg text-v2-warn text-12px border border-solid border-v2-warn-border"
           data-testid="v2-bot-policy-banner">
@@ -878,12 +909,14 @@ import {
   Send,
   SlidersHorizontal,
   Sparkles,
+  Square,
   X
 } from 'lucide-vue-next'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { showMessageSeq } from '@/config/runtimeConfig'
 import { DEFAULT_V2_API_PATH, resolveV2Endpoints } from '@/config/deployment'
 import { resolveAvatarDisplayUrl } from '@/core/api'
+import { ensurePermissionOnGesture } from '@/core/botTerminalNotifier'
 import { copyTextToClipboard } from '@/core/clipboard'
 import { getV2CoreContext } from '@/core/context'
 import { createImeComposerGuard } from '@/core/ime'
@@ -891,6 +924,7 @@ import { renderSafeBotMarkdown } from '@/core/markdown'
 import { isSeqAfterJoinBoundary, resolveQuotedMessagePreview } from '@/core/seq'
 import {
   describeBotTaskState,
+  describeRunPhase,
   type V2BotTaskEntry,
   type V2RoomBusyEntry,
   type V2RunProgressEntry
@@ -933,6 +967,9 @@ const props = defineProps<{
   runProgress?: V2RunProgressEntry[]
   botMode?: BotMode
   botIds?: string[]
+  allOwnedBotIds?: string[]
+  cancellingKeys?: Record<string, boolean>
+  cancelError?: string | null
   nowMs?: number
 }>()
 
@@ -950,6 +987,7 @@ const emit = defineEmits<{
   (e: 'load-earlier'): void
   (e: 'mark-read'): void
   (e: 'refresh-task', payload: { roomId: string; runId: string; messageId: string; targetBotId: string }): void
+  (e: 'cancel-task', payload: { roomId: string; messageId: string; botId: string }): void
 }>()
 
 const draft = ref('')
@@ -1026,8 +1064,42 @@ const visibleRunProgress = computed<V2RunProgressEntry[]>(() => {
 })
 
 const runProgressSignature = computed(() =>
-  visibleRunProgress.value.map((entry) => `${entry.key}:${entry.chunkSeq}`).join('|')
+  visibleRunProgress.value.map((entry) => `${entry.key}:${entry.chunkSeq}:${entry.phase ?? ''}`).join('|')
 )
+
+const CANCELLABLE_BOT_TASK_STATES = new Set<string>(['PENDING_HANDOVER', 'QUEUED', 'RUNNING', 'UNKNOWN_AFTER_RESTART'])
+
+const isBotCancellableTask = (task: V2BotTaskEntry): boolean => {
+  return CANCELLABLE_BOT_TASK_STATES.has(task.state)
+}
+
+const allOwnedBotIdSet = computed(() => new Set(props.allOwnedBotIds ?? []))
+
+const canCancelRunProgress = (progress: V2RunProgressEntry): boolean => {
+  const tasks = props.tasksByMessageId?.[progress.triggerMessageId]
+  if (tasks?.some((t) => t.targetBotId === progress.botId)) {
+    return true
+  }
+  const triggerMsg = timelineByMessageId.value[progress.triggerMessageId]
+  if (triggerMsg && (triggerMsg.isSelf || (props.currentUserId && triggerMsg.senderId === props.currentUserId))) {
+    return true
+  }
+  return allOwnedBotIdSet.value.has(progress.botId)
+}
+
+const isTaskCancelling = (messageId: string, botId: string): boolean => {
+  if (!props.room || !props.cancellingKeys) return false
+  return Boolean(props.cancellingKeys[`${props.room.roomId}::${messageId}::${botId}`])
+}
+
+const emitCancelTask = (messageId: string, botId: string) => {
+  if (!props.room || isTaskCancelling(messageId, botId)) return
+  emit('cancel-task', {
+    roomId: props.room.roomId,
+    messageId,
+    botId
+  })
+}
 
 const busySummaryText = computed(() => {
   const names = Array.from(new Set(visibleBusyRuns.value.map((run) => resolveSenderLabel(run.targetBotId))))
@@ -1698,12 +1770,23 @@ const handleDragOver = () => {
   }
 }
 
+const maybeRequestBotNotifyPermission = (mentions?: string[]) => {
+  if (isDirectBotRoom.value) {
+    ensurePermissionOnGesture()
+    return
+  }
+  if (props.room?.roomType === 'GROUP' && Array.isArray(mentions) && mentions.some((uid) => isPositiveBotUser(uid))) {
+    ensurePermissionOnGesture()
+  }
+}
+
 const pickAndUpload = async (accept: 'image' | 'file') => {
   if (!props.room) return
   if (!canUploadAttachment.value) {
     localError.value = getDirectAttachmentBlockedError()
     return
   }
+  maybeRequestBotNotifyPermission(selectedMentions.value)
   localError.value = null
   try {
     const ctx = getV2CoreContext()
@@ -1735,6 +1818,7 @@ const dispatchWebFiles = (files: FileList | File[]) => {
     const picked = filesToPickedFiles(files, MAX_ATTACHMENT_BYTES)
     const inReplyTo = activeReplyTarget.value?.messageId ?? undefined
     const mentions = selectedMentions.value.length > 0 ? [...selectedMentions.value] : undefined
+    maybeRequestBotNotifyPermission(mentions)
     activeReplyTarget.value = null
     selectedMentions.value = []
     for (const file of picked) {
@@ -1778,6 +1862,7 @@ const submitDraft = () => {
   const inReplyTo = activeReplyTarget.value?.messageId ?? undefined
   // 私聊免 @ 直发即触发；仅群聊携带显式 mentions
   const mentions = props.room?.roomType === 'GROUP' ? normalizeMentions(selectedMentions.value) : []
+  maybeRequestBotNotifyPermission(mentions)
   draft.value = ''
   localError.value = null
   activeReplyTarget.value = null

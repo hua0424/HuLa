@@ -1,18 +1,22 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
+import { notifyBotTerminal } from '@/core/botTerminalNotifier'
 import { getV2CoreContext, registerV2EpochResetHandler } from '@/core/context'
 import { parseSeqBigInt } from '@/core/seq'
 import { V2_STORE_OPTIONS } from '@/core/storeOptions'
 import { useV2ChatStore } from '@/core/stores/chat'
+import { useV2ContactsStore } from '@/core/stores/contacts'
 import {
   type ActiveRunSummaryDto,
   type BotCreateResponseDto,
   type BotDetail,
   type BotHistorySessionDto,
   type BotHistoryTurnDto,
+  type BotRunPhase,
   type BotRunRefreshResponseDto,
   type BotTaskState,
   type BotTaskViewDto,
+  type CancelBotTaskResponseDto,
   type ChatRunStatusFramePayload,
   type ChatTaskUpdatedFramePayload,
   type FrameworkModelDto,
@@ -23,7 +27,8 @@ import {
   isBotAccount,
   isBotRunningState,
   isBotTerminalState,
-  parseChatRunProgressPayload
+  parseChatRunProgressPayload,
+  resolveRoomDisplayName
 } from '@/core/types'
 import type { PickedFile } from '@/platform/contracts/file'
 import { SessionEpochStaleError, V2HttpError } from '@/platform/contracts/http'
@@ -70,7 +75,30 @@ export interface V2RunProgressEntry {
   botId: string
   chunkSeq: number
   text: string
+  phase?: BotRunPhase
   firstSeenOrder: number
+}
+
+const RUN_PHASE_LABELS: Record<BotRunPhase, string> = {
+  waiting_model: '等待响应中…',
+  thinking: '思考中…',
+  responding: '生成中…',
+  compacting: '整理上下文中…',
+  run_command: '执行命令中…',
+  read_file: '读取文件中…',
+  edit_file: '编辑文件中…',
+  search: '检索代码中…',
+  web: '联网搜索中…',
+  fetch: '获取网页中…',
+  subagent: '调用子任务中…',
+  mcp: '调用扩展工具中…',
+  wait: '等待中…',
+  other: '调用工具中…'
+}
+
+export function describeRunPhase(phase?: string | null): string {
+  if (!phase) return '生成中…'
+  return (RUN_PHASE_LABELS as Record<string, string>)[phase] ?? '生成中…'
 }
 
 export interface V2IssuedHostSecret {
@@ -403,6 +431,9 @@ export const useV2BotStore = defineStore(
     /** 跨全部 Host 聚合当前用户所有已启用 Bot ID（供联系人、统一搜索、群快捷邀请消费） */
     const ownedBotIds = computed<string[]>(() => enabledBots.value.map((b) => b.botId))
 
+    /** 跨全部 Host 聚合当前用户全部 Bot ID（含已停用 Bot，专供任务停止权限判断） */
+    const allOwnedBotIds = computed<string[]>(() => bots.value.map((b) => b.botId))
+
     const getRoomFenceGen = (roomId: string): number => roomFenceGenByRoom.get(roomId) ?? 0
 
     const getCurrentAccountId = (): string | null => {
@@ -687,13 +718,15 @@ export const useV2BotStore = defineStore(
         return
       }
 
+      const nextText = payload.text.length === 0 && existing?.text ? existing.text : payload.text
       const entry: V2RunProgressEntry = {
         key: `${payload.roomId}::${innerKey}`,
         roomId: payload.roomId,
         triggerMessageId: payload.triggerMessageId,
         botId: payload.botId,
         chunkSeq: payload.chunkSeq,
-        text: payload.text,
+        text: nextText,
+        phase: payload.phase,
         firstSeenOrder: existing ? existing.firstSeenOrder : ++progressOrderSeq
       }
 
@@ -1611,16 +1644,47 @@ export const useV2BotStore = defineStore(
         clearRoomState(payload.roomId, { nextMemberEpoch: payload.memberEpoch })
       }
 
+      const taskMessageId = payload.task.messageId || payload.messageId
+      const taskKey = makeTaskKey(taskMessageId, payload.task.targetBotId)
+      const prevState = tasksByRoom.value[payload.roomId]?.[taskKey]?.state
       const capturedFence = getRoomFenceGen(payload.roomId)
       const merged = mergeTaskEntry(
         payload.roomId,
         frameEpoch!,
         {
           ...payload.task,
-          messageId: payload.task.messageId || payload.messageId
+          messageId: taskMessageId
         },
         { source: 'ws' }
       )
+      if (prevState !== 'FAILED' && merged?.state === 'FAILED' && !chatStore.roomsById[payload.roomId]?.muted) {
+        const room = chatStore.roomsById[payload.roomId]
+        const contactsStore = useV2ContactsStore()
+        let botName: string | null = null
+        if (room?.roomType === 'GROUP') {
+          const member = (chatStore.membersByRoom[payload.roomId] ?? []).find((m) => m.userId === merged.targetBotId)
+          if (member) {
+            botName = resolveRoomDisplayName(member.nicknameInRoom, member.user.displayName)
+          }
+        }
+        if (!botName) {
+          const user = contactsStore.usersById[merged.targetBotId]
+          botName =
+            user?.displayName ||
+            user?.username ||
+            bots.value.find((b) => b.botId === merged.targetBotId)?.displayName ||
+            (room?.roomType === 'DIRECT' ? room.name : '') ||
+            merged.targetBotId
+        }
+        const title = room?.roomType === 'GROUP' ? `${room.name || room.roomId} · ${botName}` : botName
+        const summary = merged.failureSummary?.trim()
+        const body = summary ? `任务执行失败：${summary}` : '任务执行失败'
+        notifyBotTerminal({
+          roomId: payload.roomId,
+          title,
+          body
+        })
+      }
       if (merged?.state === 'COMPLETED' && merged.replyMessageId) {
         void ensureCompletedReplyLoaded({
           roomId: payload.roomId,
@@ -2082,6 +2146,47 @@ export const useV2BotStore = defineStore(
       }
     }
 
+    const cancelBotTask = async (
+      roomId: string,
+      messageId: string,
+      botId: string
+    ): Promise<CancelBotTaskResponseDto> => {
+      const ctx = getV2CoreContext()
+      const epoch = ctx.platform.sessionEpoch.current
+      const capturedFence = getRoomFenceGen(roomId)
+      const resp = await ctx.api.cancelRoomBotTask(roomId, messageId, botId, epoch)
+      ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Bot.cancelBotTask')
+      if (getRoomFenceGen(roomId) !== capturedFence) {
+        return resp.data
+      }
+
+      const key = makeTaskKey(messageId, botId)
+      const doneVersion = String(resp.data.stateVersion || '1')
+      clearRunProgressEntry(roomId, messageId, botId)
+      removeBusyEntry(roomId, key, doneVersion)
+
+      const existing = tasksByRoom.value[roomId]?.[key]
+      if (existing) {
+        const nextState = resp.data.state || 'CANCELLED'
+        const nextVersion =
+          resp.data.stateVersion !== undefined && resp.data.stateVersion !== null
+            ? String(resp.data.stateVersion)
+            : existing.version
+        mergeTaskEntry(
+          roomId,
+          existing.memberEpoch,
+          {
+            ...existing,
+            state: nextState,
+            version: nextVersion
+          },
+          { source: 'status' }
+        )
+      }
+
+      return resp.data
+    }
+
     const getTasksByMessageForRoom = (roomId: string | null): Record<string, V2BotTaskEntry[]> => {
       if (!roomId) return {}
       const roomTasks = tasksByRoom.value[roomId]
@@ -2173,6 +2278,7 @@ export const useV2BotStore = defineStore(
       selectedHostBots,
       enabledBots,
       ownedBotIds,
+      allOwnedBotIds,
       modelsCacheByHostFramework,
       loadingModelsByKey,
       modelsErrorByKey,
@@ -2221,6 +2327,7 @@ export const useV2BotStore = defineStore(
       startRoomTaskPolling,
       stopRoomTaskPolling,
       refreshTaskRun,
+      cancelBotTask,
       getTasksByMessageForRoom,
       getBusyRunsForRoom,
       getRunProgressForRoom,

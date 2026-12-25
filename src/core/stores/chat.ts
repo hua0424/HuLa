@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { resolveV2Endpoints } from '@/config/deployment'
 import { resolveAvatarDisplayUrl } from '@/core/api'
+import { notifyBotTerminal } from '@/core/botTerminalNotifier'
 import { getV2CoreContext, registerV2EpochResetHandler } from '@/core/context'
 import {
   buildRoomTimeline,
@@ -43,6 +44,7 @@ import {
   type RoomMemberDto,
   type RoomSummaryDto,
   type RoomsChangedFramePayload,
+  resolveRoomDisplayName,
   type ServerMessageDto,
   serverMessageToLocalRecord,
   type UpdateRoomResponseDto,
@@ -2119,12 +2121,43 @@ export const useV2ChatStore = defineStore(
 
       // 免打扰（muted）仅抑制声音与弹窗提醒，未读数与消息投递完全不受影响
       if (isFreshUnread && !updatedRoom.muted) {
+        const previewText = formatMessagePreviewText(payload.message.kind, payload.message.body)
         lastIncomingAlert.value = {
           roomId: payload.roomId,
           messageId: localMsg.messageId,
           senderId: localMsg.senderId,
-          previewText: formatMessagePreviewText(payload.message.kind, payload.message.body),
+          previewText,
           timestamp: Date.now()
+        }
+        if (isBotAccount({ id: localMsg.senderId, accountType: localMsg.senderType })) {
+          const contactsStore = useV2ContactsStore()
+          let botName: string | null = null
+          if (updatedRoom.roomType === 'GROUP') {
+            const member = (membersByRoom.value[payload.roomId] ?? []).find((m) => m.userId === localMsg.senderId)
+            if (member) {
+              botName = resolveRoomDisplayName(member.nicknameInRoom, member.user.displayName)
+            }
+          } else {
+            const remark =
+              contactsStore.contactByUserId[localMsg.senderId]?.remark?.trim() || previewMeta.remark?.trim()
+            if (remark) botName = remark
+          }
+          if (!botName) {
+            const user = contactsStore.usersById[localMsg.senderId]
+            botName =
+              user?.displayName ||
+              user?.username ||
+              useV2BotStore().bots.find((b) => b.botId === localMsg.senderId)?.displayName ||
+              (updatedRoom.roomType === 'DIRECT' ? updatedRoom.name : '') ||
+              localMsg.senderId
+          }
+          const title =
+            updatedRoom.roomType === 'GROUP' ? `${updatedRoom.name || updatedRoom.roomId} · ${botName}` : botName
+          notifyBotTerminal({
+            roomId: payload.roomId,
+            title,
+            body: previewText
+          })
         }
       }
     }

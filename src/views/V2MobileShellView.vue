@@ -62,6 +62,9 @@
           :run-progress="activeRoomRunProgress"
           :bot-mode="chatStore.botMode"
           :bot-ids="ownedBotIds"
+          :all-owned-bot-ids="allOwnedBotIds"
+          :cancelling-keys="cancellingKeys"
+          :cancel-error="cancelError"
           @back="handleMobileBack"
           @send="handleSend"
           @upload-file="handleUploadFile"
@@ -71,7 +74,8 @@
           @discard="handleDiscard"
           @load-earlier="handleLoadEarlier"
           @mark-read="handleMarkRead"
-          @refresh-task="handleRefreshTask" />
+          @refresh-task="handleRefreshTask"
+          @cancel-task="handleCancelTask" />
         <V2RoomList
           v-else-if="activeTab === 'chat'"
           :rooms="chatStore.sortedRooms"
@@ -247,6 +251,8 @@ const {
   activeTab,
   initializing,
   sendError,
+  cancelError,
+  cancellingKeys,
   creatingGroup,
   createGroupError,
   settingsOpen,
@@ -261,6 +267,7 @@ const {
   activeRoomBusyRuns,
   activeRoomRunProgress,
   ownedBotIds,
+  allOwnedBotIds,
   usersByIdWithSelf,
   handleSelectRoom,
   handleMobileBack,
@@ -268,6 +275,7 @@ const {
   handleCreateGroup,
   handleSend,
   handleRefreshTask,
+  handleCancelTask,
   handleUploadFile,
   handleRetry,
   handleDiscard,

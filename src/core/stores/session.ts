@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { resolveV2Endpoints } from '@/config/deployment'
 import { resolveAvatarDisplayUrl } from '@/core/api'
+import { resetBotTerminalNotifier } from '@/core/botTerminalNotifier'
 import { bindV2CoreContext, getV2CoreContext, runV2EpochResetHandlersSync } from '@/core/context'
 import type { M1EvidenceRecorder } from '@/core/m1Evidence'
 import { V2_STORE_OPTIONS } from '@/core/storeOptions'
@@ -55,6 +56,7 @@ export const useV2SessionStore = defineStore(
     const clearAllAccountStateSync = () => {
       const ctx = getV2CoreContext()
       ctx.evidence.clear()
+      resetBotTerminalNotifier()
       useV2ChatStore().reset()
       useV2ContactsStore().reset()
       useV2BotStore().reset()
