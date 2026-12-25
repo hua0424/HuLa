@@ -1653,6 +1653,7 @@ export const useV2ChatStore = defineStore(
         mentions?: string[]
         clientMessageId?: string
         signal?: AbortSignal
+        onUploadsReady?: () => void
       }
     ): Promise<LocalMessageRecord> => {
       const files = input.files ?? []
@@ -1790,6 +1791,7 @@ export const useV2ChatStore = defineStore(
           createdAt: Date.now()
         }
 
+        input.onUploadsReady?.()
         return await executeOutboxSend(outboxItem, epoch)
       } finally {
         input.signal?.removeEventListener('abort', onExternalAbort)
@@ -1817,6 +1819,7 @@ export const useV2ChatStore = defineStore(
         mentions?: string[]
         clientMessageId?: string
         signal?: AbortSignal
+        onUploadsReady?: () => void
       }
     ): Promise<LocalMessageRecord> => {
       return await sendComposedMessage(roomId, {

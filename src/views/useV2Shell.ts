@@ -31,7 +31,10 @@ export function useV2Shell() {
   const activeTab = ref<V2ShellTab>('chat')
   const initializing = ref(!sessionStore.isAuthenticated)
   const sendError = ref<string | null>(null)
-  const sendingComposed = ref(false)
+  const sendingComposedByRoom = ref<Record<string, boolean>>({})
+  const sendingComposed = computed(() =>
+    Boolean(chatStore.activeRoomId && sendingComposedByRoom.value[chatStore.activeRoomId])
+  )
   const cancelError = ref<string | null>(null)
   const cancellingKeys = ref<Record<string, boolean>>({})
   const creatingGroup = ref(false)
@@ -112,7 +115,7 @@ export function useV2Shell() {
     () => sessionStore.sessionEpoch,
     () => {
       sendError.value = null
-      sendingComposed.value = false
+      sendingComposedByRoom.value = {}
       cancelError.value = null
       cancellingKeys.value = {}
       creatingGroup.value = false
@@ -347,18 +350,21 @@ export function useV2Shell() {
     files: PickedFile[]
     inReplyTo?: string | null
     mentions?: string[]
+    onUploadsReady?: () => void
     onSuccess?: () => void
     onError?: (message: string) => void
   }) => {
-    if (!chatStore.activeRoomId || sendingComposed.value) return
-    sendingComposed.value = true
+    const targetRoomId = chatStore.activeRoomId
+    if (!targetRoomId || sendingComposedByRoom.value[targetRoomId]) return
+    sendingComposedByRoom.value = { ...sendingComposedByRoom.value, [targetRoomId]: true }
     sendError.value = null
     try {
-      await chatStore.sendComposedMessage(chatStore.activeRoomId, {
+      await chatStore.sendComposedMessage(targetRoomId, {
         text: payload.text,
         files: payload.files,
         inReplyTo: payload.inReplyTo,
-        mentions: payload.mentions
+        mentions: payload.mentions,
+        onUploadsReady: payload.onUploadsReady
       })
       payload.onSuccess?.()
     } catch (error) {
@@ -369,10 +375,16 @@ export function useV2Shell() {
       }
       syncRoomsIfUserMutedError(error)
       const msg = formatSendError(error)
-      sendError.value = msg
+      if (chatStore.activeRoomId === targetRoomId) {
+        sendError.value = msg
+      }
       payload.onError?.(msg)
     } finally {
-      sendingComposed.value = false
+      if (sendingComposedByRoom.value[targetRoomId]) {
+        const next = { ...sendingComposedByRoom.value }
+        delete next[targetRoomId]
+        sendingComposedByRoom.value = next
+      }
     }
   }
 

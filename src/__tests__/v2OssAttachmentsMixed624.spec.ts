@@ -23,6 +23,7 @@ import { useV2ChatStore } from '@/core/stores/chat'
 import { useV2SessionStore } from '@/core/stores/session'
 import type { RoomSummaryDto, V2RoomView, V2TimelineItem } from '@/core/types'
 import { createPlatformContainer } from '@/platform'
+import { V2HttpError } from '@/platform/contracts/http'
 import V2DesktopShellView from '@/views/V2DesktopShellView.vue'
 
 function makeRoomSummary(overrides: Partial<RoomSummaryDto> = {}): RoomSummaryDto {
@@ -646,6 +647,211 @@ describe('aichat V2 #624: messageBody, V2MessageBody & multi-attachment composer
       await flushPromises()
       expect(shell.get('[data-testid="v2-chat-send-error"]').text()).toContain('16384')
       expect(sendMessageCalls).toHaveLength(1)
+
+      shell.unmount()
+    })
+
+    it('guards room-switch race during in-flight upload and clears composer on Phase A -> Phase B Outbox handoff when POST /messages fails', async () => {
+      const platform = createPlatformContainer({ mode: 'mock', runtimePlatform: 'web' })
+      const sessionStore = useV2SessionStore()
+      const chatStore = useV2ChatStore()
+      sessionStore.bindPlatform(platform)
+
+      const roomA = makeRoomSummary({ roomId: 'grp_a', name: '房间 A' })
+      const roomB = makeRoomSummary({ roomId: 'grp_b', name: '房间 B' })
+      let presignSeq = 0
+      let failNextPostMessages = false
+
+      platform.mockControls!.setHttpHandler((req) => {
+        if (req.method === 'GET' && req.path === '/api/v2/rooms') {
+          return { items: [roomA, roomB], nextCursor: null, botMode: 'ALL' }
+        }
+        if (
+          req.method === 'GET' &&
+          (req.path === '/api/v2/rooms/grp_a/messages' || req.path === '/api/v2/rooms/grp_b/messages')
+        ) {
+          const rid = req.path.includes('grp_a') ? 'grp_a' : 'grp_b'
+          return {
+            roomId: rid,
+            memberEpoch: '1',
+            membershipVersion: '1',
+            roomLastSeq: '1',
+            readSeq: '1',
+            messages: [],
+            activeRuns: [],
+            hasMore: false
+          }
+        }
+        if (
+          req.method === 'GET' &&
+          (req.path === '/api/v2/rooms/grp_a/members' || req.path === '/api/v2/rooms/grp_b/members')
+        ) {
+          const rid = req.path.includes('grp_a') ? 'grp_a' : 'grp_b'
+          return { roomId: rid, membershipVersion: '1', items: [], nextCursor: null }
+        }
+        if (
+          req.method === 'POST' &&
+          (req.path === '/api/v2/rooms/grp_a/attachments/presign' ||
+            req.path === '/api/v2/rooms/grp_b/attachments/presign')
+        ) {
+          presignSeq += 1
+          const body = req.body as { contentType: string }
+          return {
+            attachmentId: `att_handoff_${presignSeq}`,
+            uploadUrl: `https://oss.example.test/staging/att_handoff_${presignSeq}`,
+            uploadHeaders: { 'Content-Type': body.contentType },
+            uploadBy: '2026-12-25T10:15:00.000Z'
+          }
+        }
+        if (
+          req.method === 'POST' &&
+          (req.path === '/api/v2/rooms/grp_a/messages' || req.path === '/api/v2/rooms/grp_b/messages')
+        ) {
+          if (failNextPostMessages) {
+            throw new V2HttpError(503, 'MESSAGE_CACHE_UNAVAILABLE', 'cache down', 'req_503')
+          }
+          const body = req.body as { clientMessageId: string; body: { attachmentIds: string[] } }
+          return {
+            receipt: {
+              messageId: 'm_a_ok',
+              seq: '2',
+              clientMessageId: body.clientMessageId,
+              committedAt: '2026-12-25T10:06:00.000Z'
+            },
+            message: {
+              messageId: 'm_a_ok',
+              seq: '2',
+              senderId: 'usr_alice_01',
+              senderType: 'HUMAN',
+              kind: 'FILE',
+              body: {
+                attachmentId: body.body.attachmentIds[0],
+                fileName: 'a.txt',
+                contentType: 'text/plain',
+                byteSize: 4
+              },
+              mentions: [],
+              inReplyTo: null,
+              committedAt: '2026-12-25T10:06:00.000Z',
+              clientMessageId: body.clientMessageId
+            },
+            deliveries: []
+          }
+        }
+        if (req.path === '/api/v2/contacts') return { items: [], nextCursor: null }
+        if (req.path === '/api/v2/notifications') return { items: [], nextCursor: null }
+        if (req.path === '/api/v2/blocks') return { items: [] }
+        if (req.path === '/api/v2/users/batch') return { users: {} }
+        if (req.path === '/api/v2/hosts') return { items: [] }
+        if (req.path === '/api/v2/bots') return { items: [] }
+        return {}
+      })
+
+      let resolvePendingPut!: () => void
+      let rejectPendingPut!: (err: Error) => void
+      let putMode: 'pending_resolve' | 'pending_reject' | 'immediate' = 'pending_resolve'
+      vi.spyOn(platform.file, 'uploadPresignedAttachment').mockImplementation(() => {
+        if (putMode === 'pending_resolve') {
+          return new Promise<void>((resolve) => {
+            resolvePendingPut = resolve
+          })
+        }
+        if (putMode === 'pending_reject') {
+          return new Promise<void>((_resolve, reject) => {
+            rejectPendingPut = reject
+          })
+        }
+        return Promise.resolve()
+      })
+
+      const router = createRouter({
+        history: createMemoryHistory(),
+        routes: [
+          { path: '/v2/login', component: { template: '<div>login</div>' } },
+          { path: '/v2/home', component: V2DesktopShellView }
+        ]
+      })
+      await router.push('/v2/home')
+      await router.isReady()
+
+      await sessionStore.login({ username: 'alice', password: 'password123' })
+      await flushPromises()
+
+      const shell = mount(V2DesktopShellView, { global: { plugins: [router] } })
+      await flushPromises()
+
+      // (a-1) 在房间 A 发起带附件发送，上传在途时切换到房间 B 并输入草稿与暂存文件
+      await chatStore.selectRoom('grp_a')
+      await flushPromises()
+      await shell.get('[data-testid="v2-chat-pane"]').trigger('drop', {
+        dataTransfer: { files: [new File(['aaaa'], 'a.txt', { type: 'text/plain' })] }
+      })
+      await shell.get('[data-testid="v2-composer-send"]').trigger('click')
+      await flushPromises()
+
+      // 上传仍在途 -> 切到房间 B，在 B 中输入草稿并暂存新文件
+      await chatStore.selectRoom('grp_b')
+      await flushPromises()
+      await shell.get('[data-testid="v2-composer-input"]').setValue('房间 B 草稿不可被清空')
+      await shell.get('[data-testid="v2-chat-pane"]').trigger('drop', {
+        dataTransfer: { files: [new File(['bbbb'], 'b.txt', { type: 'text/plain' })] }
+      })
+
+      // 房间 A 的在途上传随后完成 -> 绝不能清空房间 B 的草稿或暂存队列
+      resolvePendingPut()
+      await flushPromises()
+      expect((shell.get('[data-testid="v2-composer-input"]').element as HTMLTextAreaElement).value).toBe(
+        '房间 B 草稿不可被清空'
+      )
+      expect(
+        shell
+          .findAll('[data-testid^="v2-staged-file-"]')
+          .filter((el) => !el.attributes('data-testid')?.includes('remove'))
+      ).toHaveLength(1)
+      expect(shell.find('[data-testid="v2-chat-send-error"]').exists()).toBe(false)
+
+      // (a-2) 在房间 A 发起会失败的上传，在途切回房间 B -> 房间 A 失败绝不污染房间 B 的错误提示或重试按钮
+      putMode = 'pending_reject'
+      await chatStore.selectRoom('grp_a')
+      await flushPromises()
+      await shell.get('[data-testid="v2-chat-pane"]').trigger('drop', {
+        dataTransfer: { files: [new File(['fail'], 'fail.txt', { type: 'text/plain' })] }
+      })
+      await shell.get('[data-testid="v2-composer-send"]').trigger('click')
+      await flushPromises()
+
+      await chatStore.selectRoom('grp_b')
+      await flushPromises()
+      await shell.get('[data-testid="v2-composer-input"]').setValue('房间 B 保持干净')
+
+      rejectPendingPut(new Error('ROOM_A_PUT_FAILED'))
+      await flushPromises()
+      expect((shell.get('[data-testid="v2-composer-input"]').element as HTMLTextAreaElement).value).toBe(
+        '房间 B 保持干净'
+      )
+      expect(shell.find('[data-testid="v2-chat-send-error"]').exists()).toBe(false)
+      expect(shell.find('[data-testid="v2-staged-retry"]').exists()).toBe(false)
+
+      // (b) Phase A (presign + PUT) 成功但 Phase B (POST /messages) 返回 503 失败：
+      //     输入区在移交 Outbox 时立即清空、不残留重复 v2-staged-retry，由轻量 Outbox（仅存 attachmentIds）接管失败态
+      putMode = 'immediate'
+      failNextPostMessages = true
+      await shell.get('[data-testid="v2-composer-input"]').setValue('   ')
+      await shell.get('[data-testid="v2-chat-pane"]').trigger('drop', {
+        dataTransfer: { files: [new File(['body'], 'phase_b.pdf', { type: 'application/pdf' })] }
+      })
+      await shell.get('[data-testid="v2-composer-send"]').trigger('click')
+      await flushPromises()
+
+      expect(shell.find('[data-testid="v2-composer-staged-files"]').exists()).toBe(false)
+      expect(shell.find('[data-testid="v2-staged-retry"]').exists()).toBe(false)
+      expect((shell.get('[data-testid="v2-composer-input"]').element as HTMLTextAreaElement).value).toBe('')
+      expect(chatStore.outboxByRoom.grp_b).toHaveLength(1)
+      expect(chatStore.outboxByRoom.grp_b[0].status).toBe('FAILED')
+      expect(chatStore.outboxByRoom.grp_b[0].errorCode).toBe('MESSAGE_CACHE_UNAVAILABLE')
+      expect(JSON.parse(chatStore.outboxByRoom.grp_b[0].bodyJson)).toEqual({
+        attachmentIds: [`att_handoff_${presignSeq}`]
+      })
 
       shell.unmount()
     })

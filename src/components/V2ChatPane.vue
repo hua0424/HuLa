@@ -816,6 +816,7 @@ const emit = defineEmits<{
       files: PickedFile[]
       inReplyTo?: string | null
       mentions?: string[]
+      onUploadsReady?: () => void
       onSuccess?: () => void
       onError?: (message: string) => void
     }
@@ -1818,24 +1819,41 @@ const submitDraft = () => {
     return
   }
 
-  // 含暂存附件：停留在输入区执行 presign -> PUT -> POST /messages，成功才清空；失败保留队列并支持全链路重试
+  // 含暂存附件：Phase A（presign -> PUT）停留在输入区，全部上传完成移交轻量 Outbox（Phase B）时立即清空输入区；
+  // 切房保护：回调严格核对 targetRoomId，绝不污染新切换房间的草稿、暂存队列或错误提示
+  const targetRoomId = props.room?.roomId
+  let handedOffToOutbox = false
+  const resetComposerForTargetRoom = () => {
+    draft.value = ''
+    stagedFiles.value = []
+    stagingFailed.value = false
+    localError.value = null
+    activeReplyTarget.value = null
+    selectedMentions.value = []
+    showMentionPicker.value = false
+  }
   stagingFailed.value = false
   emit('send-composed', {
     text,
     files: [...stagedFiles.value],
     ...(inReplyTo ? { inReplyTo } : {}),
     ...(mentions.length > 0 ? { mentions } : {}),
+    onUploadsReady: () => {
+      handedOffToOutbox = true
+      if (props.room?.roomId !== targetRoomId) return
+      resetComposerForTargetRoom()
+    },
     onSuccess: () => {
-      draft.value = ''
-      stagedFiles.value = []
-      stagingFailed.value = false
-      localError.value = null
-      activeReplyTarget.value = null
-      selectedMentions.value = []
-      showMentionPicker.value = false
+      if (props.room?.roomId !== targetRoomId) return
+      if (!handedOffToOutbox) {
+        resetComposerForTargetRoom()
+      }
     },
     onError: (message: string) => {
-      stagingFailed.value = true
+      if (props.room?.roomId !== targetRoomId) return
+      if (!handedOffToOutbox) {
+        stagingFailed.value = true
+      }
       if (message) {
         localError.value = message
       }
