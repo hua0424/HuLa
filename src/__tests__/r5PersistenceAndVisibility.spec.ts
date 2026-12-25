@@ -401,8 +401,8 @@ describe('v2 R5 persistence & visibility regressions (P1-1 contacts + P1-2 room 
     expect(persistedRooms[0].previewJson ?? '').not.toContain('SYNTH-PRE-REJOIN-SEQ2-CONTENT')
     expect(chatStore.sortedRooms[0].previewText).toBe('')
 
-    // 2) 不得将 u_synth_other 误加入 effectiveBlockedUserIds 或篡改 blockedUserIds / v2_blocked_user_ids
-    expect(chatStore.getEffectiveBlockedUserIds(roomId)).toEqual(['usr_real_blocked'])
+    // 2) 群聊不受 user_block 过滤，且不得将 u_synth_other 误加入 effectiveBlockedUserIds 或篡改 blockedUserIds / v2_blocked_user_ids
+    expect(chatStore.getEffectiveBlockedUserIds(roomId)).toEqual([])
     expect(contactsStore.blockedUserIds).toEqual(['usr_real_blocked'])
     expect(await platform.storage.getMeta('v2_blocked_user_ids', epoch)).toBe(JSON.stringify(['usr_real_blocked']))
 

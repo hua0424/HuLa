@@ -850,7 +850,7 @@ describe('v2 #607 seq gap compatibility, chat.run.progress temporary bubble & HT
           roomLastSeq: '70',
           readSeq: '10',
           messages: Array.from({ length: 50 }, (_, idx) =>
-            makeServerMessage(roomB, idx + 21, idx % 2 === 0 ? 'usr_alice_01' : 'usr_charlie_03', `sb-${idx + 21}`)
+            makeServerMessage(roomB, idx + 21, 'usr_alice_01', `self-${idx + 21}`)
           ),
           activeRuns: [],
           hasMore: true,
@@ -883,6 +883,43 @@ describe('v2 #607 seq gap compatibility, chat.run.progress temporary bubble & HT
 
     expect(chatStore.messagesByRoom[roomB]).toHaveLength(60)
     expect(chatStore.sortedRooms.find((r) => r.roomId === roomB)?.unreadCount).toBe(10)
+
+    // #616: In a GROUP room, messages from a blocked user (usr_charlie_03) still count toward unread
+    const blockedGroupRoom = 'rm_group_blocked_unread'
+    chatStore.roomsById = {
+      ...chatStore.roomsById,
+      [blockedGroupRoom]: {
+        roomId: blockedGroupRoom,
+        roomType: 'GROUP',
+        name: 'Blocked Unread Group',
+        avatarUrl: null,
+        peerUserId: null,
+        ownerId: 'usr_alice_01',
+        memberEpoch: '1',
+        membershipVersion: '1',
+        joinAfterSeq: '0',
+        pinned: false,
+        muted: false,
+        roomLastSeq: '12',
+        serverUnreadCount: 0,
+        previewJson: null,
+        updatedAt: '2026-12-24T10:00:00.000Z'
+      }
+    }
+    chatStore.readPositionsByRoom = {
+      ...chatStore.readPositionsByRoom,
+      [blockedGroupRoom]: { roomId: blockedGroupRoom, readSeq: '10', memberEpoch: '1' }
+    }
+    chatStore.messagesByRoom = {
+      ...chatStore.messagesByRoom,
+      [blockedGroupRoom]: [
+        makeLocalMessage(blockedGroupRoom, 11, 'usr_charlie_03', 'blocked-in-group-11'),
+        makeLocalMessage(blockedGroupRoom, 12, 'usr_charlie_03', 'blocked-in-group-12')
+      ]
+    }
+    expect(useV2ContactsStore().blockedUserIds).toContain('usr_charlie_03')
+    expect(chatStore.getEffectiveBlockedUserIds(blockedGroupRoom)).toEqual([])
+    expect(chatStore.sortedRooms.find((r) => r.roomId === blockedGroupRoom)?.unreadCount).toBe(2)
   })
 
   it('5) surfaces retryable failure prompt when ordinary POST /messages returns HTTP 503 (never swallowed or stuck pending)', async () => {
@@ -1129,5 +1166,82 @@ describe('v2 #607 seq gap compatibility, chat.run.progress temporary bubble & HT
     expect(formalMd.find('strong').text()).toBe('正式回复')
 
     wrapper.unmount()
+
+    // #616: Blocking a Bot does NOT hide its BUSY banner or run.progress in a GROUP room, while DIRECT room still hides them
+    const { chatStore } = await setupLoggedInAlice({ roomId: 'rm_group_01', roomType: 'GROUP' })
+    const contactsStore = useV2ContactsStore()
+    contactsStore.blockedUserIds = ['bot_alpha']
+    chatStore.roomsById = {
+      ...chatStore.roomsById,
+      rm_direct_bot: {
+        roomId: 'rm_direct_bot',
+        roomType: 'DIRECT',
+        name: 'Alpha Bot',
+        avatarUrl: null,
+        peerUserId: 'bot_alpha',
+        ownerId: null,
+        memberEpoch: '1',
+        membershipVersion: '1',
+        joinAfterSeq: '0',
+        pinned: false,
+        muted: false,
+        roomLastSeq: '10',
+        serverUnreadCount: 0,
+        previewJson: null,
+        updatedAt: '2026-12-24T10:00:00.000Z'
+      }
+    }
+    expect(chatStore.getEffectiveBlockedUserIds('rm_group_01')).toEqual([])
+    expect(chatStore.getEffectiveBlockedUserIds('rm_direct_bot')).toEqual(['bot_alpha'])
+
+    const groupPane = mount(V2ChatPane, {
+      props: {
+        room,
+        timeline: [],
+        hasMore: false,
+        loadingHistory: false,
+        currentUserId: 'usr_alice_01',
+        blockedUserIds: chatStore.getEffectiveBlockedUserIds('rm_group_01'),
+        busyRuns: [
+          {
+            roomId: 'rm_group_01',
+            messageId: 'msg_t1',
+            targetBotId: 'bot_alpha',
+            state: 'BUSY',
+            version: '1',
+            memberEpoch: '1'
+          }
+        ],
+        runProgress: [progressEntries[0]]
+      }
+    })
+    expect(groupPane.find('[data-testid="v2-room-busy-banner"]').exists()).toBe(true)
+    expect(groupPane.find('[data-testid="v2-run-progress-bubble-msg_t1-bot_alpha"]').exists()).toBe(true)
+    groupPane.unmount()
+
+    const directPane = mount(V2ChatPane, {
+      props: {
+        room: makeRoomView({ roomId: 'rm_direct_bot', roomType: 'DIRECT', peerUserId: 'bot_alpha' }),
+        timeline: [],
+        hasMore: false,
+        loadingHistory: false,
+        currentUserId: 'usr_alice_01',
+        blockedUserIds: chatStore.getEffectiveBlockedUserIds('rm_direct_bot'),
+        busyRuns: [
+          {
+            roomId: 'rm_direct_bot',
+            messageId: 'msg_t1',
+            targetBotId: 'bot_alpha',
+            state: 'BUSY',
+            version: '1',
+            memberEpoch: '1'
+          }
+        ],
+        runProgress: [{ ...progressEntries[0], key: 'rm_direct_bot::msg_t1::bot_alpha', roomId: 'rm_direct_bot' }]
+      }
+    })
+    expect(directPane.find('[data-testid="v2-room-busy-banner"]').exists()).toBe(false)
+    expect(directPane.find('[data-testid="v2-run-progress-bubble-msg_t1-bot_alpha"]').exists()).toBe(false)
+    directPane.unmount()
   })
 })

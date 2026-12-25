@@ -291,16 +291,10 @@
                   </button>
                 </div>
 
-                <div v-if="member.userId !== currentUserId" class="flex items-center gap-6px mt-6px">
+                <div
+                  v-if="isOwner && member.userId !== currentUserId && member.role !== 'OWNER'"
+                  class="flex items-center gap-6px mt-6px">
                   <button
-                    type="button"
-                    class="px-7px py-2px rounded-6px border border-solid border-v2-border bg-v2-canvas text-10px text-v2-muted hover:text-v2-ink cursor-pointer"
-                    :data-testid="`v2-group-block-${member.userId}`"
-                    @click="toggleBlockUser(member.userId)">
-                    {{ contactsStore.isUserBlocked(member.userId) ? '解拉黑' : '拉黑' }}
-                  </button>
-                  <button
-                    v-if="isOwner && member.role !== 'OWNER'"
                     type="button"
                     class="px-7px py-2px rounded-6px border border-solid border-#fecaca bg-v2-canvas text-10px text-v2-danger hover:bg-#fef2f2 cursor-pointer"
                     :data-testid="`v2-group-remove-${member.userId}`"
@@ -356,7 +350,9 @@
                   Bot
                 </span>
               </div>
-              <div v-if="room.peerUser?.username && !isBotAccount(room.peerUser)" class="text-12px text-v2-muted mt-1px">
+              <div
+                v-if="room.peerUser?.username && !isBotAccount(room.peerUser)"
+                class="text-12px text-v2-muted mt-1px">
                 @{{ room.peerUser.username }}
               </div>
               <div class="flex items-center gap-4px mt-3px">
@@ -465,9 +461,7 @@
           </button>
         </div>
 
-        <p class="text-11px text-v2-muted m-0 leading-normal">
-          免打扰仅抑制提醒提示，未读数与消息收发不受影响。
-        </p>
+        <p class="text-11px text-v2-muted m-0 leading-normal">免打扰仅抑制提醒提示，未读数与消息收发不受影响。</p>
 
         <button
           v-if="room.roomType === 'GROUP'"
