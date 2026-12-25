@@ -63,6 +63,13 @@
       <div
         class="v2-scroll flex-1 min-h-0 overflow-y-auto flex flex-col gap-16px"
         :class="desktopLayout ? 'px-20px py-18px' : 'px-14px py-14px'">
+        <div
+          v-if="actionError"
+          class="px-10px py-8px rounded-8px bg-#fef2f2 border border-solid border-#fecaca text-v2-danger text-12px break-words"
+          data-testid="v2-bot-form-error">
+          {{ actionError }}
+        </div>
+
         <!-- 头像与启用开关行 -->
         <div class="flex items-center justify-between gap-10px flex-wrap">
           <div class="flex items-center gap-10px flex-wrap">
@@ -701,6 +708,7 @@ const props = withDefaults(
 
 const {
   botStore,
+  actionError,
   submitting,
   accessActionError,
   formMode,

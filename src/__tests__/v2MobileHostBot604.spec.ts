@@ -7,6 +7,7 @@ import { useV2BotStore } from '@/core/stores/bot'
 import { useV2SessionStore } from '@/core/stores/session'
 import type { BotAccessResponseDto, BotDetail, FrameworkModelDto, HostSummary } from '@/core/types'
 import { createPlatformContainer } from '@/platform'
+import { V2HttpError } from '@/platform/contracts/http'
 
 function makeHost(overrides: Partial<HostSummary> = {}): HostSummary {
   return {
@@ -260,6 +261,7 @@ describe('v2 #604 Mobile Host -> Bot two-tier management adaptation', () => {
     ]
 
     const patchCalls: Array<Record<string, unknown>> = []
+    let failNextBotPatch = false
 
     platform.mockControls!.setHttpHandler((req) => {
       if (req.path === '/api/v2/rooms') return { items: [], nextCursor: null }
@@ -275,6 +277,10 @@ describe('v2 #604 Mobile Host -> Bot two-tier management adaptation', () => {
         return { hostId: 'h_cfg_mob', frameworkId: 'codex', models: codexModels, cached: true, fetchedAt: null }
       }
       if (req.method === 'PATCH' && req.path === '/api/v2/bots/bot_cfg_mob') {
+        if (failNextBotPatch) {
+          failNextBotPatch = false
+          throw new V2HttpError(500, 'SAVE_FAILED', '保存配置失败', 'req_mob_save_500')
+        }
         const body = req.body as Record<string, unknown>
         patchCalls.push(body)
         botState = {
@@ -293,6 +299,14 @@ describe('v2 #604 Mobile Host -> Bot two-tier management adaptation', () => {
     // Enter L2
     await wrapper.get('[data-testid="v2-host-item-h_cfg_mob"]').trigger('click')
     await flushPromises()
+
+    // Mobile Bot card action bar keeps left button group flex-1 + flex-wrap and anchors ··· wrapper right (shrink-0 self-start)
+    const actionsGroup = wrapper.get('[data-testid="v2-bot-edit-bot_cfg_mob"]').element.parentElement
+    const moreWrapper = wrapper.get('[data-testid="v2-bot-more-bot_cfg_mob"]').element.parentElement
+    expect(actionsGroup?.classList.contains('flex-1')).toBe(true)
+    expect(actionsGroup?.classList.contains('flex-wrap')).toBe(true)
+    expect(moreWrapper?.classList.contains('shrink-0')).toBe(true)
+    expect(moreWrapper?.classList.contains('self-start')).toBe(true)
 
     // L2 card sharePolicy 3-tier quick-switch sends single PATCH { sharePolicy } without confirmation modal
     await wrapper.get('[data-testid="v2-bot-share-policy-bot_cfg_mob-PUBLIC"]').trigger('click')
@@ -364,6 +378,17 @@ describe('v2 #604 Mobile Host -> Bot two-tier management adaptation', () => {
       modelId: 'gpt-5-codex',
       reasoningEffort: 'high'
     })
+
+    // Save failure in L3 renders inline error banner inside the mobile form
+    failNextBotPatch = true
+    await wrapper.get('[data-testid="v2-bot-edit-bot_cfg_mob"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="v2-bot-form-description"]').setValue('触发保存失败')
+    await wrapper.get('[data-testid="v2-bot-form"]').trigger('submit')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="v2-bot-form"] [data-testid="v2-bot-form-error"]').text()).toContain(
+      '保存配置失败'
+    )
 
     wrapper.unmount()
   })

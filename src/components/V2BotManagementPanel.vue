@@ -682,61 +682,67 @@
 
                   <!-- Bot 卡片操作栏 + ··· 溢出菜单 -->
                   <div
-                    class="flex items-center gap-6px flex-wrap"
-                    :class="desktopLayout ? 'shrink-0' : 'w-full pt-4px border-t border-solid border-v2-border/60'"
+                    class="flex gap-6px"
+                    :class="
+                      desktopLayout
+                        ? 'items-center flex-wrap shrink-0'
+                        : 'w-full items-start pt-4px border-t border-solid border-v2-border/60'
+                    "
                     @click.stop>
-                    <button
-                      v-if="bot.enabled && !isBotFriend(bot.botId)"
-                      type="button"
-                      class="px-11px py-6px rounded-8px bg-v2-active hover:bg-v2-ai-border text-v2-ai-ink border-0 text-12px font-500 cursor-pointer disabled:opacity-50 transition-colors"
-                      :data-testid="`v2-bot-add-friend-${bot.botId}`"
-                      aria-label="添加为好友"
-                      :disabled="busyBotId === bot.botId"
-                      @click="handleAddFriend(bot)">
-                      {{ addingFriendId === bot.botId ? '添加中...' : '加好友' }}
-                    </button>
-                    <template v-else-if="isBotFriend(bot.botId)">
-                      <span
-                        class="px-8px py-5px rounded-8px border border-solid border-#a7f3d0 bg-#ecfdf5 text-11px text-#047857 font-600"
-                        :data-testid="`v2-bot-friend-badge-${bot.botId}`">
-                        已是好友
-                      </span>
+                    <div class="flex items-center gap-6px flex-wrap" :class="desktopLayout ? '' : 'flex-1 min-w-0'">
+                      <button
+                        v-if="bot.enabled && !isBotFriend(bot.botId)"
+                        type="button"
+                        class="px-11px py-6px rounded-8px bg-v2-active hover:bg-v2-ai-border text-v2-ai-ink border-0 text-12px font-500 cursor-pointer disabled:opacity-50 transition-colors"
+                        :data-testid="`v2-bot-add-friend-${bot.botId}`"
+                        aria-label="添加为好友"
+                        :disabled="busyBotId === bot.botId"
+                        @click="handleAddFriend(bot)">
+                        {{ addingFriendId === bot.botId ? '添加中...' : '加好友' }}
+                      </button>
+                      <template v-else-if="isBotFriend(bot.botId)">
+                        <span
+                          class="px-8px py-5px rounded-8px border border-solid border-#a7f3d0 bg-#ecfdf5 text-11px text-#047857 font-600"
+                          :data-testid="`v2-bot-friend-badge-${bot.botId}`">
+                          已是好友
+                        </span>
+                        <button
+                          type="button"
+                          class="px-11px py-6px rounded-8px bg-v2-active hover:bg-v2-ai-border text-v2-ai-ink border-0 text-12px font-500 cursor-pointer transition-colors"
+                          :data-testid="`v2-bot-chat-${bot.botId}`"
+                          aria-label="与该 Bot 发起私聊"
+                          @click="$emit('start-direct', bot.botId)">
+                          发起私聊
+                        </button>
+                      </template>
+
                       <button
                         type="button"
-                        class="px-11px py-6px rounded-8px bg-v2-active hover:bg-v2-ai-border text-v2-ai-ink border-0 text-12px font-500 cursor-pointer transition-colors"
-                        :data-testid="`v2-bot-chat-${bot.botId}`"
-                        aria-label="与该 Bot 发起私聊"
-                        @click="$emit('start-direct', bot.botId)">
-                        发起私聊
+                        class="px-11px py-6px rounded-8px border border-solid border-v2-border bg-v2-canvas hover:border-v2-accent text-12px text-v2-ink cursor-pointer transition-colors"
+                        :data-testid="`v2-bot-access-${bot.botId}`"
+                        aria-label="共享管理"
+                        @click="openBotAccess(bot)">
+                        共享管理
                       </button>
-                    </template>
+                      <button
+                        type="button"
+                        class="px-11px py-6px rounded-8px border border-solid border-v2-border bg-v2-canvas hover:border-v2-accent text-12px text-v2-ink cursor-pointer transition-colors"
+                        :data-testid="`v2-bot-edit-${bot.botId}`"
+                        aria-label="编辑 Bot 配置"
+                        @click="openEditBotForm(bot)">
+                        配置
+                      </button>
+                      <button
+                        type="button"
+                        class="px-10px py-6px rounded-8px border-0 bg-transparent hover:bg-v2-sidebar text-12px text-v2-muted hover:text-v2-ink cursor-pointer transition-colors"
+                        :data-testid="`v2-bot-history-${bot.botId}`"
+                        aria-label="查看执行历史"
+                        @click="openHistory(bot)">
+                        执行历史
+                      </button>
+                    </div>
 
-                    <button
-                      type="button"
-                      class="px-11px py-6px rounded-8px border border-solid border-v2-border bg-v2-canvas hover:border-v2-accent text-12px text-v2-ink cursor-pointer transition-colors"
-                      :data-testid="`v2-bot-access-${bot.botId}`"
-                      aria-label="共享管理"
-                      @click="openBotAccess(bot)">
-                      共享管理
-                    </button>
-                    <button
-                      type="button"
-                      class="px-11px py-6px rounded-8px border border-solid border-v2-border bg-v2-canvas hover:border-v2-accent text-12px text-v2-ink cursor-pointer transition-colors"
-                      :data-testid="`v2-bot-edit-${bot.botId}`"
-                      aria-label="编辑 Bot 配置"
-                      @click="openEditBotForm(bot)">
-                      配置
-                    </button>
-                    <button
-                      type="button"
-                      class="px-10px py-6px rounded-8px border-0 bg-transparent hover:bg-v2-sidebar text-12px text-v2-muted hover:text-v2-ink cursor-pointer transition-colors"
-                      :data-testid="`v2-bot-history-${bot.botId}`"
-                      aria-label="查看执行历史"
-                      @click="openHistory(bot)">
-                      执行历史
-                    </button>
-
-                    <div class="relative">
+                    <div class="relative" :class="desktopLayout ? '' : 'shrink-0 self-start'">
                       <button
                         type="button"
                         class="w-30px h-30px rounded-8px border-0 bg-transparent text-v2-muted hover:bg-v2-sidebar hover:text-v2-ink flex items-center justify-center cursor-pointer"
