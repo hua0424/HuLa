@@ -242,18 +242,17 @@ describe('v2/platform/mockPlatform & container', () => {
       platform.controls.simulateIncomingFrame({ v: 2, type: 'chat.message', payload: {} }, session.sessionEpoch - 1)
     ).toBe(false)
 
-    // FilePort 上传、进度、大小限制与 ObjectURL 切号回收
+    // FilePort Presigned PUT 上传、进度、大小限制与 ObjectURL 切号回收
     const progressCalls: Array<[number, number]> = []
     platform.controls.queuePickedFiles([{ id: 'f1', name: 'report.pdf', mimeType: 'application/pdf', byteSize: 1024 }])
     const [picked] = await platform.file.pickFiles({ accept: 'file', maxBytes: MAX_ATTACHMENT_BYTES })
-    const uploaded = await platform.file.uploadRoomAttachment({
-      roomId: 'room_1',
+    await platform.file.uploadPresignedAttachment({
       file: picked,
+      uploadUrl: 'https://oss.example.test/staging/att_1',
+      uploadHeaders: { 'Content-Type': 'application/pdf' },
       sessionEpoch: session.sessionEpoch,
       onProgress: (loaded, total) => progressCalls.push([loaded, total])
     })
-    expect(uploaded.attachmentId).toMatch(/^att_/)
-    expect(uploaded.sha256).toHaveLength(64)
     expect(progressCalls.at(-1)).toEqual([1024, 1024])
 
     await expect(
@@ -264,10 +263,10 @@ describe('v2/platform/mockPlatform & container', () => {
     ).rejects.toMatchObject({ status: 400, code: 'INVALID_ARGUMENT' })
 
     const preview = await platform.file.resolveAttachmentPreviewUrl({
-      attachmentId: uploaded.attachmentId,
+      attachmentId: 'att_1',
       roomId: 'room_1',
-      fileName: uploaded.fileName,
-      contentType: uploaded.contentType,
+      fileName: picked.name,
+      contentType: picked.mimeType,
       sessionEpoch: session.sessionEpoch
     })
     expect(platform.controls.isObjectUrlActive(preview.url)).toBe(true)

@@ -458,7 +458,10 @@ describe('v2 #553/#602 Contract botMode policy gates & 403 denial handling', () 
     await dmAll.get('[data-testid="v2-chat-pane"]').trigger('drop', {
       dataTransfer: { files: [sampleFile] }
     })
-    expect(dmAll.emitted('upload-file')).toHaveLength(1)
+    expect(dmAll.find('[data-testid="v2-composer-staged-files"]').exists()).toBe(true)
+    expect(dmAll.emitted('send-composed')).toBeUndefined()
+    await dmAll.get('[data-testid="v2-composer-send"]').trigger('click')
+    expect(dmAll.emitted('send-composed')).toHaveLength(1)
     dmAll.unmount()
 
     // 4) GROUP room across DIRECT_ONLY, OFF, ALL in V2RoomSettingsPanel & V2ChatPane
@@ -513,11 +516,13 @@ describe('v2 #553/#602 Contract botMode policy gates & 403 denial handling', () 
       await groupPane.get('[data-testid="v2-composer-input"]').setValue('群里正常聊')
       await groupPane.get('[data-testid="v2-composer-send"]').trigger('click')
       expect(groupPane.emitted('send')).toEqual([['群里正常聊', { mentions: ['usr_bob_02'] }]])
-      // Human group drop upload works
+      // Human group drop stages file and submits on Send
       await groupPane.get('[data-testid="v2-chat-pane"]').trigger('drop', {
         dataTransfer: { files: [sampleFile] }
       })
-      expect(groupPane.emitted('upload-file')).toHaveLength(1)
+      expect(groupPane.find('[data-testid="v2-composer-staged-files"]').exists()).toBe(true)
+      await groupPane.get('[data-testid="v2-composer-send"]').trigger('click')
+      expect(groupPane.emitted('send-composed')).toHaveLength(1)
       groupPane.unmount()
     }
 
@@ -568,6 +573,8 @@ describe('v2 #553/#602 Contract botMode policy gates & 403 denial handling', () 
     let inviteCalls = 0
     let textSendCalls = 0
     let bindSendCalls = 0
+    let presignStageCalls = 0
+    let presignDeny = true
     let inviteServerMessage = '当前策略禁止邀请 Bot 入群'
     let messageDenyStage: 'text' | 'bind' = 'text'
 
@@ -609,6 +616,18 @@ describe('v2 #553/#602 Contract botMode policy gates & 403 denial handling', () 
       if (req.method === 'POST' && req.path === '/api/v2/rooms/grp_policy/invites') {
         inviteCalls += 1
         throw new V2HttpError(403, 'BOT_POLICY_DENIED', inviteServerMessage, 'req_inv_403')
+      }
+      if (req.method === 'POST' && req.path === '/api/v2/rooms/dm_unknown/attachments/presign') {
+        presignStageCalls += 1
+        if (presignDeny) {
+          throw new V2HttpError(403, 'BOT_POLICY_DENIED', '当前策略禁止向 Bot 上传附件', 'req_up_403')
+        }
+        return {
+          attachmentId: 'att_bound_deny_1',
+          uploadUrl: 'https://oss.example.test/staging/att_bound_deny_1',
+          uploadHeaders: { 'Content-Type': 'text/plain' },
+          uploadBy: '2026-12-25T01:00:00.000Z'
+        }
       }
       if (req.method === 'POST' && req.path === '/api/v2/rooms/dm_unknown/messages') {
         if (messageDenyStage === 'text') {
@@ -675,12 +694,8 @@ describe('v2 #553/#602 Contract botMode policy gates & 403 denial handling', () 
     expect(sessionStore.status).toBe('authenticated')
     expect(chatStore.roomsById.dm_unknown).toBeDefined()
 
-    // 3) Upload stage 403 BOT_POLICY_DENIED (POST /api/v2/rooms/:roomId/attachments) -> zero follow-up /messages call
-    let uploadStageCalls = 0
-    const uploadSpy = vi.spyOn(platform.file, 'uploadRoomAttachment').mockImplementation(async () => {
-      uploadStageCalls += 1
-      throw new V2HttpError(403, 'BOT_POLICY_DENIED', '当前策略禁止向 Bot 上传附件', 'req_up_403')
-    })
+    // 3) Presign stage 403 BOT_POLICY_DENIED (POST /api/v2/rooms/:roomId/attachments/presign) -> zero follow-up /messages call
+    const putSpy = vi.spyOn(platform.file, 'uploadPresignedAttachment').mockResolvedValue(undefined)
     const testFile = new File(['abc'], 'spec.txt', { type: 'text/plain' })
     const outboxBeforeUpload = (chatStore.outboxByRoom.dm_unknown ?? []).length
     const textCallsBeforeUpload = textSendCalls
@@ -689,7 +704,12 @@ describe('v2 #553/#602 Contract botMode policy gates & 403 denial handling', () 
       dataTransfer: { files: [testFile] }
     })
     await flushPromises()
-    expect(uploadStageCalls).toBe(1)
+    // Dropping only stages; zero presign/PUT before Send
+    expect(presignStageCalls).toBe(0)
+    await shell.get('[data-testid="v2-composer-send"]').trigger('click')
+    await flushPromises()
+    expect(presignStageCalls).toBe(1)
+    expect(putSpy).not.toHaveBeenCalled()
     expect(textSendCalls).toBe(textCallsBeforeUpload)
     expect(bindSendCalls).toBe(bindCallsBeforeUpload)
     expect(chatStore.outboxByRoom.dm_unknown ?? []).toHaveLength(outboxBeforeUpload)
@@ -699,20 +719,13 @@ describe('v2 #553/#602 Contract botMode policy gates & 403 denial handling', () 
     expect(sessionStore.sessionEpoch).toBe(epochBefore)
     expect(chatStore.roomsById.dm_unknown).toBeDefined()
 
-    // 4) Message send/bind stage 403 BOT_POLICY_DENIED (upload 201, POST /messages 403)
+    // 4) Message send/bind stage 403 BOT_POLICY_DENIED (presign 201 + PUT ok, POST /messages 403)
+    presignDeny = false
     messageDenyStage = 'bind'
-    uploadSpy.mockResolvedValueOnce({
-      attachmentId: 'att_bound_deny_1',
-      fileName: 'spec.txt',
-      contentType: 'text/plain',
-      byteSize: 3,
-      sha256: 'c'.repeat(64),
-      expiresAt: '2026-12-25T00:00:00.000Z'
-    })
-    await shell.get('[data-testid="v2-chat-pane"]').trigger('drop', {
-      dataTransfer: { files: [testFile] }
-    })
+    await shell.get('[data-testid="v2-staged-retry"]').trigger('click')
     await flushPromises()
+    expect(presignStageCalls).toBe(2)
+    expect(putSpy).toHaveBeenCalledTimes(1)
     expect(bindSendCalls).toBe(1)
     expect(shell.get('[data-testid="v2-chat-send-error"]').text()).toContain('当前策略禁止向 Bot 发送附件消息')
     expect(shell.get('[data-testid="v2-chat-send-error"]').text()).toContain('BOT_POLICY_DENIED')
@@ -795,7 +808,7 @@ describe('v2 #553/#602 Contract botMode policy gates & 403 denial handling', () 
     expect(onUnauthorizedSpy).not.toHaveBeenCalled()
     expect(epochCtrl.current).toBe(1)
 
-    // 2) webFilePort uploadRoomAttachment
+    // 2) webFilePort uploadPresignedAttachment & uploadAvatar never trigger CSRF recovery or logout on 403
     const { factory, getSendCount } = makeFakeXhrFactory(
       403,
       JSON.stringify({
@@ -818,9 +831,10 @@ describe('v2 #553/#602 Contract botMode policy gates & 403 denial handling', () 
 
     const webFile = new File(['data'], 'test.txt', { type: 'text/plain' })
     await expect(
-      filePort.uploadRoomAttachment({
-        roomId: 'dm_bot_1',
+      filePort.uploadPresignedAttachment({
         file: { id: 'f1', name: 'test.txt', mimeType: 'text/plain', byteSize: 4, webFile },
+        uploadUrl: 'https://oss.example.test/staging/att_1',
+        uploadHeaders: { 'Content-Type': 'text/plain' },
         sessionEpoch: epochCtrl.current
       })
     ).rejects.toMatchObject({ status: 403, code: 'BOT_POLICY_DENIED', message: 'upload denied by policy' })

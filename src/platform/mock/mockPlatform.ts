@@ -1,4 +1,4 @@
-import { buildAccountScopeSegment, normalizeDeploymentKey, resolveV2Endpoints, sha256Hex } from '@/config/deployment'
+import { buildAccountScopeSegment, normalizeDeploymentKey, resolveV2Endpoints } from '@/config/deployment'
 import type {
   AuthPort,
   FilePort,
@@ -18,7 +18,6 @@ import type {
   RegisterInput,
   StoragePort,
   StorageScope,
-  UploadedAttachment,
   V2Account,
   V2Session,
   V2WsFrame,
@@ -32,6 +31,7 @@ import type {
 import {
   MAX_ATTACHMENT_BYTES,
   MAX_AVATAR_BYTES,
+  MIN_ATTACHMENT_BYTES,
   SessionEpochStaleError,
   V2HttpError,
   WS_DEFAULT_HEARTBEAT_INTERVAL_MS,
@@ -387,44 +387,22 @@ export function createMockPlatform(options: MockPlatformOptions = {}): MockPlatf
       return selected
     },
 
-    async uploadRoomAttachment(params): Promise<UploadedAttachment> {
-      sessionEpoch.assertCurrent(params.sessionEpoch, 'file.uploadRoomAttachment')
+    async uploadPresignedAttachment(params): Promise<void> {
+      sessionEpoch.assertCurrent(params.sessionEpoch, 'file.uploadPresignedAttachment')
+      if (params.signal?.aborted) {
+        const err = new Error('上传已取消')
+        err.name = 'AbortError'
+        throw err
+      }
+      if (params.file.byteSize < MIN_ATTACHMENT_BYTES) {
+        throw new V2HttpError(400, 'INVALID_ARGUMENT', '空文件 (0 B) 不允许上传', nextId('req', idCounter))
+      }
       if (params.file.byteSize > MAX_ATTACHMENT_BYTES) {
-        throw new V2HttpError(400, 'INVALID_ARGUMENT', '单附件超过 50 MiB 上限', nextId('req', idCounter))
+        throw new V2HttpError(413, 'ATTACHMENT_TOO_LARGE', '单附件超过 50 MiB 上限', nextId('req', idCounter))
       }
       params.onProgress?.(Math.floor(params.file.byteSize / 2), params.file.byteSize)
       params.onProgress?.(params.file.byteSize, params.file.byteSize)
-      sessionEpoch.assertCurrent(params.sessionEpoch, 'file.uploadRoomAttachment.after')
-
-      const attachmentId = nextId('att', idCounter)
-      const expiresAt = new Date(Date.now() + 72 * 3600 * 1000).toISOString()
-      const uploaded: UploadedAttachment = {
-        attachmentId,
-        fileName: params.file.name,
-        contentType: params.file.mimeType || 'application/octet-stream',
-        byteSize: params.file.byteSize,
-        sha256: sha256Hex(`${params.roomId}:${params.file.name}:${params.file.byteSize}:${attachmentId}`),
-        expiresAt
-      }
-
-      if (activeScopeKey !== null && activeScopeEpoch === params.sessionEpoch) {
-        await storage.upsertAttachmentMeta(
-          {
-            attachmentId: uploaded.attachmentId,
-            roomId: params.roomId,
-            fileName: uploaded.fileName,
-            contentType: uploaded.contentType,
-            byteSize: uploaded.byteSize,
-            sha256: uploaded.sha256,
-            localPathOrKey: runtime.isWeb ? `blob:${uploaded.attachmentId}` : `attachments/${uploaded.attachmentId}`,
-            cachedLocally: true,
-            expiresAt: uploaded.expiresAt,
-            downloadedAt: Date.now()
-          },
-          params.sessionEpoch
-        )
-      }
-      return uploaded
+      sessionEpoch.assertCurrent(params.sessionEpoch, 'file.uploadPresignedAttachment.after')
     },
 
     async uploadAvatar(params): Promise<{ avatarUrl: string }> {

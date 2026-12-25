@@ -11,7 +11,7 @@
       data-testid="v2-chat-drop-overlay">
       <span
         class="px-14px py-8px rounded-8px bg-v2-canvas text-v2-ai-ink text-13px font-600 border border-solid border-v2-ai-border">
-        松开鼠标上传图片或文件（≤50 MiB）
+        松开鼠标添加图片或文件（单条最多 5 个，单个 ≤50 MiB）
       </span>
     </div>
 
@@ -165,162 +165,30 @@
                   {{ formatQuotedMessage(item.inReplyTo) }}
                 </div>
 
-                <!-- TEXT 正文：安全 Markdown + 带语言头与一键复制的 #F8FAFC 代码块 -->
-                <div
-                  v-if="item.kind === 'TEXT'"
-                  class="v2-bot-markdown mt-8px text-14px text-v2-ink whitespace-normal break-words"
-                  :data-testid="`v2-msg-bot-markdown-${item.messageId ?? item.clientMessageId}`">
-                  <template
-                    v-for="(seg, segIdx) in getBotMarkdownSegments(item.text)"
-                    :key="`${item.key}-seg-${segIdx}`">
-                    <div
-                      v-if="seg.type === 'code'"
-                      class="my-10px rounded-8px border border-solid border-v2-border bg-v2-code overflow-hidden">
-                      <div
-                        class="flex items-center justify-between px-12px py-6px border-b border-solid border-v2-border bg-v2-rail">
-                        <span class="font-v2-mono text-12px text-v2-muted">{{ seg.lang || 'code' }}</span>
-                        <button
-                          type="button"
-                          class="inline-flex items-center gap-4px px-8px py-2px rounded-6px bg-v2-canvas border border-solid border-v2-border text-11px text-v2-muted hover:text-v2-accent hover:border-v2-accent cursor-pointer transition-colors"
-                          :data-testid="`v2-code-copy-${item.messageId ?? item.clientMessageId}-${segIdx}`"
-                          @click="handleCopyText(`code:${item.key}:${segIdx}`, seg.code)">
-                          <Check v-if="copiedKey === `code:${item.key}:${segIdx}`" :size="13" class="text-v2-online" />
-                          <Copy v-else :size="13" />
-                          <span>{{ copiedKey === `code:${item.key}:${segIdx}` ? '已复制' : '复制' }}</span>
-                        </button>
-                      </div>
-                      <pre
-                        class="v2-md-pre m-0"><code :class="seg.lang ? `language-${seg.lang}` : undefined">{{ seg.code }}</code></pre>
-                    </div>
-                    <div v-else class="max-w-72ch" v-html="seg.html" />
-                  </template>
-                </div>
-
-                <!-- IMAGE 附件 -->
-                <div
-                  v-else-if="item.kind === 'IMAGE'"
-                  class="mt-8px flex flex-col gap-6px"
-                  :data-testid="`v2-msg-image-${getAttachmentId(item)}`">
-                  <template v-if="getAttachmentBody(item)">
-                    <div
-                      v-if="attachmentErrorById[getAttachmentBody(item)!.attachmentId]"
-                      class="text-12px p-8px rounded-6px bg-#fef2f2 text-v2-danger border border-solid border-#fecaca"
-                      :data-testid="`v2-attachment-error-${getAttachmentBody(item)!.attachmentId}`">
-                      <div>{{ attachmentErrorById[getAttachmentBody(item)!.attachmentId].message }}</div>
-                      <button
-                        v-if="attachmentErrorById[getAttachmentBody(item)!.attachmentId].retryable"
-                        type="button"
-                        class="mt-4px px-8px py-2px rounded-4px border border-solid border-current bg-transparent text-11px cursor-pointer"
-                        :data-testid="`v2-attachment-retry-${getAttachmentBody(item)!.attachmentId}`"
-                        @click="loadAttachmentPreview(getAttachmentBody(item)!)">
-                        重试加载
-                      </button>
-                    </div>
-                    <img
-                      v-else-if="attachmentPreviewById[getAttachmentBody(item)!.attachmentId]"
-                      :src="attachmentPreviewById[getAttachmentBody(item)!.attachmentId].url"
-                      :alt="getAttachmentBody(item)!.fileName"
-                      class="max-w-280px max-h-260px rounded-8px object-contain cursor-pointer border border-solid border-v2-border"
-                      :data-testid="`v2-attachment-img-${getAttachmentBody(item)!.attachmentId}`"
-                      @click="openAttachment(getAttachmentBody(item)!)" />
-                    <div v-else class="flex items-center gap-6px">
-                      <button
-                        type="button"
-                        class="px-10px py-6px rounded-8px border border-solid border-v2-border bg-v2-canvas text-12px text-v2-ink cursor-pointer"
-                        :data-testid="`v2-attachment-load-${getAttachmentBody(item)!.attachmentId}`"
-                        :disabled="loadingAttachments[getAttachmentBody(item)!.attachmentId]"
-                        @click="loadAttachmentPreview(getAttachmentBody(item)!)">
-                        {{
-                          loadingAttachments[getAttachmentBody(item)!.attachmentId]
-                            ? '正在加载图片...'
-                            : `查看图片：${getAttachmentBody(item)!.fileName}`
-                        }}
-                      </button>
-                      <button
-                        v-if="loadingAttachments[getAttachmentBody(item)!.attachmentId]"
-                        type="button"
-                        class="px-8px py-4px rounded-6px border border-solid border-v2-border bg-v2-canvas text-11px text-v2-muted cursor-pointer"
-                        :data-testid="`v2-attachment-cancel-${getAttachmentBody(item)!.attachmentId}`"
-                        aria-label="取消下载附件"
-                        @click="cancelAttachmentDownload(getAttachmentBody(item)!.attachmentId)">
-                        取消
-                      </button>
-                    </div>
-                    <div class="flex items-center gap-8px text-11px text-v2-muted font-v2-mono">
-                      <span class="truncate">{{ getAttachmentBody(item)!.fileName }}</span>
-                      <span>{{ formatByteSize(getAttachmentBody(item)!.byteSize) }}</span>
-                    </div>
-                  </template>
-                  <span v-else>{{ item.text }}</span>
-                </div>
-
-                <!-- FILE 附件 -->
-                <div
-                  v-else
-                  class="mt-8px p-10px rounded-8px bg-v2-canvas border border-solid border-v2-border flex flex-col gap-6px max-w-360px"
-                  :data-testid="`v2-msg-file-${getAttachmentId(item)}`">
-                  <template v-if="getAttachmentBody(item)">
-                    <div class="flex items-center gap-8px min-w-0">
-                      <FileText :size="16" class="text-v2-accent shrink-0" />
-                      <span class="text-13px font-600 text-v2-ink break-all">
-                        {{ getAttachmentBody(item)!.fileName }}
-                      </span>
-                    </div>
-                    <div class="text-11px text-v2-muted font-v2-mono">
-                      {{ formatByteSize(getAttachmentBody(item)!.byteSize) }} ·
-                      {{ getAttachmentBody(item)!.contentType }}
-                    </div>
-                    <div
-                      v-if="attachmentErrorById[getAttachmentBody(item)!.attachmentId]"
-                      class="text-11px p-6px rounded-6px bg-#fef2f2 text-v2-danger"
-                      :data-testid="`v2-attachment-error-${getAttachmentBody(item)!.attachmentId}`">
-                      {{ attachmentErrorById[getAttachmentBody(item)!.attachmentId].message }}
-                    </div>
-                    <div class="flex items-center gap-6px">
-                      <button
-                        type="button"
-                        class="inline-flex items-center gap-4px px-8px py-4px rounded-6px border border-solid border-v2-border bg-v2-canvas text-11px text-v2-ink hover:border-v2-accent cursor-pointer disabled:opacity-50"
-                        :data-testid="`v2-attachment-open-${getAttachmentBody(item)!.attachmentId}`"
-                        :disabled="
-                          loadingAttachments[getAttachmentBody(item)!.attachmentId] ||
-                          attachmentErrorById[getAttachmentBody(item)!.attachmentId]?.retryable === false
-                        "
-                        @click="openAttachment(getAttachmentBody(item)!)">
-                        <Download :size="12" />
-                        <span>
-                          {{
-                            loadingAttachments[getAttachmentBody(item)!.attachmentId]
-                              ? '下载中...'
-                              : attachmentPreviewById[getAttachmentBody(item)!.attachmentId]?.localCached
-                                ? isNativePlatform
-                                  ? '离线打开'
-                                  : '离线打开 / 保存'
-                                : '下载 / 打开'
-                          }}
-                        </span>
-                      </button>
-                      <button
-                        v-if="loadingAttachments[getAttachmentBody(item)!.attachmentId]"
-                        type="button"
-                        class="px-8px py-4px rounded-6px border border-solid border-v2-border bg-v2-canvas text-11px text-v2-muted cursor-pointer"
-                        :data-testid="`v2-attachment-cancel-${getAttachmentBody(item)!.attachmentId}`"
-                        aria-label="取消下载附件"
-                        @click="cancelAttachmentDownload(getAttachmentBody(item)!.attachmentId)">
-                        取消
-                      </button>
-                    </div>
-                  </template>
-                  <span v-else>{{ item.text }}</span>
-                </div>
+                <!-- 共用多块消息体（正文在上 -> 图片网格 -> 文件卡片） -->
+                <V2MessageBody
+                  class="mt-8px"
+                  :item="item"
+                  :is-bot="true"
+                  :is-native-platform="isNativePlatform"
+                  :copied-key="copiedKey"
+                  :attachment-preview-by-id="attachmentPreviewById"
+                  :attachment-error-by-id="attachmentErrorById"
+                  :loading-attachments="loadingAttachments"
+                  @copy-text="handleCopyText"
+                  @load-image="loadAttachmentPreview"
+                  @open-image="openImageAttachment"
+                  @download-file="downloadFileAttachment"
+                  @cancel-attachment="cancelAttachmentDownload" />
 
                 <!-- AI 卡片底部操作条：复制全文 / 引用回复 / 继续追问 -->
                 <div v-if="item.status === 'SENT'" class="mt-12px flex items-center gap-8px flex-wrap">
                   <button
-                    v-if="item.kind === 'TEXT' && item.text"
+                    v-if="getCopyableText(item)"
                     type="button"
                     class="inline-flex items-center gap-5px px-10px py-4px rounded-6px bg-v2-canvas border border-solid border-v2-border text-12px text-v2-muted hover:text-v2-ink hover:border-v2-ai-bar cursor-pointer transition-colors"
                     :data-testid="`v2-ai-copy-${item.messageId ?? item.clientMessageId}`"
-                    @click="handleCopyText(`msg:${item.key}`, item.text)">
+                    @click="handleCopyText(`msg:${item.key}`, getCopyableText(item))">
                     <Check v-if="copiedKey === `msg:${item.key}`" :size="13" class="text-v2-online" />
                     <Copy v-else :size="13" />
                     <span>{{ copiedKey === `msg:${item.key}` ? '已复制' : '复制全文' }}</span>
@@ -356,16 +224,16 @@
             class="group relative flex items-start gap-12px px-12px py-8px -mx-12px rounded-10px hover:bg-v2-sidebar/70 transition-colors">
             <!-- 悬浮快捷操作条（仅复制与引用回复，无表态/更多占位按钮） -->
             <div
-              v-if="item.status === 'SENT' && ((item.kind === 'TEXT' && item.text) || item.messageId)"
+              v-if="item.status === 'SENT' && (getCopyableText(item) || item.messageId)"
               class="opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity duration-150 absolute -top-10px right-12px flex items-center gap-2px bg-v2-canvas border border-solid border-v2-border rounded-8px shadow-[0_6px_18px_rgba(15,23,42,0.07)] p-2px z-10">
               <button
-                v-if="item.kind === 'TEXT' && item.text"
+                v-if="getCopyableText(item)"
                 type="button"
                 class="w-26px h-26px rounded-6px border-0 bg-transparent text-v2-muted hover:bg-v2-sidebar hover:text-v2-ink flex items-center justify-center cursor-pointer transition-colors"
                 :data-testid="`v2-msg-copy-${item.messageId ?? item.clientMessageId}`"
                 aria-label="复制消息"
                 title="复制"
-                @click="handleCopyText(`msg:${item.key}`, item.text)">
+                @click="handleCopyText(`msg:${item.key}`, getCopyableText(item))">
                 <Check v-if="copiedKey === `msg:${item.key}`" :size="14" class="text-v2-online" />
                 <Copy v-else :size="14" />
               </button>
@@ -435,129 +303,21 @@
                 </span>
               </div>
 
-              <!-- TEXT 正文（真人消息保持纯文本转义） -->
-              <div
-                v-if="item.kind === 'TEXT'"
-                class="mt-4px text-14px leading-normal text-v2-ink whitespace-pre-wrap break-words">
-                {{ item.text }}
-              </div>
-
-              <!-- IMAGE 附件展示 -->
-              <div
-                v-else-if="item.kind === 'IMAGE'"
-                class="mt-6px flex flex-col gap-6px"
-                :data-testid="`v2-msg-image-${getAttachmentId(item)}`">
-                <template v-if="getAttachmentBody(item)">
-                  <div
-                    v-if="attachmentErrorById[getAttachmentBody(item)!.attachmentId]"
-                    class="text-12px p-8px rounded-6px bg-#fef2f2 text-v2-danger border border-solid border-#fecaca"
-                    :data-testid="`v2-attachment-error-${getAttachmentBody(item)!.attachmentId}`">
-                    <div>{{ attachmentErrorById[getAttachmentBody(item)!.attachmentId].message }}</div>
-                    <button
-                      v-if="attachmentErrorById[getAttachmentBody(item)!.attachmentId].retryable"
-                      type="button"
-                      class="mt-4px px-8px py-2px rounded-4px border border-solid border-current bg-transparent text-11px cursor-pointer"
-                      :data-testid="`v2-attachment-retry-${getAttachmentBody(item)!.attachmentId}`"
-                      @click="loadAttachmentPreview(getAttachmentBody(item)!)">
-                      重试加载
-                    </button>
-                  </div>
-                  <img
-                    v-else-if="attachmentPreviewById[getAttachmentBody(item)!.attachmentId]"
-                    :src="attachmentPreviewById[getAttachmentBody(item)!.attachmentId].url"
-                    :alt="getAttachmentBody(item)!.fileName"
-                    class="max-w-280px max-h-260px rounded-8px object-contain cursor-pointer border border-solid border-v2-border"
-                    :data-testid="`v2-attachment-img-${getAttachmentBody(item)!.attachmentId}`"
-                    @click="openAttachment(getAttachmentBody(item)!)" />
-                  <div v-else class="flex items-center gap-6px">
-                    <button
-                      type="button"
-                      class="px-10px py-6px rounded-8px border border-solid border-v2-border bg-v2-sidebar text-12px text-v2-ink cursor-pointer"
-                      :data-testid="`v2-attachment-load-${getAttachmentBody(item)!.attachmentId}`"
-                      :disabled="loadingAttachments[getAttachmentBody(item)!.attachmentId]"
-                      @click="loadAttachmentPreview(getAttachmentBody(item)!)">
-                      {{
-                        loadingAttachments[getAttachmentBody(item)!.attachmentId]
-                          ? '正在加载图片...'
-                          : `查看图片：${getAttachmentBody(item)!.fileName}`
-                      }}
-                    </button>
-                    <button
-                      v-if="loadingAttachments[getAttachmentBody(item)!.attachmentId]"
-                      type="button"
-                      class="px-8px py-4px rounded-6px border border-solid border-v2-border bg-v2-canvas text-11px text-v2-muted cursor-pointer"
-                      :data-testid="`v2-attachment-cancel-${getAttachmentBody(item)!.attachmentId}`"
-                      aria-label="取消下载附件"
-                      @click="cancelAttachmentDownload(getAttachmentBody(item)!.attachmentId)">
-                      取消
-                    </button>
-                  </div>
-                  <div class="flex items-center gap-8px text-11px text-v2-muted font-v2-mono">
-                    <span class="truncate">{{ getAttachmentBody(item)!.fileName }}</span>
-                    <span>{{ formatByteSize(getAttachmentBody(item)!.byteSize) }}</span>
-                  </div>
-                </template>
-                <span v-else>{{ item.text }}</span>
-              </div>
-
-              <!-- FILE 附件展示 -->
-              <div
-                v-else
-                class="mt-6px p-10px rounded-8px bg-v2-sidebar border border-solid border-v2-border flex flex-col gap-6px max-w-360px"
-                :data-testid="`v2-msg-file-${getAttachmentId(item)}`">
-                <template v-if="getAttachmentBody(item)">
-                  <div class="flex items-center gap-8px min-w-0">
-                    <FileText :size="16" class="text-v2-accent shrink-0" />
-                    <span class="text-13px font-600 text-v2-ink break-all">
-                      {{ getAttachmentBody(item)!.fileName }}
-                    </span>
-                  </div>
-                  <div class="text-11px text-v2-muted font-v2-mono">
-                    {{ formatByteSize(getAttachmentBody(item)!.byteSize) }} ·
-                    {{ getAttachmentBody(item)!.contentType }}
-                  </div>
-                  <div
-                    v-if="attachmentErrorById[getAttachmentBody(item)!.attachmentId]"
-                    class="text-11px p-6px rounded-6px bg-#fef2f2 text-v2-danger"
-                    :data-testid="`v2-attachment-error-${getAttachmentBody(item)!.attachmentId}`">
-                    {{ attachmentErrorById[getAttachmentBody(item)!.attachmentId].message }}
-                  </div>
-                  <div class="flex items-center gap-6px">
-                    <button
-                      type="button"
-                      class="inline-flex items-center gap-4px px-8px py-4px rounded-6px border border-solid border-v2-border bg-v2-canvas text-11px text-v2-ink hover:border-v2-accent cursor-pointer disabled:opacity-50"
-                      :data-testid="`v2-attachment-open-${getAttachmentBody(item)!.attachmentId}`"
-                      :disabled="
-                        loadingAttachments[getAttachmentBody(item)!.attachmentId] ||
-                        attachmentErrorById[getAttachmentBody(item)!.attachmentId]?.retryable === false
-                      "
-                      @click="openAttachment(getAttachmentBody(item)!)">
-                      <Download :size="12" />
-                      <span>
-                        {{
-                          loadingAttachments[getAttachmentBody(item)!.attachmentId]
-                            ? '下载中...'
-                            : attachmentPreviewById[getAttachmentBody(item)!.attachmentId]?.localCached
-                              ? isNativePlatform
-                                ? '离线打开'
-                                : '离线打开 / 保存'
-                              : '下载 / 打开'
-                        }}
-                      </span>
-                    </button>
-                    <button
-                      v-if="loadingAttachments[getAttachmentBody(item)!.attachmentId]"
-                      type="button"
-                      class="px-8px py-4px rounded-6px border border-solid border-v2-border bg-v2-canvas text-11px text-v2-muted cursor-pointer"
-                      :data-testid="`v2-attachment-cancel-${getAttachmentBody(item)!.attachmentId}`"
-                      aria-label="取消下载附件"
-                      @click="cancelAttachmentDownload(getAttachmentBody(item)!.attachmentId)">
-                      取消
-                    </button>
-                  </div>
-                </template>
-                <span v-else>{{ item.text }}</span>
-              </div>
+              <!-- 共用多块消息体（正文在上 -> 图片网格 -> 文件卡片） -->
+              <V2MessageBody
+                class="mt-4px"
+                :item="item"
+                :is-bot="false"
+                :is-native-platform="isNativePlatform"
+                :copied-key="copiedKey"
+                :attachment-preview-by-id="attachmentPreviewById"
+                :attachment-error-by-id="attachmentErrorById"
+                :loading-attachments="loadingAttachments"
+                @copy-text="handleCopyText"
+                @load-image="loadAttachmentPreview"
+                @open-image="openImageAttachment"
+                @download-file="downloadFileAttachment"
+                @cancel-attachment="cancelAttachmentDownload" />
 
               <!-- 发送中 / 发送失败状态 -->
               <div
@@ -827,6 +587,57 @@
           {{ muteBannerText }}
         </div>
 
+        <!-- 本地待发附件暂存队列（点击发送时才执行 presign -> OSS PUT -> POST /messages，绝不进 IDB Outbox） -->
+        <div
+          v-if="stagedFiles.length > 0 && !isBotDirectOff"
+          class="flex flex-col gap-6px px-10px py-8px rounded-8px bg-v2-sidebar border border-solid border-v2-border"
+          data-testid="v2-composer-staged-files">
+          <div class="flex items-center justify-between gap-8px text-11px text-v2-muted">
+            <span>待发送附件 ({{ stagedFiles.length }}/{{ MAX_ATTACHMENTS_PER_MESSAGE }})</span>
+            <div class="flex items-center gap-6px">
+              <button
+                v-if="stagingFailed && !sending"
+                type="button"
+                class="px-8px py-2px rounded-6px border border-solid border-v2-danger bg-v2-canvas text-v2-danger text-11px cursor-pointer"
+                data-testid="v2-staged-retry"
+                aria-label="重试发送待传附件"
+                @click="submitDraft">
+                重试发送
+              </button>
+              <button
+                type="button"
+                class="px-8px py-2px rounded-6px border border-solid border-v2-border bg-v2-canvas text-v2-muted hover:text-v2-ink text-11px cursor-pointer disabled:opacity-45"
+                data-testid="v2-staged-clear"
+                aria-label="清空待发送附件"
+                :disabled="sending"
+                @click="clearStagedFiles">
+                清空
+              </button>
+            </div>
+          </div>
+          <div class="flex flex-wrap gap-6px">
+            <div
+              v-for="file in stagedFiles"
+              :key="file.id"
+              class="inline-flex items-center gap-6px px-8px py-4px rounded-6px bg-v2-canvas border border-solid border-v2-border text-12px text-v2-ink max-w-220px"
+              :data-testid="`v2-staged-file-${file.id}`">
+              <ImageIcon v-if="isSupportedImageMime(file.mimeType)" :size="13" class="text-v2-accent shrink-0" />
+              <FileText v-else :size="13" class="text-v2-muted shrink-0" />
+              <span class="truncate">{{ file.name }}</span>
+              <span class="text-11px text-v2-muted font-v2-mono shrink-0">{{ formatByteSize(file.byteSize) }}</span>
+              <button
+                type="button"
+                class="border-0 bg-transparent text-v2-muted hover:text-v2-danger cursor-pointer p-0 inline-flex items-center disabled:opacity-45"
+                :data-testid="`v2-staged-file-remove-${file.id}`"
+                aria-label="移除待发送附件"
+                :disabled="sending"
+                @click="removeStagedFile(file.id)">
+                <X :size="12" />
+              </button>
+            </div>
+          </div>
+        </div>
+
         <!-- 统一圆角输入框卡片（12px 圆角，#FFFFFF，1px #E4E9F0，聚焦 #2563EB + 柔光环） -->
         <div
           v-if="!isBotDirectOff"
@@ -838,7 +649,7 @@
             rows="2"
             class="w-full px-14px pt-12px pb-4px bg-transparent border-0 resize-none text-14px leading-normal text-v2-ink placeholder:text-v2-muted box-border outline-none disabled:cursor-not-allowed"
             :placeholder="composerPlaceholder"
-            :disabled="currentMuteState.blocked"
+            :disabled="currentMuteState.blocked || sending"
             data-testid="v2-composer-input"
             aria-label="消息输入框"
             @compositionstart="imeGuard.onCompositionStart()"
@@ -854,9 +665,9 @@
                 class="w-32px h-32px rounded-8px border-0 bg-transparent text-v2-muted hover:bg-v2-sidebar hover:text-v2-ink flex items-center justify-center cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
                 data-testid="v2-composer-pick-file"
                 aria-label="发送文件"
-                title="上传文件"
-                :disabled="currentMuteState.blocked"
-                @click="pickAndUpload('file')">
+                title="添加文件（最多 5 个）"
+                :disabled="currentMuteState.blocked || sending"
+                @click="pickAndStage('file')">
                 <Paperclip :size="16" />
               </button>
               <button
@@ -865,9 +676,9 @@
                 class="w-32px h-32px rounded-8px border-0 bg-transparent text-v2-muted hover:bg-v2-sidebar hover:text-v2-ink flex items-center justify-center cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
                 data-testid="v2-composer-pick-image"
                 aria-label="发送图片"
-                title="发送图片"
-                :disabled="currentMuteState.blocked"
-                @click="pickAndUpload('image')">
+                title="添加图片（最多 5 个）"
+                :disabled="currentMuteState.blocked || sending"
+                @click="pickAndStage('image')">
                 <ImageIcon :size="16" />
               </button>
               <button
@@ -877,7 +688,7 @@
                 data-testid="v2-mention-toggle"
                 aria-label="选择群成员提及"
                 title="提及群成员"
-                :disabled="currentMuteState.blocked"
+                :disabled="currentMuteState.blocked || sending"
                 @click="showMentionPicker = !showMentionPicker">
                 <AtSign :size="16" />
               </button>
@@ -889,9 +700,9 @@
               class="inline-flex items-center gap-6px px-14px py-6px rounded-8px bg-v2-accent hover:bg-v2-accent-hover text-white border-0 text-13px font-600 cursor-pointer shrink-0 disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
               data-testid="v2-composer-send"
               aria-label="发送消息"
-              :disabled="currentMuteState.blocked || !draft.trim()"
+              :disabled="currentMuteState.blocked || sending || (!draft.trim() && stagedFiles.length === 0)"
               @click="submitDraft">
-              <span>发送</span>
+              <span>{{ sending ? '发送中...' : '发送' }}</span>
               <Send :size="14" />
             </button>
           </div>
@@ -910,7 +721,6 @@ import {
   Check,
   CheckCheck,
   Copy,
-  Download,
   FileText,
   Hash,
   Image as ImageIcon,
@@ -925,15 +735,22 @@ import {
   X
 } from 'lucide-vue-next'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { showMessageSeq } from '@/config/runtimeConfig'
+import V2MessageBody from '@/components/V2MessageBody.vue'
 import { DEFAULT_V2_API_PATH, resolveV2Endpoints } from '@/config/deployment'
+import { showMessageSeq } from '@/config/runtimeConfig'
 import { resolveAvatarDisplayUrl } from '@/core/api'
 import { ensurePermissionOnGesture } from '@/core/botTerminalNotifier'
 import { copyTextToClipboard } from '@/core/clipboard'
 import { getV2CoreContext } from '@/core/context'
 import { deriveCurrentUserMuteState, formatMuteUntilLabel, resolveMyGroupRole } from '@/core/groupPermissions'
 import { createImeComposerGuard } from '@/core/ime'
-import { renderSafeBotMarkdown } from '@/core/markdown'
+import {
+  isSupportedImageMime,
+  MAX_ATTACHMENTS_PER_MESSAGE,
+  type MixedAttachmentItem,
+  normalizeMessageBody,
+  validateHumanTextLimit
+} from '@/core/messageBody'
 import { isSeqAfterJoinBoundary, resolveQuotedMessagePreview } from '@/core/seq'
 import {
   describeBotTaskState,
@@ -944,14 +761,12 @@ import {
 } from '@/core/stores/bot'
 import type { V2InFlightUpload } from '@/core/stores/chat'
 import {
-  type AttachmentMessageBody,
   BOT_NOT_FRIEND_ERROR_MESSAGE,
   BOT_POLICY_DENIED_FALLBACK,
   BOT_PRIVATE_ERROR_MESSAGE,
   type BotMode,
   formatBotShareAuthError,
   formatGroupMuteOrPermissionError,
-  isAttachmentMessageBody,
   isBotAccount,
   isBotRefreshableTask,
   isNonRetryableBotAuthErrorCode,
@@ -967,8 +782,6 @@ import { MAX_ATTACHMENT_BYTES, type PickedFile } from '@/platform/contracts/file
 import { SessionEpochStaleError, V2HttpError } from '@/platform/contracts/http'
 import { filesToPickedFiles } from '@/platform/web/webFilePort'
 
-type BotMarkdownSegment = { type: 'md'; html: string } | { type: 'code'; lang: string; code: string }
-
 const props = defineProps<{
   room: V2RoomView | null
   timeline: V2TimelineItem[]
@@ -976,6 +789,7 @@ const props = defineProps<{
   loadingHistory: boolean
   showBack?: boolean
   sendError?: string | null
+  sending?: boolean
   members?: RoomMemberDto[]
   usersById?: Record<string, PublicUser>
   currentUserId?: string
@@ -996,6 +810,17 @@ const emit = defineEmits<{
   (e: 'back'): void
   (e: 'send', text: string, meta?: { inReplyTo?: string | null; mentions?: string[] }): void
   (
+    e: 'send-composed',
+    payload: {
+      text: string
+      files: PickedFile[]
+      inReplyTo?: string | null
+      mentions?: string[]
+      onSuccess?: () => void
+      onError?: (message: string) => void
+    }
+  ): void
+  (
     e: 'upload-file',
     payload: { file: PickedFile; kind?: 'IMAGE' | 'FILE'; inReplyTo?: string | null; mentions?: string[] }
   ): void
@@ -1010,6 +835,8 @@ const emit = defineEmits<{
 }>()
 
 const draft = ref('')
+const stagedFiles = ref<PickedFile[]>([])
+const stagingFailed = ref(false)
 const localError = ref<string | null>(null)
 const isDragOver = ref(false)
 const showMentionPicker = ref(false)
@@ -1336,64 +1163,10 @@ const formatMessageTime = (item: V2TimelineItem): string => {
   return `${hh}:${mm}`
 }
 
-const getBotMarkdownSegments = (text: string): BotMarkdownSegment[] => {
-  if (!text) return []
-  if (!text.includes('```') && !text.includes('~~~')) {
-    return [{ type: 'md', html: renderSafeBotMarkdown(text) }]
-  }
-  const lines = text.replace(/\r\n?/g, '\n').split('\n')
-  const segments: BotMarkdownSegment[] = []
-  const mdBuf: string[] = []
-  let i = 0
-
-  const flushMd = () => {
-    if (mdBuf.length === 0) return
-    const chunk = mdBuf.join('\n')
-    mdBuf.length = 0
-    const html = renderSafeBotMarkdown(chunk)
-    if (html) segments.push({ type: 'md', html })
-  }
-
-  while (i < lines.length) {
-    const raw = lines[i]
-    const fenceMatch = raw.match(/^( {0,3})(`{3,}|~{3,})([^\n]*)$/)
-    if (fenceMatch) {
-      const indentLen = fenceMatch[1].length
-      const fenceStr = fenceMatch[2]
-      const fenceChar = fenceStr[0]
-      const info = fenceMatch[3]
-      if (fenceChar === '`' && info.includes('`')) {
-        mdBuf.push(raw)
-        i += 1
-        continue
-      }
-      flushMd()
-      const rawLang = info.trim().split(/\s+/)[0] ?? ''
-      const lang = /^[A-Za-z0-9_+-]{1,32}$/.test(rawLang) ? rawLang.replace(/[^A-Za-z0-9_-]/g, '') : ''
-      const codeLines: string[] = []
-      i += 1
-      while (i < lines.length) {
-        const closeLine = lines[i]
-        const closeMatch = closeLine.match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/)
-        if (closeMatch && closeMatch[1][0] === fenceChar && closeMatch[1].length >= fenceStr.length) {
-          i += 1
-          break
-        }
-        let strip = 0
-        while (strip < indentLen && strip < closeLine.length && closeLine.charCodeAt(strip) === 0x20) {
-          strip += 1
-        }
-        codeLines.push(strip > 0 ? closeLine.slice(strip) : closeLine)
-        i += 1
-      }
-      segments.push({ type: 'code', lang, code: codeLines.join('\n') })
-      continue
-    }
-    mdBuf.push(raw)
-    i += 1
-  }
-  flushMd()
-  return segments
+const getCopyableText = (item: V2TimelineItem): string => {
+  const normalizedText = normalizeMessageBody(item.kind, item.body).text
+  const text = item.kind === 'TEXT' && item.text ? item.text : normalizedText
+  return text.trim().length > 0 ? text : ''
 }
 
 const handleCopyText = async (key: string, text: string) => {
@@ -1431,15 +1204,6 @@ const formatQuotedMessage = (replyToId: string): string => {
     joinAfterSeq: props.room?.joinAfterSeq,
     resolveSenderLabel
   })
-}
-
-const getAttachmentBody = (item: V2TimelineItem): AttachmentMessageBody | null => {
-  return isAttachmentMessageBody(item.body) ? item.body : null
-}
-
-const getAttachmentId = (item: V2TimelineItem): string => {
-  const body = item.body as Partial<AttachmentMessageBody> | null
-  return body?.attachmentId ?? item.messageId ?? item.clientMessageId ?? 'att'
 }
 
 const formatByteSize = (bytes: number): string => {
@@ -1531,7 +1295,7 @@ const cancelAttachmentDownload = (attachmentId: string) => {
   }
 }
 
-const loadAttachmentPreview = async (body: AttachmentMessageBody): Promise<void> => {
+const loadAttachmentPreview = async (body: MixedAttachmentItem): Promise<void> => {
   if (!props.room) return
   const existingPromise = inFlightPreviewPromises.get(body.attachmentId)
   if (existingPromise) {
@@ -1568,7 +1332,6 @@ const loadAttachmentPreview = async (body: AttachmentMessageBody): Promise<void>
         fileName: body.fileName,
         contentType: body.contentType,
         expiresAt: body.expiresAt,
-        expectedSha256: body.sha256,
         sessionEpoch: epoch,
         signal
       })
@@ -1617,7 +1380,7 @@ const loadAttachmentPreview = async (body: AttachmentMessageBody): Promise<void>
   await run
 }
 
-const openAttachment = async (body: AttachmentMessageBody) => {
+const openImageAttachment = async (body: MixedAttachmentItem) => {
   if (!props.room) return
   let ctx: ReturnType<typeof getV2CoreContext>
   try {
@@ -1630,16 +1393,16 @@ const openAttachment = async (body: AttachmentMessageBody) => {
   const ctrl = ensureAttachmentAbortController(body.attachmentId)
   const signal = ctrl.signal
 
-  if (!attachmentPreviewById.value[body.attachmentId]) {
+  if (isNativePlatform.value && !attachmentPreviewById.value[body.attachmentId]) {
     await loadAttachmentPreview(body)
-  }
-  if (
-    signal.aborted ||
-    !ctx.platform.sessionEpoch.isCurrent(epoch) ||
-    props.room?.roomId !== roomId ||
-    !attachmentPreviewById.value[body.attachmentId]
-  ) {
-    return
+    if (
+      signal.aborted ||
+      !ctx.platform.sessionEpoch.isCurrent(epoch) ||
+      props.room?.roomId !== roomId ||
+      !attachmentPreviewById.value[body.attachmentId]
+    ) {
+      return
+    }
   }
   try {
     await ctx.platform.file.openOrSaveAttachment(body.attachmentId, epoch, signal)
@@ -1659,6 +1422,92 @@ const openAttachment = async (body: AttachmentMessageBody) => {
   } finally {
     if (attachmentAbortControllers.get(body.attachmentId) === ctrl) {
       attachmentAbortControllers.delete(body.attachmentId)
+    }
+  }
+}
+
+const downloadFileAttachment = async (body: MixedAttachmentItem) => {
+  if (!props.room) return
+  let ctx: ReturnType<typeof getV2CoreContext>
+  try {
+    ctx = getV2CoreContext()
+  } catch {
+    return
+  }
+  const epoch = ctx.platform.sessionEpoch.current
+  const roomId = props.room.roomId
+
+  // 原生端仍落盘至账号本地 attachments/ 并调用系统打开；
+  // Web 端严禁走 resolveAttachmentPreviewUrl / IDB，直接走 HEAD 预检 + 原生下载流
+  if (isNativePlatform.value) {
+    if (!attachmentPreviewById.value[body.attachmentId]) {
+      await loadAttachmentPreview(body)
+    }
+    if (
+      !ctx.platform.sessionEpoch.isCurrent(epoch) ||
+      props.room?.roomId !== roomId ||
+      !attachmentPreviewById.value[body.attachmentId]
+    ) {
+      return
+    }
+    const ctrl = ensureAttachmentAbortController(body.attachmentId)
+    try {
+      await ctx.platform.file.openOrSaveAttachment(body.attachmentId, epoch, ctrl.signal)
+    } catch (error) {
+      if (
+        ctrl.signal.aborted ||
+        error instanceof SessionEpochStaleError ||
+        (error instanceof Error && error.name === 'AbortError')
+      ) {
+        return
+      }
+      if (!ctx.platform.sessionEpoch.isCurrent(epoch) || props.room?.roomId !== roomId) return
+      attachmentErrorById.value = {
+        ...attachmentErrorById.value,
+        [body.attachmentId]: classifyAttachmentLoadError(error)
+      }
+    } finally {
+      if (attachmentAbortControllers.get(body.attachmentId) === ctrl) {
+        attachmentAbortControllers.delete(body.attachmentId)
+      }
+    }
+    return
+  }
+
+  if (loadingAttachments.value[body.attachmentId]) return
+  const ctrl = ensureAttachmentAbortController(body.attachmentId)
+  const signal = ctrl.signal
+  loadingAttachments.value = { ...loadingAttachments.value, [body.attachmentId]: true }
+  if (attachmentErrorById.value[body.attachmentId]) {
+    const nextErr = { ...attachmentErrorById.value }
+    delete nextErr[body.attachmentId]
+    attachmentErrorById.value = nextErr
+  }
+
+  try {
+    await ctx.platform.file.openOrSaveAttachment(body.attachmentId, epoch, signal)
+  } catch (error) {
+    if (
+      signal.aborted ||
+      error instanceof SessionEpochStaleError ||
+      (error instanceof Error && error.name === 'AbortError')
+    ) {
+      return
+    }
+    if (!ctx.platform.sessionEpoch.isCurrent(epoch) || props.room?.roomId !== roomId) return
+    attachmentErrorById.value = {
+      ...attachmentErrorById.value,
+      [body.attachmentId]: classifyAttachmentLoadError(error)
+    }
+  } finally {
+    const isCurrentCtrl = attachmentAbortControllers.get(body.attachmentId) === ctrl
+    if (isCurrentCtrl) {
+      attachmentAbortControllers.delete(body.attachmentId)
+    }
+    if (isCurrentCtrl && loadingAttachments.value[body.attachmentId]) {
+      const nextLoading = { ...loadingAttachments.value }
+      delete nextLoading[body.attachmentId]
+      loadingAttachments.value = nextLoading
     }
   }
 }
@@ -1744,6 +1593,8 @@ watch(
   ([nextRoom, nextTailKey, nextLen], [prevRoom, prevTailKey, prevLen]) => {
     if (!nextRoom) {
       draft.value = ''
+      stagedFiles.value = []
+      stagingFailed.value = false
       localError.value = null
       activeReplyTarget.value = null
       selectedMentions.value = []
@@ -1754,6 +1605,8 @@ watch(
     const switchedRoom = nextRoom !== prevRoom
     if (switchedRoom) {
       draft.value = ''
+      stagedFiles.value = []
+      stagingFailed.value = false
       localError.value = null
       activeReplyTarget.value = null
       selectedMentions.value = []
@@ -1834,54 +1687,72 @@ const formatLocalUploadError = (error: unknown): string => {
   return error instanceof Error ? error.message : String(error)
 }
 
-const pickAndUpload = async (accept: 'image' | 'file') => {
-  if (!props.room) return
+const stagePickedFiles = (incoming: PickedFile[]): boolean => {
+  if (incoming.length === 0) return false
+  // #624：单次多选/拖入/粘贴或累加超过 5 个附件时，整批拒绝（绝不静默截断前 5 个）
+  if (
+    incoming.length > MAX_ATTACHMENTS_PER_MESSAGE ||
+    stagedFiles.value.length + incoming.length > MAX_ATTACHMENTS_PER_MESSAGE
+  ) {
+    localError.value = `单条消息最多 ${MAX_ATTACHMENTS_PER_MESSAGE} 个附件`
+    return false
+  }
+  stagedFiles.value = [...stagedFiles.value, ...incoming]
+  stagingFailed.value = false
+  localError.value = null
+  return true
+}
+
+const removeStagedFile = (id: string) => {
+  if (props.sending) return
+  stagedFiles.value = stagedFiles.value.filter((f) => f.id !== id)
+  if (stagedFiles.value.length === 0) {
+    stagingFailed.value = false
+    localError.value = null
+  }
+}
+
+const clearStagedFiles = () => {
+  if (props.sending) return
+  stagedFiles.value = []
+  stagingFailed.value = false
+  localError.value = null
+}
+
+const pickAndStage = async (accept: 'image' | 'file') => {
+  if (!props.room || props.sending) return
   if (!canUploadAttachment.value) {
     localError.value = getDirectAttachmentBlockedError()
     return
   }
-  maybeRequestBotNotifyPermission(selectedMentions.value)
   localError.value = null
   try {
     const ctx = getV2CoreContext()
     const files = await ctx.platform.file.pickFiles({
       accept,
-      multiple: false,
+      multiple: true,
       maxBytes: MAX_ATTACHMENT_BYTES
     })
-    if (files.length === 0) return
-    const inReplyTo = activeReplyTarget.value?.messageId ?? undefined
-    const mentions = selectedMentions.value.length > 0 ? [...selectedMentions.value] : undefined
-    activeReplyTarget.value = null
-    selectedMentions.value = []
-    emit('upload-file', {
-      file: files[0],
-      kind: accept === 'image' ? 'IMAGE' : 'FILE',
-      ...(inReplyTo ? { inReplyTo } : {}),
-      ...(mentions ? { mentions } : {})
-    })
+    stagePickedFiles(files)
   } catch (error) {
     localError.value = formatLocalUploadError(error)
   }
 }
 
-const dispatchWebFiles = (files: FileList | File[]) => {
-  if (!props.room || files.length === 0) return
+const stageWebFiles = (files: FileList | File[]) => {
+  if (!props.room || props.sending || files.length === 0) return
   localError.value = null
+  const rawList = Array.from(files)
+  if (
+    rawList.length > MAX_ATTACHMENTS_PER_MESSAGE ||
+    stagedFiles.value.length + rawList.length > MAX_ATTACHMENTS_PER_MESSAGE
+  ) {
+    localError.value = `单条消息最多 ${MAX_ATTACHMENTS_PER_MESSAGE} 个附件`
+    return
+  }
   try {
-    const picked = filesToPickedFiles(files, MAX_ATTACHMENT_BYTES)
-    const inReplyTo = activeReplyTarget.value?.messageId ?? undefined
-    const mentions = selectedMentions.value.length > 0 ? [...selectedMentions.value] : undefined
-    maybeRequestBotNotifyPermission(mentions)
-    activeReplyTarget.value = null
-    selectedMentions.value = []
-    for (const file of picked) {
-      emit('upload-file', {
-        file,
-        ...(inReplyTo ? { inReplyTo } : {}),
-        ...(mentions ? { mentions } : {})
-      })
-    }
+    const picked = filesToPickedFiles(rawList, MAX_ATTACHMENT_BYTES)
+    stagePickedFiles(picked)
   } catch (error) {
     localError.value = formatLocalUploadError(error)
   }
@@ -1895,7 +1766,7 @@ const handlePasteFiles = (event: ClipboardEvent) => {
     localError.value = getDirectAttachmentBlockedError()
     return
   }
-  dispatchWebFiles(files)
+  stageWebFiles(files)
 }
 
 const handleDropFiles = (event: DragEvent) => {
@@ -1906,31 +1777,70 @@ const handleDropFiles = (event: DragEvent) => {
     localError.value = getDirectAttachmentBlockedError()
     return
   }
-  dispatchWebFiles(files)
+  stageWebFiles(files)
 }
 
 const submitDraft = () => {
-  if (isBotDirectOff.value || currentMuteState.value.blocked) return
+  if (isBotDirectOff.value || currentMuteState.value.blocked || props.sending) return
   const text = draft.value
-  if (!text.trim()) return
+  const hasNonBlankText = text.trim().length > 0
+  const hasFiles = stagedFiles.value.length > 0
+  if (!hasNonBlankText && !hasFiles) return
+
+  if (hasNonBlankText) {
+    const limitCheck = validateHumanTextLimit(text)
+    if (!limitCheck.ok) {
+      localError.value = limitCheck.message
+      return
+    }
+  }
+
   const inReplyTo = activeReplyTarget.value?.messageId ?? undefined
   // 私聊免 @ 直发即触发；仅群聊携带显式 mentions
   const mentions = props.room?.roomType === 'GROUP' ? normalizeMentions(selectedMentions.value) : []
   maybeRequestBotNotifyPermission(mentions)
-  draft.value = ''
   localError.value = null
-  activeReplyTarget.value = null
-  selectedMentions.value = []
-  showMentionPicker.value = false
 
-  if (inReplyTo || mentions.length > 0) {
-    emit('send', text, {
-      ...(inReplyTo ? { inReplyTo } : {}),
-      ...(mentions.length > 0 ? { mentions } : {})
-    })
-  } else {
-    emit('send', text)
+  if (!hasFiles) {
+    draft.value = ''
+    activeReplyTarget.value = null
+    selectedMentions.value = []
+    showMentionPicker.value = false
+
+    if (inReplyTo || mentions.length > 0) {
+      emit('send', text, {
+        ...(inReplyTo ? { inReplyTo } : {}),
+        ...(mentions.length > 0 ? { mentions } : {})
+      })
+    } else {
+      emit('send', text)
+    }
+    return
   }
+
+  // 含暂存附件：停留在输入区执行 presign -> PUT -> POST /messages，成功才清空；失败保留队列并支持全链路重试
+  stagingFailed.value = false
+  emit('send-composed', {
+    text,
+    files: [...stagedFiles.value],
+    ...(inReplyTo ? { inReplyTo } : {}),
+    ...(mentions.length > 0 ? { mentions } : {}),
+    onSuccess: () => {
+      draft.value = ''
+      stagedFiles.value = []
+      stagingFailed.value = false
+      localError.value = null
+      activeReplyTarget.value = null
+      selectedMentions.value = []
+      showMentionPicker.value = false
+    },
+    onError: (message: string) => {
+      stagingFailed.value = true
+      if (message) {
+        localError.value = message
+      }
+    }
+  })
 }
 
 const handleKeydown = (event: KeyboardEvent) => {
@@ -1941,129 +1851,3 @@ const handleKeydown = (event: KeyboardEvent) => {
   submitDraft()
 }
 </script>
-
-<style scoped>
-.v2-bot-markdown {
-  line-height: 1.6;
-}
-
-.v2-bot-markdown :deep(p) {
-  margin: 0 0 8px;
-  white-space: pre-wrap;
-}
-
-.v2-bot-markdown :deep(p:last-child) {
-  margin-bottom: 0;
-}
-
-.v2-bot-markdown :deep(h1),
-.v2-bot-markdown :deep(h2),
-.v2-bot-markdown :deep(h3),
-.v2-bot-markdown :deep(h4),
-.v2-bot-markdown :deep(h5),
-.v2-bot-markdown :deep(h6) {
-  margin: 8px 0 4px;
-  font-weight: 600;
-  line-height: 1.35;
-}
-
-.v2-bot-markdown :deep(h1) {
-  font-size: 18px;
-}
-
-.v2-bot-markdown :deep(h2) {
-  font-size: 16px;
-}
-
-.v2-bot-markdown :deep(h3) {
-  font-size: 15px;
-}
-
-.v2-bot-markdown :deep(h4) {
-  font-size: 14px;
-}
-
-.v2-bot-markdown :deep(h5) {
-  font-size: 13px;
-}
-
-.v2-bot-markdown :deep(h6) {
-  font-size: 12px;
-}
-
-.v2-bot-markdown :deep(strong) {
-  font-weight: 600;
-}
-
-.v2-bot-markdown :deep(em) {
-  font-style: italic;
-}
-
-.v2-bot-markdown :deep(ul),
-.v2-bot-markdown :deep(ol) {
-  margin: 6px 0 8px;
-  padding-left: 20px;
-}
-
-.v2-bot-markdown :deep(ul) {
-  list-style-type: disc;
-}
-
-.v2-bot-markdown :deep(ol) {
-  list-style-type: decimal;
-}
-
-.v2-bot-markdown :deep(li) {
-  margin: 3px 0;
-}
-
-.v2-bot-markdown :deep(blockquote) {
-  margin: 6px 0 8px;
-  padding: 6px 10px;
-  border-left: 3px solid var(--v2-ai-bar, #60a5fa);
-  background: var(--v2-bg-canvas, #ffffff);
-  color: var(--v2-text-secondary, #64748b);
-  border-radius: 4px;
-}
-
-.v2-bot-markdown :deep(pre.v2-md-pre) {
-  margin: 0;
-  padding: 12px 14px;
-  background: var(--v2-bg-code, #f8fafc);
-  color: var(--v2-text-primary, #18181b);
-  overflow-x: auto;
-  white-space: pre;
-  font-family: var(--v2-font-mono, ui-monospace, SFMono-Regular, Consolas, Menlo, monospace);
-  font-size: 12.5px;
-  line-height: 1.5;
-}
-
-.v2-bot-markdown :deep(code.v2-md-inline-code) {
-  padding: 1px 5px;
-  border-radius: 4px;
-  background: var(--v2-bg-code, #f8fafc);
-  border: 1px solid var(--v2-border-subtle, #e4e9f0);
-  font-family: var(--v2-font-mono, ui-monospace, SFMono-Regular, Consolas, Menlo, monospace);
-  font-size: 12px;
-}
-
-.v2-bot-markdown :deep(a) {
-  color: var(--v2-ai-ink, #1d4ed8);
-  text-decoration: underline;
-}
-
-.v2-bot-markdown :deep(table) {
-  display: block;
-  max-width: 100%;
-  overflow-x: auto;
-  border-collapse: collapse;
-  margin: 8px 0;
-  font-size: 12px;
-}
-
-.v2-bot-markdown :deep(th),
-.v2-bot-markdown :deep(td) {
-  border: 1px solid var(--v2-border-subtle, #e4e9f0);
-  padding: 5px 8px;
-}
-</style>

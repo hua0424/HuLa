@@ -7,8 +7,7 @@ import {
   type FilePort,
   MAX_ATTACHMENT_BYTES,
   MAX_AVATAR_BYTES,
-  type PickedFile,
-  type UploadedAttachment
+  type PickedFile
 } from '@/platform/contracts/file'
 import { SessionEpochStaleError, V2HttpError } from '@/platform/contracts/http'
 import type { StoragePort } from '@/platform/contracts/storage'
@@ -30,13 +29,19 @@ interface NativeUploadOutput {
   byteSize: number
 }
 
+interface NativePresignedPutOutput {
+  status: number
+  requestId: string
+  bodyText: string
+  byteSize: number
+}
+
 interface NativeDownloadOutput {
   status: number
   requestId: string
   localPath: string | null
   relPath: string | null
   byteSize: number
-  sha256: string | null
   errorBody: string | null
 }
 
@@ -152,8 +157,8 @@ export function createTauriFilePort(options: CreateTauriFilePortOptions): FilePo
       return results
     },
 
-    async uploadRoomAttachment(params): Promise<UploadedAttachment> {
-      options.sessionEpoch.assertCurrent(params.sessionEpoch, 'tauriFile.uploadRoomAttachment')
+    async uploadPresignedAttachment(params): Promise<void> {
+      options.sessionEpoch.assertCurrent(params.sessionEpoch, 'tauriFile.uploadPresignedAttachment')
       if (params.signal?.aborted) {
         throw createAbortError('上传已取消')
       }
@@ -174,7 +179,7 @@ export function createTauriFilePort(options: CreateTauriFilePortOptions): FilePo
       try {
         const staged = await stageAndroidContentUriIfNeeded(params.file, params.sessionEpoch)
         cleanupTmpPath = staged.cleanupTmpPath
-        options.sessionEpoch.assertCurrent(params.sessionEpoch, 'tauriFile.uploadRoomAttachment.afterStage')
+        options.sessionEpoch.assertCurrent(params.sessionEpoch, 'tauriFile.uploadPresignedAttachment.afterStage')
         if (params.signal?.aborted) {
           throw createAbortError('上传已取消')
         }
@@ -191,36 +196,32 @@ export function createTauriFilePort(options: CreateTauriFilePortOptions): FilePo
             }
           })
         }
-        options.sessionEpoch.assertCurrent(params.sessionEpoch, 'tauriFile.uploadRoomAttachment.afterListen')
+        options.sessionEpoch.assertCurrent(params.sessionEpoch, 'tauriFile.uploadPresignedAttachment.afterListen')
         if (params.signal?.aborted) {
           throw createAbortError('上传已取消')
         }
 
-        const out = await bridge.invoke<NativeUploadOutput>('v2_upload_multipart', {
+        const out = await bridge.invoke<NativePresignedPutOutput>('v2_upload_presigned_put', {
           input: {
             uploadId,
-            url: resolveV2ApiUrl(resolveBase(), `/api/v2/rooms/${encodeURIComponent(params.roomId)}/attachments`),
+            uploadUrl: params.uploadUrl,
+            uploadHeaders: params.uploadHeaders,
             filePath: staged.uploadPath,
-            fileName: params.file.name,
-            contentType: params.file.mimeType || 'application/octet-stream',
-            fieldName: 'file',
-            isAvatar: false,
             sessionEpoch: params.sessionEpoch
           }
         })
-        options.sessionEpoch.assertCurrent(params.sessionEpoch, 'tauriFile.uploadRoomAttachment.afterUpload')
+        options.sessionEpoch.assertCurrent(params.sessionEpoch, 'tauriFile.uploadPresignedAttachment.afterUpload')
         if (params.signal?.aborted) {
           throw createAbortError('上传已取消')
         }
         if (out.status >= 400) {
           throw parseV2ErrorBody(out.status, out.bodyText, out.requestId)
         }
-        return JSON.parse(out.bodyText) as UploadedAttachment
       } catch (error) {
         if (error instanceof SessionEpochStaleError) {
           throw error
         }
-        options.sessionEpoch.assertCurrent(params.sessionEpoch, 'tauriFile.uploadRoomAttachment.onError')
+        options.sessionEpoch.assertCurrent(params.sessionEpoch, 'tauriFile.uploadPresignedAttachment.onError')
         if (params.signal?.aborted) {
           throw createAbortError('上传已取消')
         }
@@ -322,7 +323,6 @@ export function createTauriFilePort(options: CreateTauriFilePortOptions): FilePo
             fileName: params.fileName,
             contentType: params.contentType,
             expiresAt: params.expiresAt ?? null,
-            expectedSha256: params.expectedSha256 ?? null,
             transferId,
             sessionEpoch: params.sessionEpoch
           }

@@ -189,6 +189,7 @@
               :has-more="activeRoomHasMore"
               :loading-history="activeRoomLoadingHistory"
               :send-error="sendError"
+              :sending="sendingComposed"
               :members="activeRoomMembers"
               :users-by-id="usersByIdWithSelf"
               :current-user-id="sessionStore.currentAccount?.id"
@@ -203,6 +204,7 @@
               :cancelling-keys="cancellingKeys"
               :cancel-error="cancelError"
               @send="handleSend"
+              @send-composed="handleSendComposed"
               @upload-file="handleUploadFile"
               @cancel-upload="chatStore.cancelUpload"
               @toggle-settings="settingsOpen = !settingsOpen"
@@ -275,6 +277,7 @@ const {
   activeTab,
   initializing,
   sendError,
+  sendingComposed,
   cancelError,
   cancellingKeys,
   creatingGroup,
@@ -297,6 +300,7 @@ const {
   handleStartDirect,
   handleCreateGroup,
   handleSend,
+  handleSendComposed,
   handleRefreshTask,
   handleCancelTask,
   handleUploadFile,

@@ -25,6 +25,7 @@ import { V2_STORE_OPTIONS } from '@/core/storeOptions'
 import { useV2BotStore } from '@/core/stores/bot'
 import { useV2ContactsStore } from '@/core/stores/contacts'
 import {
+  assertHumanTextLimit,
   BOT_MUTED_ERROR_MESSAGE,
   BOT_NOT_FRIEND_ERROR_MESSAGE,
   BOT_POLICY_DENIED_FALLBACK,
@@ -42,10 +43,12 @@ import {
   isBotTerminalState,
   isSupportedImageMime,
   type LeaveRoomResponseDto,
+  MAX_ATTACHMENTS_PER_MESSAGE,
   MEMBER_MUTED_ERROR_MESSAGE,
   type NicknameInRoomResponseDto,
   normalizeBotMode,
   normalizeMentions,
+  type OutgoingMessageBody,
   outboxToCommittedRecord,
   ROOM_MUTED_ERROR_MESSAGE,
   type RemoveRoomMemberResponseDto,
@@ -1468,14 +1471,20 @@ export const useV2ChatStore = defineStore(
       ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Chat.executeOutboxSend.beforePost')
 
       try {
-        const body = JSON.parse(outboxItem.bodyJson) as { text: string } | { attachmentId: string }
+        const body = JSON.parse(outboxItem.bodyJson) as OutgoingMessageBody
         const mentions = outboxItem.mentionsJson ? (JSON.parse(outboxItem.mentionsJson) as string[]) : undefined
+        const hasUnifiedAttachments =
+          body &&
+          typeof body === 'object' &&
+          Array.isArray((body as { attachmentIds?: unknown }).attachmentIds) &&
+          (body as { attachmentIds: unknown[] }).attachmentIds.length > 0
         const resp = await ctx.api.sendMessage(
           outboxItem.roomId,
           {
             clientMessageId: outboxItem.clientMessageId,
             memberEpoch: outboxItem.memberEpoch,
-            kind: outboxItem.kind,
+            // 统一多附件 / 图文混排省略 kind，由服务端 12B 魔数嗅探裁定 IMAGE / FILE / MIXED
+            ...(hasUnifiedAttachments ? {} : { kind: outboxItem.kind }),
             body,
             mentions,
             inReplyTo: outboxItem.inReplyTo ?? undefined
@@ -1604,6 +1613,7 @@ export const useV2ChatStore = defineStore(
       text: string,
       options?: { inReplyTo?: string | null; mentions?: string[]; clientMessageId?: string }
     ): Promise<LocalMessageRecord> => {
+      assertHumanTextLimit(text)
       const ctx = getV2CoreContext()
       const epoch = ctx.platform.sessionEpoch.current
       const room = roomsById.value[roomId]
@@ -1627,6 +1637,177 @@ export const useV2ChatStore = defineStore(
       return await executeOutboxSend(outboxItem, epoch)
     }
 
+    /**
+     * #624 统一图文 / 多附件发送流程（点发送时才执行 presign -> OSS staging PUT -> POST /messages）：
+     * - 绝不把原始 File/Blob 写入 IndexedDB Outbox；
+     * - 任一 presign / PUT 失败时停留在输入区，重试直接重走完整 presign -> PUT -> POST /messages，不做局部 attachmentId 缓存复用；
+     * - 纯空白正文 + 附件自动剥离空白正文，仅发送 { attachmentIds }；
+     * - 仅在全部 attachmentId 拿到后才写轻量 JSON Outbox 并调用 POST /messages。
+     */
+    const sendComposedMessage = async (
+      roomId: string,
+      input: {
+        text?: string
+        files?: PickedFile[]
+        inReplyTo?: string | null
+        mentions?: string[]
+        clientMessageId?: string
+        signal?: AbortSignal
+      }
+    ): Promise<LocalMessageRecord> => {
+      const files = input.files ?? []
+      const rawText = input.text ?? ''
+      const hasNonBlankText = rawText.trim().length > 0
+
+      if (files.length === 0) {
+        return await sendTextMessage(roomId, rawText, {
+          inReplyTo: input.inReplyTo,
+          mentions: input.mentions,
+          clientMessageId: input.clientMessageId
+        })
+      }
+
+      const ctx = getV2CoreContext()
+      const epoch = ctx.platform.sessionEpoch.current
+      ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Chat.sendComposedMessage')
+
+      if (files.length > MAX_ATTACHMENTS_PER_MESSAGE) {
+        throw new V2HttpError(
+          400,
+          'INVALID_ARGUMENT',
+          `单条消息最多 ${MAX_ATTACHMENTS_PER_MESSAGE} 个附件`,
+          'local-too-many-attachments'
+        )
+      }
+      if (hasNonBlankText) {
+        assertHumanTextLimit(rawText)
+      }
+
+      for (const file of files) {
+        if (file.byteSize < MIN_ATTACHMENT_BYTES) {
+          throw new V2HttpError(400, 'INVALID_ARGUMENT', '空文件 (0 B) 不允许上传', 'local-empty')
+        }
+        if (file.byteSize > MAX_ATTACHMENT_BYTES) {
+          throw new V2HttpError(413, 'ATTACHMENT_TOO_LARGE', '单附件大小不能超过 50 MiB', 'local-too-large')
+        }
+      }
+
+      const uploadIds: string[] = []
+      const attachmentIds: string[] = []
+      const ctrl = new AbortController()
+      const onExternalAbort = () => ctrl.abort()
+      input.signal?.addEventListener('abort', onExternalAbort, { once: true })
+      if (input.signal?.aborted) {
+        ctrl.abort()
+      }
+
+      try {
+        for (const file of files) {
+          const uploadId = generateClientMessageId()
+          uploadIds.push(uploadId)
+          uploadAbortControllers.set(uploadId, ctrl)
+          const initialKind: 'IMAGE' | 'FILE' = isSupportedImageMime(file.mimeType) ? 'IMAGE' : 'FILE'
+          inFlightUploads.value = {
+            ...inFlightUploads.value,
+            [uploadId]: {
+              uploadId,
+              roomId,
+              fileName: file.name,
+              kind: initialKind,
+              loaded: 0,
+              total: file.byteSize
+            }
+          }
+
+          try {
+            const presignResp = await ctx.api.presignRoomAttachment(
+              roomId,
+              {
+                fileName: file.name,
+                contentType: file.mimeType || 'application/octet-stream',
+                byteSize: file.byteSize
+              },
+              epoch
+            )
+            ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Chat.sendComposedMessage.afterPresign')
+            if (ctrl.signal.aborted) {
+              const abortErr = new Error('上传已取消')
+              abortErr.name = 'AbortError'
+              throw abortErr
+            }
+
+            await ctx.platform.file.uploadPresignedAttachment({
+              file,
+              uploadUrl: presignResp.data.uploadUrl,
+              uploadHeaders: presignResp.data.uploadHeaders ?? {},
+              sessionEpoch: epoch,
+              signal: ctrl.signal,
+              onProgress: (loaded, total) => {
+                if (!ctx.platform.sessionEpoch.isCurrent(epoch) || !inFlightUploads.value[uploadId]) return
+                inFlightUploads.value = {
+                  ...inFlightUploads.value,
+                  [uploadId]: {
+                    ...inFlightUploads.value[uploadId],
+                    loaded,
+                    total
+                  }
+                }
+              }
+            })
+            ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Chat.sendComposedMessage.afterPut')
+            attachmentIds.push(presignResp.data.attachmentId)
+          } catch (error) {
+            if (
+              ctx.platform.sessionEpoch.isCurrent(epoch) &&
+              error instanceof V2HttpError &&
+              error.status === 403 &&
+              (error.code === 'ROOM_MUTED' || error.code === 'MEMBER_MUTED')
+            ) {
+              void syncRooms(epoch).catch(() => {})
+            }
+            throw error
+          }
+        }
+
+        const room = roomsById.value[roomId]
+        const memberEpoch = room?.memberEpoch ?? '1'
+        const clientMessageId = (input.clientMessageId ?? generateClientMessageId()).toLowerCase()
+        const mentions = normalizeMentions(input.mentions)
+        const outgoingBody = hasNonBlankText ? { text: rawText, attachmentIds } : { attachmentIds }
+        const optimisticKind: MessageKind =
+          hasNonBlankText || files.length > 1 ? 'MIXED' : isSupportedImageMime(files[0].mimeType) ? 'IMAGE' : 'FILE'
+
+        const outboxItem: LocalOutboxRecord = {
+          clientMessageId,
+          roomId,
+          memberEpoch,
+          kind: optimisticKind,
+          bodyJson: JSON.stringify(outgoingBody),
+          mentionsJson: mentions.length > 0 ? JSON.stringify(mentions) : null,
+          inReplyTo: input.inReplyTo?.trim() || null,
+          status: 'SENDING',
+          errorCode: null,
+          createdAt: Date.now()
+        }
+
+        return await executeOutboxSend(outboxItem, epoch)
+      } finally {
+        input.signal?.removeEventListener('abort', onExternalAbort)
+        let uploadsChanged = false
+        const nextUploads = { ...inFlightUploads.value }
+        for (const uploadId of uploadIds) {
+          uploadAbortControllers.delete(uploadId)
+          if (nextUploads[uploadId]) {
+            delete nextUploads[uploadId]
+            uploadsChanged = true
+          }
+        }
+        if (uploadsChanged) {
+          inFlightUploads.value = nextUploads
+        }
+      }
+    }
+
     const sendAttachmentMessage = async (
       roomId: string,
       file: PickedFile,
@@ -1638,103 +1819,13 @@ export const useV2ChatStore = defineStore(
         signal?: AbortSignal
       }
     ): Promise<LocalMessageRecord> => {
-      const ctx = getV2CoreContext()
-      const epoch = ctx.platform.sessionEpoch.current
-      ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Chat.sendAttachmentMessage')
-
-      if (file.byteSize < MIN_ATTACHMENT_BYTES) {
-        throw new V2HttpError(400, 'INVALID_ARGUMENT', '空文件 (0 B) 不允许上传', 'local-empty')
-      }
-      if (file.byteSize > MAX_ATTACHMENT_BYTES) {
-        throw new V2HttpError(413, 'ATTACHMENT_TOO_LARGE', '单附件大小不能超过 50 MiB', 'local-too-large')
-      }
-
-      const uploadId = generateClientMessageId()
-      const ctrl = new AbortController()
-      const onExternalAbort = () => ctrl.abort()
-      options?.signal?.addEventListener('abort', onExternalAbort, { once: true })
-      if (options?.signal?.aborted) {
-        ctrl.abort()
-      }
-      uploadAbortControllers.set(uploadId, ctrl)
-
-      const initialKind: 'IMAGE' | 'FILE' =
-        options?.kind === 'FILE' ? 'FILE' : isSupportedImageMime(file.mimeType) ? 'IMAGE' : 'FILE'
-      inFlightUploads.value = {
-        ...inFlightUploads.value,
-        [uploadId]: {
-          uploadId,
-          roomId,
-          fileName: file.name,
-          kind: initialKind,
-          loaded: 0,
-          total: file.byteSize
-        }
-      }
-
-      try {
-        let uploaded: Awaited<ReturnType<typeof ctx.platform.file.uploadRoomAttachment>>
-        try {
-          uploaded = await ctx.platform.file.uploadRoomAttachment({
-            roomId,
-            file,
-            sessionEpoch: epoch,
-            signal: ctrl.signal,
-            onProgress: (loaded, total) => {
-              if (!ctx.platform.sessionEpoch.isCurrent(epoch) || !inFlightUploads.value[uploadId]) return
-              inFlightUploads.value = {
-                ...inFlightUploads.value,
-                [uploadId]: {
-                  ...inFlightUploads.value[uploadId],
-                  loaded,
-                  total
-                }
-              }
-            }
-          })
-        } catch (error) {
-          if (
-            ctx.platform.sessionEpoch.isCurrent(epoch) &&
-            error instanceof V2HttpError &&
-            error.status === 403 &&
-            (error.code === 'ROOM_MUTED' || error.code === 'MEMBER_MUTED')
-          ) {
-            void syncRooms(epoch).catch(() => {})
-          }
-          throw error
-        }
-        ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Chat.sendAttachmentMessage.afterUpload')
-
-        const finalKind: MessageKind =
-          options?.kind === 'FILE' ? 'FILE' : isSupportedImageMime(uploaded.contentType) ? 'IMAGE' : 'FILE'
-        const room = roomsById.value[roomId]
-        const memberEpoch = room?.memberEpoch ?? '1'
-        const clientMessageId = (options?.clientMessageId ?? generateClientMessageId()).toLowerCase()
-        const mentions = normalizeMentions(options?.mentions)
-
-        const outboxItem: LocalOutboxRecord = {
-          clientMessageId,
-          roomId,
-          memberEpoch,
-          kind: finalKind,
-          bodyJson: JSON.stringify({ attachmentId: uploaded.attachmentId }),
-          mentionsJson: mentions.length > 0 ? JSON.stringify(mentions) : null,
-          inReplyTo: options?.inReplyTo?.trim() || null,
-          status: 'SENDING',
-          errorCode: null,
-          createdAt: Date.now()
-        }
-
-        return await executeOutboxSend(outboxItem, epoch)
-      } finally {
-        options?.signal?.removeEventListener('abort', onExternalAbort)
-        uploadAbortControllers.delete(uploadId)
-        if (inFlightUploads.value[uploadId]) {
-          const next = { ...inFlightUploads.value }
-          delete next[uploadId]
-          inFlightUploads.value = next
-        }
-      }
+      return await sendComposedMessage(roomId, {
+        files: [file],
+        inReplyTo: options?.inReplyTo,
+        mentions: options?.mentions,
+        clientMessageId: options?.clientMessageId,
+        signal: options?.signal
+      })
     }
 
     const setPendingReply = (roomId: string, item: V2TimelineItem | null) => {
@@ -2657,6 +2748,7 @@ export const useV2ChatStore = defineStore(
       findDirectRoomByPeer,
       syncDirectRoomRemark,
       sendTextMessage,
+      sendComposedMessage,
       sendAttachmentMessage,
       cancelUpload,
       cancelRoomUploads,

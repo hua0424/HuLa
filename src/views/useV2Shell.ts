@@ -31,6 +31,7 @@ export function useV2Shell() {
   const activeTab = ref<V2ShellTab>('chat')
   const initializing = ref(!sessionStore.isAuthenticated)
   const sendError = ref<string | null>(null)
+  const sendingComposed = ref(false)
   const cancelError = ref<string | null>(null)
   const cancellingKeys = ref<Record<string, boolean>>({})
   const creatingGroup = ref(false)
@@ -111,6 +112,7 @@ export function useV2Shell() {
     () => sessionStore.sessionEpoch,
     () => {
       sendError.value = null
+      sendingComposed.value = false
       cancelError.value = null
       cancellingKeys.value = {}
       creatingGroup.value = false
@@ -340,6 +342,40 @@ export function useV2Shell() {
     }
   }
 
+  const handleSendComposed = async (payload: {
+    text: string
+    files: PickedFile[]
+    inReplyTo?: string | null
+    mentions?: string[]
+    onSuccess?: () => void
+    onError?: (message: string) => void
+  }) => {
+    if (!chatStore.activeRoomId || sendingComposed.value) return
+    sendingComposed.value = true
+    sendError.value = null
+    try {
+      await chatStore.sendComposedMessage(chatStore.activeRoomId, {
+        text: payload.text,
+        files: payload.files,
+        inReplyTo: payload.inReplyTo,
+        mentions: payload.mentions
+      })
+      payload.onSuccess?.()
+    } catch (error) {
+      if (error instanceof SessionEpochStaleError) return
+      if (error instanceof Error && error.name === 'AbortError') {
+        payload.onError?.('')
+        return
+      }
+      syncRoomsIfUserMutedError(error)
+      const msg = formatSendError(error)
+      sendError.value = msg
+      payload.onError?.(msg)
+    } finally {
+      sendingComposed.value = false
+    }
+  }
+
   const handleUploadFile = async (payload: {
     file: PickedFile
     kind?: 'IMAGE' | 'FILE'
@@ -416,6 +452,7 @@ export function useV2Shell() {
     activeTab,
     initializing,
     sendError,
+    sendingComposed,
     cancelError,
     cancellingKeys,
     creatingGroup,
@@ -439,6 +476,7 @@ export function useV2Shell() {
     handleStartDirect,
     handleCreateGroup,
     handleSend,
+    handleSendComposed,
     handleRefreshTask,
     handleCancelTask,
     handleUploadFile,

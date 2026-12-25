@@ -509,7 +509,7 @@ describe('v2/platform/native ports bridge', () => {
     expect(sessionEpoch.current).toBe(2)
   })
 
-  it('tauriFilePort enforces 1..50MiB bounds, forwards expectedSha256/transferId, cancels on AbortSignal, and maps 410/404/503', async () => {
+  it('tauriFilePort enforces 1..50MiB bounds, uses v2_upload_presigned_put, omits expectedSha256, cancels on AbortSignal, and maps 410/404/503', async () => {
     const { bridge, invoke } = createFakeBridge()
     const sessionEpoch = new SessionEpochController()
     const epoch1 = sessionEpoch.bump('login')
@@ -525,8 +525,7 @@ describe('v2/platform/native ports bridge', () => {
 
     // 0 B / > 50 MiB 直接在前端拦截
     await expect(
-      filePort.uploadRoomAttachment({
-        roomId: 'r1',
+      filePort.uploadPresignedAttachment({
         file: {
           id: 'f0',
           name: 'empty.bin',
@@ -534,13 +533,14 @@ describe('v2/platform/native ports bridge', () => {
           byteSize: 0,
           nativePath: 'C:/a.bin'
         },
+        uploadUrl: 'https://oss.example.test/staging/att_0',
+        uploadHeaders: { 'Content-Type': 'application/octet-stream' },
         sessionEpoch: epoch1
       })
     ).rejects.toMatchObject({ status: 400, code: 'INVALID_ARGUMENT' })
 
     await expect(
-      filePort.uploadRoomAttachment({
-        roomId: 'r1',
+      filePort.uploadPresignedAttachment({
         file: {
           id: 'fbig',
           name: 'big.bin',
@@ -548,18 +548,19 @@ describe('v2/platform/native ports bridge', () => {
           byteSize: 52_428_801,
           nativePath: 'C:/big.bin'
         },
+        uploadUrl: 'https://oss.example.test/staging/att_big',
+        uploadHeaders: { 'Content-Type': 'application/octet-stream' },
         sessionEpoch: epoch1
       })
     ).rejects.toMatchObject({ status: 413, code: 'ATTACHMENT_TOO_LARGE' })
 
-    // 下载 410 / 404 / 503 映射并透传 expectedSha256 + transferId
+    // 下载 410 / 404 / 503 映射并透传 transferId（不再透传 expectedSha256）
     invoke.mockResolvedValueOnce({
       status: 410,
       requestId: 'req-410',
       localPath: null,
       relPath: null,
       byteSize: 0,
-      sha256: null,
       errorBody: JSON.stringify({ requestId: 'req-410', error: { code: 'ATTACHMENT_EXPIRED', message: 'expired' } })
     })
     await expect(
@@ -568,20 +569,19 @@ describe('v2/platform/native ports bridge', () => {
         roomId: 'r1',
         fileName: 'pic.png',
         contentType: 'image/png',
-        expectedSha256: 'a'.repeat(64),
         sessionEpoch: epoch1
       })
     ).rejects.toMatchObject({ status: 410, code: 'ATTACHMENT_EXPIRED' })
 
     const dlCall = invoke.mock.calls.find(([cmd]) => cmd === 'v2_download_attachment')
-    expect(dlCall?.[1]?.input?.expectedSha256).toBe('a'.repeat(64))
+    expect('expectedSha256' in (dlCall?.[1]?.input ?? {})).toBe(false)
     expect(typeof dlCall?.[1]?.input?.transferId).toBe('string')
 
-    // AbortSignal 中断上传触发 v2_cancel_transfer
+    // AbortSignal 中断上传触发 v2_cancel_transfer（调用 v2_upload_presigned_put）
     const ctrl = new AbortController()
     let rejectUpload!: (err: Error) => void
     invoke.mockImplementation((cmd: string) => {
-      if (cmd === 'v2_upload_multipart') {
+      if (cmd === 'v2_upload_presigned_put') {
         return new Promise((_res, rej) => {
           rejectUpload = rej
         })
@@ -593,9 +593,10 @@ describe('v2/platform/native ports bridge', () => {
       return Promise.resolve(null)
     })
 
-    const uploadPromise = filePort.uploadRoomAttachment({
-      roomId: 'r1',
+    const uploadPromise = filePort.uploadPresignedAttachment({
       file: { id: 'f1', name: 'doc.pdf', mimeType: 'application/pdf', byteSize: 1024, nativePath: 'C:/doc.pdf' },
+      uploadUrl: 'https://oss.example.test/staging/att_1',
+      uploadHeaders: { 'Content-Type': 'application/pdf' },
       sessionEpoch: epoch1,
       signal: ctrl.signal
     })
@@ -604,7 +605,7 @@ describe('v2/platform/native ports bridge', () => {
     expect(invoke.mock.calls.some(([cmd]) => cmd === 'v2_cancel_transfer')).toBe(true)
   })
 
-  it('P1-3 TS: aborting during await bridge.listen prevents v2_upload_multipart invoke and cleanly throws AbortError', async () => {
+  it('P1-3 TS: aborting during await bridge.listen prevents v2_upload_presigned_put invoke and cleanly throws AbortError', async () => {
     const invoke = vi.fn(async (_cmd: string, _args?: Record<string, unknown>) => null)
     let resolveListen!: (unlisten: () => void) => void
     const unlistenSpy = vi.fn()
@@ -630,8 +631,7 @@ describe('v2/platform/native ports bridge', () => {
     })
 
     const ctrl = new AbortController()
-    const uploadPromise = filePort.uploadRoomAttachment({
-      roomId: 'r1',
+    const uploadPromise = filePort.uploadPresignedAttachment({
       file: {
         id: 'f_race',
         name: 'race.bin',
@@ -639,6 +639,8 @@ describe('v2/platform/native ports bridge', () => {
         byteSize: 2048,
         nativePath: 'C:/race.bin'
       },
+      uploadUrl: 'https://oss.example.test/staging/att_race',
+      uploadHeaders: { 'Content-Type': 'application/octet-stream' },
       sessionEpoch: epoch1,
       signal: ctrl.signal,
       onProgress: () => {}
@@ -650,7 +652,7 @@ describe('v2/platform/native ports bridge', () => {
     resolveListen(unlistenSpy)
 
     await expect(uploadPromise).rejects.toMatchObject({ name: 'AbortError' })
-    expect(invoke.mock.calls.some(([cmd]) => cmd === 'v2_upload_multipart')).toBe(false)
+    expect(invoke.mock.calls.some(([cmd]) => cmd === 'v2_upload_presigned_put')).toBe(false)
     expect(invoke.mock.calls.some(([cmd]) => cmd === 'v2_cancel_transfer')).toBe(true)
     expect(unlistenSpy).toHaveBeenCalledTimes(1)
 

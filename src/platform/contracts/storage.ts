@@ -1,7 +1,7 @@
 import type { AccountType } from '@/platform/contracts/auth'
 
 export type RoomType = 'DIRECT' | 'GROUP'
-export type MessageKind = 'TEXT' | 'IMAGE' | 'FILE'
+export type MessageKind = 'TEXT' | 'IMAGE' | 'FILE' | 'MIXED'
 export type OutboxStatus = 'SENDING' | 'FAILED'
 export type LocalRoomMemberRole = 'OWNER' | 'ADMIN' | 'MEMBER' | 'BOT' | (string & {})
 
