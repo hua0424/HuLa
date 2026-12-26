@@ -165,6 +165,23 @@
                   {{ formatQuotedMessage(item.inReplyTo) }}
                 </div>
 
+                <!-- 群 @mentions 展示 -->
+                <div
+                  v-if="getMentionEntries(item).length > 0"
+                  class="flex flex-wrap gap-4px mt-6px"
+                  :data-testid="`v2-msg-mentions-${item.messageId ?? item.clientMessageId}`">
+                  <span
+                    v-for="mention in getMentionEntries(item)"
+                    :key="mention.userId"
+                    class="px-6px py-1px rounded-4px text-12px"
+                    :class="mentionPillClass(mention.isMe)"
+                    :data-testid="`v2-msg-mention-${item.messageId ?? item.clientMessageId}-${mention.userId}`"
+                    :data-mention-self="mention.isMe ? 'true' : undefined"
+                    :aria-label="mention.isMe ? `提及了我 @${mention.label}` : undefined">
+                    @{{ mention.label }}
+                  </span>
+                </div>
+
                 <!-- 共用多块消息体（正文在上 -> FULL_TEXT 展开条 -> 图片网格 -> 文件卡片） -->
                 <V2MessageBody
                   class="mt-8px"
@@ -296,14 +313,18 @@
 
               <!-- 群 @mentions 展示 -->
               <div
-                v-if="item.mentions.length > 0"
+                v-if="getMentionEntries(item).length > 0"
                 class="flex flex-wrap gap-4px mt-6px"
                 :data-testid="`v2-msg-mentions-${item.messageId ?? item.clientMessageId}`">
                 <span
-                  v-for="uid in item.mentions"
-                  :key="uid"
-                  class="px-6px py-1px rounded-4px bg-v2-active text-v2-ai-ink text-12px font-500">
-                  @{{ resolveSenderLabel(uid) }}
+                  v-for="mention in getMentionEntries(item)"
+                  :key="mention.userId"
+                  class="px-6px py-1px rounded-4px text-12px"
+                  :class="mentionPillClass(mention.isMe)"
+                  :data-testid="`v2-msg-mention-${item.messageId ?? item.clientMessageId}-${mention.userId}`"
+                  :data-mention-self="mention.isMe ? 'true' : undefined"
+                  :aria-label="mention.isMe ? `提及了我 @${mention.label}` : undefined">
+                  @{{ mention.label }}
                 </span>
               </div>
 
@@ -1141,6 +1162,29 @@ const resolveSenderLabel = (userId: string): string => {
     return '我'
   }
   return userId
+}
+
+interface MentionBadgeEntry {
+  userId: string
+  label: string
+  isMe: boolean
+}
+
+const getMentionEntries = (item: V2TimelineItem): MentionBadgeEntry[] => {
+  const mentions = normalizeMentions(item.mentions)
+  if (mentions.length === 0) return []
+  return mentions.map((userId) => ({
+    userId,
+    label: resolveSenderLabel(userId),
+    isMe: Boolean(props.currentUserId && userId === props.currentUserId)
+  }))
+}
+
+const mentionPillClass = (isMe: boolean): string => {
+  if (isMe) {
+    return 'bg-v2-warn-bg text-v2-warn border border-solid border-v2-warn-border font-600'
+  }
+  return 'bg-v2-active text-v2-ai-ink font-500'
 }
 
 const apiBaseUrl = computed(() => {
