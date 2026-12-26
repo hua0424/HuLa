@@ -58,6 +58,7 @@ export interface CreateTauriFilePortOptions {
   sessionEpoch: SessionEpochController
   storage: StoragePort
   bridge?: NativeBridge
+  fetchImpl?: typeof fetch
 }
 
 function guessMimeFromName(fileName: string): string {
@@ -80,6 +81,7 @@ function extractFileName(pathOrUri: string): string {
 
 export function createTauriFilePort(options: CreateTauriFilePortOptions): FilePort {
   const bridge = options.bridge ?? defaultNativeBridge
+  const fetchFn: typeof fetch = options.fetchImpl ?? ((...args) => globalThis.fetch(...args))
   const resolveBase = () => (typeof options.apiBaseUrl === 'function' ? options.apiBaseUrl() : options.apiBaseUrl)
 
   const stageAndroidContentUriIfNeeded = async (
@@ -345,6 +347,69 @@ export function createTauriFilePort(options: CreateTauriFilePortOptions): FilePo
         options.sessionEpoch.assertCurrent(params.sessionEpoch, 'tauriFile.resolveAttachmentPreviewUrl.onError')
         if (params.signal?.aborted) {
           throw createAbortError('下载已取消')
+        }
+        throw normalizeNativeError(error, params.sessionEpoch, options.sessionEpoch.current)
+      } finally {
+        params.signal?.removeEventListener('abort', onAbort)
+      }
+    },
+
+    async readAttachmentText(params): Promise<string> {
+      options.sessionEpoch.assertCurrent(params.sessionEpoch, 'tauriFile.readAttachmentText')
+      if (params.signal?.aborted) {
+        throw createAbortError('加载已取消')
+      }
+      const transferId = generateRequestId()
+      const onAbort = () => {
+        void bridge.invoke('v2_cancel_transfer', { transferId }).catch(() => {})
+      }
+      params.signal?.addEventListener('abort', onAbort, { once: true })
+      try {
+        // #625：零 Rust 变更，复用既有 v2_download_attachment 落盘后通过 asset:// 读取 UTF-8 全文
+        const out = await bridge.invoke<NativeDownloadOutput>('v2_download_attachment', {
+          input: {
+            url: resolveV2ApiUrl(
+              resolveBase(),
+              `/api/v2/attachments/${encodeURIComponent(params.attachmentId)}/content`
+            ),
+            attachmentId: params.attachmentId,
+            roomId: params.roomId,
+            fileName: params.fileName,
+            contentType: params.contentType,
+            expiresAt: params.expiresAt ?? null,
+            transferId,
+            sessionEpoch: params.sessionEpoch
+          }
+        })
+        options.sessionEpoch.assertCurrent(params.sessionEpoch, 'tauriFile.readAttachmentText.afterDownload')
+        if (params.signal?.aborted) {
+          throw createAbortError('加载已取消')
+        }
+        if (out.status >= 400 || !out.localPath) {
+          throw parseV2ErrorBody(out.status, out.errorBody ?? '', out.requestId)
+        }
+        const scopedSignal = options.sessionEpoch.createScopedSignal(params.sessionEpoch, params.signal)
+        const resp = await fetchFn(convertFileSrc(out.localPath), { signal: scopedSignal })
+        options.sessionEpoch.assertCurrent(params.sessionEpoch, 'tauriFile.readAttachmentText.afterAssetFetch')
+        if (params.signal?.aborted) {
+          throw createAbortError('加载已取消')
+        }
+        if (!resp.ok) {
+          throw new Error(`读取本地附件文本失败 (HTTP ${resp.status})`)
+        }
+        const text = await resp.text()
+        options.sessionEpoch.assertCurrent(params.sessionEpoch, 'tauriFile.readAttachmentText.afterRead')
+        if (params.signal?.aborted) {
+          throw createAbortError('加载已取消')
+        }
+        return text
+      } catch (error) {
+        if (error instanceof SessionEpochStaleError) {
+          throw error
+        }
+        options.sessionEpoch.assertCurrent(params.sessionEpoch, 'tauriFile.readAttachmentText.onError')
+        if (params.signal?.aborted) {
+          throw createAbortError('加载已取消')
         }
         throw normalizeNativeError(error, params.sessionEpoch, options.sessionEpoch.current)
       } finally {

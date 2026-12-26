@@ -1,6 +1,7 @@
 import DOMPurify from 'dompurify'
 
 export const BOT_MAX_INLINE_TEXT_BYTES = 262_144
+export const BOT_FULL_TEXT_EXPAND_MAX_BYTES = 2 * 1024 * 1024
 
 const MAX_LINK_URL_CHARS = 2048
 const MAX_TABLE_COLUMNS = 64
@@ -744,8 +745,8 @@ function isParagraphInterruptor(lines: string[], idx: number): boolean {
   return false
 }
 
-function markdownToUnsafeHtml(markdown: string): string {
-  const normalized = clampUtf8Text(markdown, BOT_MAX_INLINE_TEXT_BYTES).replace(/\r\n?/g, '\n')
+function markdownToUnsafeHtml(markdown: string, maxBytes: number = BOT_MAX_INLINE_TEXT_BYTES): string {
+  const normalized = clampUtf8Text(markdown, maxBytes).replace(/\r\n?/g, '\n')
   const lines = normalized.split('\n')
   const out: string[] = []
   let i = 0
@@ -870,15 +871,18 @@ function markdownToUnsafeHtml(markdown: string): string {
 }
 
 /**
- * 将 Bot 最终 INLINE 回复（<=256 KiB）安全渲染为净化后的 HTML：
+ * 将 Bot 回复安全渲染为净化后的 HTML：
+ * - 默认上限为 BOT_MAX_INLINE_TEXT_BYTES (256 KiB)，用于常规内联 Bot 气泡；
+ * - 展开 FULL_TEXT .md 回复时可显式传入 BOT_FULL_TEXT_EXPAND_MAX_BYTES (2 MiB)。
  * 1) 块级与行内循环严格单调前进且 O(n) 线性复杂度；
  * 2) 先分词保护行内代码与行内链接（白名单 http/https/mailto），避免强调规则损坏标签与 URL；
  * 3) 所有纯文本先转义 HTML 实体，禁止执行原生 HTML；
  * 4) 最终结果强制经 DOMPurify 严格净化。
  */
-export function renderSafeBotMarkdown(text: string): string {
+export function renderSafeBotMarkdown(text: string, maxBytes: number = BOT_MAX_INLINE_TEXT_BYTES): string {
   if (typeof text !== 'string' || !text) return ''
-  const html = markdownToUnsafeHtml(text)
+  const effectiveMaxBytes = Number.isFinite(maxBytes) && maxBytes > 0 ? Math.floor(maxBytes) : BOT_MAX_INLINE_TEXT_BYTES
+  const html = markdownToUnsafeHtml(text, effectiveMaxBytes)
   return DOMPurify.sanitize(html, {
     ALLOWED_TAGS: ALLOWED_MD_TAGS,
     ALLOWED_ATTR: ALLOWED_MD_ATTRS,

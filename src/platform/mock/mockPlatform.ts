@@ -425,6 +425,16 @@ export function createMockPlatform(options: MockPlatformOptions = {}): MockPlatf
       return { url, localCached: true }
     },
 
+    async readAttachmentText(params): Promise<string> {
+      sessionEpoch.assertCurrent(params.sessionEpoch, 'file.readAttachmentText')
+      if (params.signal?.aborted) {
+        const err = new Error('加载已取消')
+        err.name = 'AbortError'
+        throw err
+      }
+      return `# ${params.fileName}\n\nMock full text for ${params.attachmentId}`
+    },
+
     async openOrSaveAttachment(attachmentId: string, epoch: number): Promise<void> {
       sessionEpoch.assertCurrent(epoch, 'file.openOrSaveAttachment')
       openedAttachments.push(attachmentId)

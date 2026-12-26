@@ -165,7 +165,7 @@
                   {{ formatQuotedMessage(item.inReplyTo) }}
                 </div>
 
-                <!-- 共用多块消息体（正文在上 -> 图片网格 -> 文件卡片） -->
+                <!-- 共用多块消息体（正文在上 -> FULL_TEXT 展开条 -> 图片网格 -> 文件卡片） -->
                 <V2MessageBody
                   class="mt-8px"
                   :item="item"
@@ -175,11 +175,15 @@
                   :attachment-preview-by-id="attachmentPreviewById"
                   :attachment-error-by-id="attachmentErrorById"
                   :loading-attachments="loadingAttachments"
+                  :full-text-state-by-id="fullTextStateById"
                   @copy-text="handleCopyText"
                   @load-image="loadAttachmentPreview"
                   @open-image="openImageAttachment"
                   @download-file="downloadFileAttachment"
-                  @cancel-attachment="cancelAttachmentDownload" />
+                  @cancel-attachment="cancelAttachmentDownload"
+                  @expand-full-text="expandFullText"
+                  @collapse-full-text="collapseFullText"
+                  @cancel-full-text="cancelFullTextLoad" />
 
                 <!-- AI 卡片底部操作条：复制全文 / 引用回复 / 继续追问 -->
                 <div v-if="item.status === 'SENT'" class="mt-12px flex items-center gap-8px flex-wrap">
@@ -744,7 +748,10 @@ import { copyTextToClipboard } from '@/core/clipboard'
 import { getV2CoreContext } from '@/core/context'
 import { deriveCurrentUserMuteState, formatMuteUntilLabel, resolveMyGroupRole } from '@/core/groupPermissions'
 import { createImeComposerGuard } from '@/core/ime'
+import { BOT_FULL_TEXT_EXPAND_MAX_BYTES } from '@/core/markdown'
 import {
+  FULL_TEXT_ATTACHMENT_ROLE,
+  type FullTextViewState,
   isSupportedImageMime,
   MAX_ATTACHMENTS_PER_MESSAGE,
   type MixedAttachmentItem,
@@ -856,6 +863,10 @@ const attachmentErrorById = ref<Record<string, { code: string; message: string; 
 const loadingAttachments = ref<Record<string, boolean>>({})
 const attachmentAbortControllers = new Map<string, AbortController>()
 const inFlightPreviewPromises = new Map<string, Promise<void>>()
+// #625：FULL_TEXT 展开全文严格仅存在当前房间组件内存中，切房/卸载/切号即中止并清空
+const fullTextStateById = ref<Record<string, FullTextViewState>>({})
+const fullTextAbortControllers = new Map<string, AbortController>()
+const inFlightFullTextPromises = new Map<string, Promise<void>>()
 let unsubEpochChange: (() => void) | null = null
 const liveNowMs = ref(Date.now())
 let taskClockTimer: ReturnType<typeof setInterval> | null = null
@@ -1164,9 +1175,19 @@ const formatMessageTime = (item: V2TimelineItem): string => {
   return `${hh}:${mm}`
 }
 
+// #625：WYSIWYG 同步复制 — 收起态仅复制预览正文，展开态复制已加载的完整 .md 正文，绝不触发异步 fetch
 const getCopyableText = (item: V2TimelineItem): string => {
-  const normalizedText = normalizeMessageBody(item.kind, item.body).text
-  const text = item.kind === 'TEXT' && item.text ? item.text : normalizedText
+  const normalized = normalizeMessageBody(item.kind, item.body)
+  if (item.senderType === 'BOT') {
+    const fullTextAtt = normalized.files.find((file) => file.role === FULL_TEXT_ATTACHMENT_ROLE)
+    if (fullTextAtt) {
+      const state = fullTextStateById.value[fullTextAtt.attachmentId]
+      if (state?.expanded && state.text !== null && state.text.trim().length > 0) {
+        return state.text
+      }
+    }
+  }
+  const text = item.kind === 'TEXT' && item.text ? item.text : normalized.text
   return text.trim().length > 0 ? text : ''
 }
 
@@ -1516,6 +1537,174 @@ const downloadFileAttachment = async (body: MixedAttachmentItem) => {
   }
 }
 
+const classifyFullTextLoadError = (error: unknown): { code: string; message: string; retryable: boolean } => {
+  if (error instanceof V2HttpError) {
+    if (error.status === 410 || error.code === 'ATTACHMENT_EXPIRED') {
+      return { code: 'ATTACHMENT_EXPIRED', message: '完整回复已过期，无法展开，请查看上方预览', retryable: false }
+    }
+    if (error.status === 404 || error.code === 'ATTACHMENT_NOT_FOUND') {
+      return { code: 'ATTACHMENT_NOT_FOUND', message: '完整回复不存在或当前无权访问', retryable: false }
+    }
+    if (error.status === 503 || error.code === 'ATTACHMENT_UNAVAILABLE') {
+      return { code: 'ATTACHMENT_UNAVAILABLE', message: '完整回复加载暂不可用，请稍后重试', retryable: true }
+    }
+    return { code: error.code, message: `${error.code}: ${error.message}`, retryable: true }
+  }
+  return {
+    code: 'FULL_TEXT_LOAD_ERROR',
+    message: error instanceof Error ? error.message : String(error),
+    retryable: true
+  }
+}
+
+const cancelFullTextLoad = (attachmentId: string) => {
+  const ctrl = fullTextAbortControllers.get(attachmentId)
+  if (ctrl) {
+    fullTextAbortControllers.delete(attachmentId)
+    ctrl.abort()
+  }
+  inFlightFullTextPromises.delete(attachmentId)
+  const existing = fullTextStateById.value[attachmentId]
+  if (existing?.loading) {
+    if (existing.text !== null) {
+      fullTextStateById.value = {
+        ...fullTextStateById.value,
+        [attachmentId]: { ...existing, loading: false }
+      }
+    } else {
+      const next = { ...fullTextStateById.value }
+      delete next[attachmentId]
+      fullTextStateById.value = next
+    }
+  }
+}
+
+const collapseFullText = (attachmentId: string) => {
+  const existing = fullTextStateById.value[attachmentId]
+  if (!existing) return
+  fullTextStateById.value = {
+    ...fullTextStateById.value,
+    [attachmentId]: { ...existing, expanded: false }
+  }
+}
+
+const expandFullText = async (body: MixedAttachmentItem): Promise<void> => {
+  if (!props.room) return
+  // #625：> 2 MiB 展开前即拦截，绝不发起网络请求
+  if (body.byteSize > BOT_FULL_TEXT_EXPAND_MAX_BYTES) {
+    return
+  }
+
+  const existingState = fullTextStateById.value[body.attachmentId]
+  if (existingState?.text !== null && existingState?.text !== undefined) {
+    fullTextStateById.value = {
+      ...fullTextStateById.value,
+      [body.attachmentId]: {
+        expanded: true,
+        loading: false,
+        text: existingState.text,
+        error: null
+      }
+    }
+    return
+  }
+
+  const existingPromise = inFlightFullTextPromises.get(body.attachmentId)
+  if (existingPromise) {
+    await existingPromise
+    return
+  }
+
+  let ctx: ReturnType<typeof getV2CoreContext>
+  try {
+    ctx = getV2CoreContext()
+  } catch {
+    return
+  }
+  const epoch = ctx.platform.sessionEpoch.current
+  const roomId = props.room.roomId
+  const ctrl = new AbortController()
+  fullTextAbortControllers.set(body.attachmentId, ctrl)
+  const signal = ctrl.signal
+
+  fullTextStateById.value = {
+    ...fullTextStateById.value,
+    [body.attachmentId]: {
+      expanded: false,
+      loading: true,
+      text: null,
+      error: null
+    }
+  }
+
+  let registered = false
+  let settled = false
+  let run!: Promise<void>
+  run = (async () => {
+    try {
+      const text = await ctx.platform.file.readAttachmentText({
+        attachmentId: body.attachmentId,
+        roomId,
+        fileName: body.fileName,
+        contentType: body.contentType,
+        expiresAt: body.expiresAt,
+        sessionEpoch: epoch,
+        signal
+      })
+      if (signal.aborted || !ctx.platform.sessionEpoch.isCurrent(epoch) || props.room?.roomId !== roomId) return
+      fullTextStateById.value = {
+        ...fullTextStateById.value,
+        [body.attachmentId]: {
+          expanded: true,
+          loading: false,
+          text,
+          error: null
+        }
+      }
+    } catch (error) {
+      if (
+        signal.aborted ||
+        error instanceof SessionEpochStaleError ||
+        (error instanceof Error && error.name === 'AbortError')
+      ) {
+        return
+      }
+      if (!ctx.platform.sessionEpoch.isCurrent(epoch) || props.room?.roomId !== roomId) return
+      fullTextStateById.value = {
+        ...fullTextStateById.value,
+        [body.attachmentId]: {
+          expanded: false,
+          loading: false,
+          text: null,
+          error: classifyFullTextLoadError(error)
+        }
+      }
+    } finally {
+      settled = true
+      const isCurrentRun = registered
+        ? inFlightFullTextPromises.get(body.attachmentId) === run
+        : fullTextAbortControllers.get(body.attachmentId) === ctrl
+      if (inFlightFullTextPromises.get(body.attachmentId) === run) {
+        inFlightFullTextPromises.delete(body.attachmentId)
+      }
+      if (fullTextAbortControllers.get(body.attachmentId) === ctrl) {
+        fullTextAbortControllers.delete(body.attachmentId)
+      }
+      if (isCurrentRun && fullTextStateById.value[body.attachmentId]?.loading) {
+        const next = { ...fullTextStateById.value }
+        delete next[body.attachmentId]
+        fullTextStateById.value = next
+      }
+    }
+  })()
+
+  if (!settled) {
+    registered = true
+    inFlightFullTextPromises.set(body.attachmentId, run)
+  }
+  await run
+}
+
 const abortAndResetPreviews = () => {
   for (const ctrl of attachmentAbortControllers.values()) {
     ctrl.abort()
@@ -1525,6 +1714,12 @@ const abortAndResetPreviews = () => {
   attachmentPreviewById.value = {}
   attachmentErrorById.value = {}
   loadingAttachments.value = {}
+  for (const ctrl of fullTextAbortControllers.values()) {
+    ctrl.abort()
+  }
+  fullTextAbortControllers.clear()
+  inFlightFullTextPromises.clear()
+  fullTextStateById.value = {}
 }
 
 onMounted(() => {

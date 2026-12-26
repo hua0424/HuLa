@@ -3,6 +3,14 @@ import type { MessageKind } from '@/platform/contracts/storage'
 export const MAX_HUMAN_TEXT_CODE_POINTS = 16_384
 export const MAX_HUMAN_TEXT_UTF8_BYTES = 65_536
 export const MAX_ATTACHMENTS_PER_MESSAGE = 5
+export const FULL_TEXT_ATTACHMENT_ROLE = 'FULL_TEXT'
+
+export interface FullTextViewState {
+  expanded: boolean
+  loading: boolean
+  text: string | null
+  error: { code: string; message: string; retryable: boolean } | null
+}
 
 export type AttachmentKind = 'IMAGE' | 'FILE'
 
@@ -252,25 +260,40 @@ export function formatMessagePreviewText(kind: MessageKind, body: unknown): stri
     return '[图片]'
   }
   if (kind === 'FILE') {
-    if (isAttachmentMessageBody(body) && body.fileName) {
-      return `[文件] ${body.fileName}`
+    if (isAttachmentMessageBody(body)) {
+      if (body.role === FULL_TEXT_ATTACHMENT_ROLE) {
+        return body.fileName ? `[全文附件] ${body.fileName}` : '[全文附件]'
+      }
+      if (body.fileName) {
+        return `[文件] ${body.fileName}`
+      }
     }
     return '[文件]'
   }
 
   // MIXED：组合消息统一简写为 [图片×2] 正文摘要 / [图片×1, 文件×1] / [文件×2] 正文摘要
+  // #625：role === 'FULL_TEXT' 附件为 Bot 全文 .md 承载件，不计入 [文件×N] 前缀
   const normalized = normalizeMessageBody('MIXED', body)
   const trimmedText = normalized.text.trim()
   if (normalized.attachments.length > 0) {
+    const regularImages = normalized.images.filter((item) => item.role !== FULL_TEXT_ATTACHMENT_ROLE)
+    const regularFiles = normalized.files.filter((item) => item.role !== FULL_TEXT_ATTACHMENT_ROLE)
+    const fullTextAttachment = normalized.attachments.find((item) => item.role === FULL_TEXT_ATTACHMENT_ROLE)
     const parts: string[] = []
-    if (normalized.images.length > 0) {
-      parts.push(`图片×${normalized.images.length}`)
+    if (regularImages.length > 0) {
+      parts.push(`图片×${regularImages.length}`)
     }
-    if (normalized.files.length > 0) {
-      parts.push(`文件×${normalized.files.length}`)
+    if (regularFiles.length > 0) {
+      parts.push(`文件×${regularFiles.length}`)
     }
-    const prefix = `[${parts.join(', ')}]`
-    return trimmedText ? `${prefix} ${trimmedText}` : prefix
+    if (parts.length > 0) {
+      const prefix = `[${parts.join(', ')}]`
+      return trimmedText ? `${prefix} ${trimmedText}` : prefix
+    }
+    if (trimmedText) {
+      return trimmedText
+    }
+    return fullTextAttachment?.fileName ? `[全文附件] ${fullTextAttachment.fileName}` : '[全文附件]'
   }
 
   const rec = body && typeof body === 'object' ? (body as Record<string, unknown>) : null

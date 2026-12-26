@@ -48,6 +48,16 @@ export interface FilePort {
     sessionEpoch: number
     signal?: AbortSignal
   }): Promise<AttachmentPreviewResult>
+  /** 读取文本类附件（如 Bot FULL_TEXT .md）UTF-8 全文；Web 端零 IDB / 零 ObjectURL / 零非 safelisted 头 */
+  readAttachmentText(params: {
+    attachmentId: string
+    roomId: string
+    fileName: string
+    contentType: string
+    expiresAt?: string | null
+    sessionEpoch: number
+    signal?: AbortSignal
+  }): Promise<string>
   /** Web 端执行 HEAD 预检 + 原生浏览器下载（不碰 IDB）；原生端打开已缓存本地文件 */
   openOrSaveAttachment(attachmentId: string, sessionEpoch: number, signal?: AbortSignal): Promise<void>
   /** H5 释放当前或历史全部受管 ObjectURL；原生端为 no-op */
