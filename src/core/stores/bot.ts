@@ -26,7 +26,6 @@ import {
   type HostRotateSecretResponseDto,
   type HostScanResponseDto,
   type HostSummary,
-  isBotAccount,
   isBotRunningState,
   isBotTerminalState,
   parseChatRunProgressPayload,
@@ -34,7 +33,6 @@ import {
 } from '@/core/types'
 import type { PickedFile } from '@/platform/contracts/file'
 import { SessionEpochStaleError, V2HttpError } from '@/platform/contracts/http'
-import type { LocalMessageRecord } from '@/platform/contracts/storage'
 
 export const HANDOVER_UNCONFIRMED_MS = 5_000
 export const BOT_STATUS_POLL_INTERVAL_MS = 60_000
@@ -664,46 +662,6 @@ export const useV2BotStore = defineStore(
       }
     }
 
-    const clearRunProgressForBotInRoom = (roomId: string, botId: string): void => {
-      const roomEntries = runProgressByRoom.value[roomId]
-      if (!roomEntries) return
-      let changed = false
-      const nextRoom: Record<string, V2RunProgressEntry> = {}
-      for (const [k, entry] of Object.entries(roomEntries)) {
-        if (entry.botId === botId) {
-          changed = true
-        } else {
-          nextRoom[k] = entry
-        }
-      }
-      if (!changed) return
-      if (Object.keys(nextRoom).length === 0) {
-        const nextAll = { ...runProgressByRoom.value }
-        delete nextAll[roomId]
-        runProgressByRoom.value = nextAll
-      } else {
-        runProgressByRoom.value = {
-          ...runProgressByRoom.value,
-          [roomId]: nextRoom
-        }
-      }
-    }
-
-    const clearRunProgressForMessages = (
-      roomId: string,
-      messages: ReadonlyArray<Pick<LocalMessageRecord, 'senderId' | 'senderType' | 'inReplyTo'>>
-    ): void => {
-      if (!runProgressByRoom.value[roomId] || messages.length === 0) return
-      for (const msg of messages) {
-        if (!runProgressByRoom.value[roomId]) break
-        if (msg.inReplyTo) {
-          clearRunProgressEntry(roomId, msg.inReplyTo, msg.senderId)
-        } else if (isBotAccount({ id: msg.senderId, accountType: msg.senderType })) {
-          clearRunProgressForBotInRoom(roomId, msg.senderId)
-        }
-      }
-    }
-
     const clearAllRunProgress = (): void => {
       if (Object.keys(runProgressByRoom.value).length > 0) {
         runProgressByRoom.value = {}
@@ -722,12 +680,6 @@ export const useV2BotStore = defineStore(
       }
       const existingTask = tasksByRoom.value[payload.roomId]?.[innerKey]
       if (existingTask && isProgressTerminalState(existingTask.state)) {
-        return
-      }
-      const existingFormalReply = (useV2ChatStore().messagesByRoom[payload.roomId] ?? []).some(
-        (m) => m.senderId === payload.botId && m.inReplyTo === payload.triggerMessageId
-      )
-      if (existingFormalReply) {
         return
       }
 
@@ -953,7 +905,7 @@ export const useV2BotStore = defineStore(
       }
 
       if (isProgressTerminalState(nextEntry.state)) {
-        removeBusyEntry(roomId, key, nextEntry.version)
+        removeBusyEntry(roomId, key, nextEntry.version || '1')
         clearRunProgressEntry(roomId, nextEntry.messageId, nextEntry.targetBotId)
       } else if (isBotRunningState(nextEntry.state) && !nextEntry.temporarilyPaused) {
         upsertBusyEntry(roomId, memberEpoch, nextEntry.messageId, nextEntry.targetBotId, nextEntry.version)
@@ -2470,7 +2422,6 @@ export const useV2BotStore = defineStore(
       handleTaskUpdatedFrame,
       handleRunStatusFrame,
       handleRunProgressFrame,
-      clearRunProgressForMessages,
       clearAllRunProgress,
       syncRoomTaskStatuses,
       calibrateRoomPendingTasks,

@@ -305,7 +305,7 @@ describe('v2 #607 seq gap compatibility, chat.run.progress temporary bubble & HT
     ])
     expect(botStore.getRunProgressForRoom('rm_group_02')).toHaveLength(1)
 
-    // Destroying bot_alpha via formal chat.message keeps bot_beta and rm_group_02 untouched
+    // #628: Proactive/formal Bot chat.message does NOT clear run.progress; terminal chat.run.status(DONE) destroys only bot_alpha
     platform.controls.simulateIncomingFrame({
       v: 2,
       type: 'chat.message',
@@ -320,11 +320,26 @@ describe('v2 #607 seq gap compatibility, chat.run.progress temporary bubble & HT
     })
     await flushPromises()
 
+    expect(botStore.getRunProgressForRoom('rm_group_01').map((e) => e.botId)).toEqual(['bot_alpha', 'bot_beta'])
+
+    platform.controls.simulateIncomingFrame({
+      v: 2,
+      type: 'chat.run.status',
+      payload: {
+        roomId: 'rm_group_01',
+        memberEpoch: '1',
+        messageId: 'msg_trigger_1',
+        targetBotId: 'bot_alpha',
+        state: 'DONE',
+        version: '2'
+      }
+    })
+
     expect(botStore.getRunProgressForRoom('rm_group_01').map((e) => e.botId)).toEqual(['bot_beta'])
     expect(botStore.getRunProgressForRoom('rm_group_02').map((e) => e.botId)).toEqual(['bot_alpha'])
   })
 
-  it('3) destroys temporary progress on formal chat.message, terminal task/run events, history resync, disconnect/reconnect, logout, and account switch', async () => {
+  it('3) preserves temporary progress across chat.message / history page and destroys on terminal task/run events, disconnect/reconnect, logout, and account switch', async () => {
     const { platform, sessionStore, chatStore, botStore } = await setupLoggedInAlice()
 
     // 3a) Terminal chat.task.updated (FAILED / NO_REPLY / CANCELLED / TIMED_OUT) destroys bubble and blocks late progress
@@ -418,7 +433,8 @@ describe('v2 #607 seq gap compatibility, chat.run.progress temporary bubble & HT
     })
     expect(botStore.getRunProgressForRoom('rm_group_01')).toHaveLength(0)
 
-    // 3c) Formal reply loaded via history page destroys temporary bubble (including fallback without inReplyTo)
+    // 3c) #628: Proactive/formal Bot chat.message (via history page or WS) does NOT clear/block run.progress;
+    // terminal chat.task.updated / chat.run.status(DONE) clears run.progress and blocks late frames via doneVersionByRoom
     platform.controls.simulateIncomingFrame({
       v: 2,
       type: 'chat.run.progress',
@@ -427,7 +443,7 @@ describe('v2 #607 seq gap compatibility, chat.run.progress temporary bubble & HT
         triggerMessageId: 'msg_t_hist',
         botId: 'bot_gamma',
         chunkSeq: 1,
-        text: 'Before history backfill'
+        text: 'Before proactive history backfill'
       }
     })
     platform.controls.setHttpHandler(async (req) => {
@@ -439,7 +455,7 @@ describe('v2 #607 seq gap compatibility, chat.run.progress temporary bubble & HT
           roomLastSeq: '12',
           readSeq: '10',
           messages: [
-            makeServerMessage('rm_group_01', 12, 'bot_gamma', 'Backfilled formal reply', {
+            makeServerMessage('rm_group_01', 12, 'bot_gamma', 'Backfilled proactive/formal reply', {
               messageId: 'm_gamma_12',
               inReplyTo: 'msg_t_hist'
             })
@@ -456,6 +472,56 @@ describe('v2 #607 seq gap compatibility, chat.run.progress temporary bubble & HT
       return {}
     })
     await chatStore.loadRoomMessagesPage('rm_group_01', { limit: 50 })
+    expect(botStore.getRunProgressForRoom('rm_group_01')).toHaveLength(1)
+
+    // Subsequent chat.run.progress is NOT blocked by the loaded Bot message
+    platform.controls.simulateIncomingFrame({
+      v: 2,
+      type: 'chat.run.progress',
+      payload: {
+        roomId: 'rm_group_01',
+        triggerMessageId: 'msg_t_hist',
+        botId: 'bot_gamma',
+        chunkSeq: 2,
+        text: 'Continued after proactive message'
+      }
+    })
+    expect(botStore.getRunProgressForRoom('rm_group_01')[0]).toMatchObject({
+      chunkSeq: 2,
+      text: 'Continued after proactive message'
+    })
+
+    // Terminal chat.task.updated clears run.progress and records doneVersionByRoom to block late out-of-order frames
+    platform.controls.simulateIncomingFrame({
+      v: 2,
+      type: 'chat.task.updated',
+      payload: {
+        roomId: 'rm_group_01',
+        memberEpoch: '1',
+        messageId: 'msg_t_hist',
+        task: {
+          deliveryId: 'dlv_hist',
+          messageId: 'msg_t_hist',
+          targetBotId: 'bot_gamma',
+          state: 'COMPLETED',
+          version: '2',
+          replyMessageId: 'm_gamma_12'
+        }
+      }
+    })
+    expect(botStore.getRunProgressForRoom('rm_group_01')).toHaveLength(0)
+
+    platform.controls.simulateIncomingFrame({
+      v: 2,
+      type: 'chat.run.progress',
+      payload: {
+        roomId: 'rm_group_01',
+        triggerMessageId: 'msg_t_hist',
+        botId: 'bot_gamma',
+        chunkSeq: 3,
+        text: 'Late chunk after COMPLETED'
+      }
+    })
     expect(botStore.getRunProgressForRoom('rm_group_01')).toHaveLength(0)
 
     // 3d) WS disconnect / reconnect (ws.ready resync) clears stale entries; next 2.5s tick repopulates
