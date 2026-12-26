@@ -977,6 +977,92 @@ export function createWebFilePort(options: CreateWebFilePortOptions): FilePort {
       return { url: resolved.url, localCached: resolved.localCached }
     },
 
+    async readAttachmentText(params): Promise<string> {
+      options.sessionEpoch.assertCurrent(params.sessionEpoch, 'webFile.readAttachmentText')
+      if (params.signal?.aborted) {
+        throw createAbortError('加载已取消')
+      }
+
+      const contentUrl = resolveV2ApiUrl(
+        apiBaseUrl,
+        `/api/v2/attachments/${encodeURIComponent(params.attachmentId)}/content`
+      )
+      const scopedSignal = options.sessionEpoch.createScopedSignal(params.sessionEpoch, params.signal)
+
+      // #625：严禁写 IDB、严禁创建 ObjectURL、严禁附加非 CORS-safelisted 请求头，确保跨源 302 到 OSS 零预检
+      let resp: Response
+      try {
+        resp = await fetchFn(contentUrl, {
+          method: 'GET',
+          credentials: 'same-origin',
+          cache: 'no-store',
+          signal: scopedSignal
+        })
+      } catch (error) {
+        if (!options.sessionEpoch.isCurrent(params.sessionEpoch)) {
+          throw new SessionEpochStaleError(
+            params.sessionEpoch,
+            options.sessionEpoch.current,
+            'webFile.readAttachmentTextAborted'
+          )
+        }
+        if (params.signal?.aborted) {
+          throw createAbortError('加载已取消')
+        }
+        throw error
+      }
+
+      options.sessionEpoch.assertCurrent(params.sessionEpoch, 'webFile.readAttachmentText.afterFetch')
+      if (params.signal?.aborted) {
+        void resp.body?.cancel?.().catch(() => {})
+        throw createAbortError('加载已取消')
+      }
+
+      if (resp.status >= 400) {
+        const errText = await raceWithSignal(resp.text(), scopedSignal, params.sessionEpoch, '加载已取消', () => {
+          void resp.body?.cancel?.().catch(() => {})
+        })
+        options.sessionEpoch.assertCurrent(params.sessionEpoch, 'webFile.readAttachmentText.afterErrorBody')
+        if (params.signal?.aborted) {
+          throw createAbortError('加载已取消')
+        }
+        const httpErr = normalizeAttachmentHttpError(
+          resp.status,
+          errText,
+          resp.headers.get('x-request-id') || generateRequestId()
+        )
+        if (resp.status === 401) {
+          options.onUnauthorized?.(httpErr, params.sessionEpoch)
+        }
+        throw httpErr
+      }
+
+      let text: string
+      try {
+        text = await raceWithSignal(resp.text(), scopedSignal, params.sessionEpoch, '加载已取消', () => {
+          void resp.body?.cancel?.().catch(() => {})
+        })
+      } catch (error) {
+        if (!options.sessionEpoch.isCurrent(params.sessionEpoch)) {
+          throw new SessionEpochStaleError(
+            params.sessionEpoch,
+            options.sessionEpoch.current,
+            'webFile.readAttachmentTextDecodeAborted'
+          )
+        }
+        if (params.signal?.aborted) {
+          throw createAbortError('加载已取消')
+        }
+        throw error
+      }
+
+      options.sessionEpoch.assertCurrent(params.sessionEpoch, 'webFile.readAttachmentText.afterText')
+      if (params.signal?.aborted) {
+        throw createAbortError('加载已取消')
+      }
+      return text
+    },
+
     async openOrSaveAttachment(attachmentId: string, sessionEpoch: number, signal?: AbortSignal): Promise<void> {
       options.sessionEpoch.assertCurrent(sessionEpoch, 'webFile.openOrSaveAttachment')
       if (signal?.aborted) {

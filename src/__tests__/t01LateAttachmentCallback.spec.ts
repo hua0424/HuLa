@@ -315,6 +315,7 @@ describe('T01 late attachment callback isolation (TauriFilePort & V2ChatPane)', 
         return deferred.promise
       }),
       openOrSaveAttachment: vi.fn(async () => {}),
+      readAttachmentText: vi.fn(async () => ''),
       revokeAllObjectUrls: vi.fn()
     }
 
@@ -410,6 +411,7 @@ describe('T01 late attachment callback isolation (TauriFilePort & V2ChatPane)', 
         return deferred.promise
       }),
       openOrSaveAttachment: vi.fn(async () => {}),
+      readAttachmentText: vi.fn(async () => ''),
       revokeAllObjectUrls: vi.fn()
     }
 

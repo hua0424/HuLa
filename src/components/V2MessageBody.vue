@@ -37,6 +37,98 @@
       </div>
     </template>
 
+    <!-- 1b. Bot FULL_TEXT .md 原地展开/下载紧凑操作条（严禁弹窗/抽屉，>2 MiB 拦截直链下载） -->
+    <div
+      v-if="fullTextAttachment"
+      class="flex flex-col gap-6px mt-2px pt-6px border-t border-solid border-v2-ai-border/70"
+      :data-testid="`v2-fulltext-bar-${fullTextAttachment.attachmentId}`">
+      <div class="flex items-center gap-8px flex-wrap">
+        <span
+          v-if="isFullTextOversized"
+          class="text-12px text-v2-muted"
+          :data-testid="`v2-fulltext-oversized-${fullTextAttachment.attachmentId}`">
+          正文超过 2 MiB，请下载 .md 查看
+        </span>
+        <button
+          v-else-if="isFullTextExpanded"
+          type="button"
+          class="inline-flex items-center gap-4px px-8px py-4px rounded-6px border border-solid border-v2-ai-border bg-v2-canvas text-12px text-v2-ai-ink hover:border-v2-ai-bar cursor-pointer transition-colors"
+          :data-testid="`v2-fulltext-collapse-${fullTextAttachment.attachmentId}`"
+          aria-label="收起完整回复"
+          @click="$emit('collapse-full-text', fullTextAttachment.attachmentId)">
+          <ChevronUp :size="13" />
+          <span>收起</span>
+        </button>
+        <template v-else>
+          <button
+            type="button"
+            class="inline-flex items-center gap-4px px-8px py-4px rounded-6px border border-solid border-v2-ai-border bg-v2-canvas text-12px text-v2-ai-ink hover:border-v2-ai-bar cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+            :data-testid="`v2-fulltext-expand-${fullTextAttachment.attachmentId}`"
+            aria-label="展开完整回复"
+            :disabled="Boolean(fullTextState?.loading) || fullTextState?.error?.retryable === false"
+            @click="$emit('expand-full-text', fullTextAttachment)">
+            <ChevronDown :size="13" />
+            <span>{{ fullTextState?.loading ? '正在加载完整回复...' : '展开完整回复' }}</span>
+          </button>
+          <button
+            v-if="fullTextState?.loading"
+            type="button"
+            class="px-8px py-4px rounded-6px border border-solid border-v2-border bg-v2-canvas text-11px text-v2-muted cursor-pointer"
+            :data-testid="`v2-fulltext-cancel-${fullTextAttachment.attachmentId}`"
+            aria-label="取消加载完整回复"
+            @click="$emit('cancel-full-text', fullTextAttachment.attachmentId)">
+            取消
+          </button>
+        </template>
+
+        <button
+          type="button"
+          class="inline-flex items-center gap-4px px-8px py-4px rounded-6px border border-solid border-v2-border bg-v2-canvas text-12px text-v2-ink hover:border-v2-accent cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+          :data-testid="`v2-fulltext-download-${fullTextAttachment.attachmentId}`"
+          aria-label="下载完整回复 Markdown 文件"
+          :disabled="
+            loadingAttachments[fullTextAttachment.attachmentId] ||
+            attachmentErrorById[fullTextAttachment.attachmentId]?.retryable === false
+          "
+          @click="$emit('download-file', fullTextAttachment)">
+          <Download :size="12" />
+          <span>{{ loadingAttachments[fullTextAttachment.attachmentId] ? '下载中...' : '下载 .md' }}</span>
+        </button>
+        <button
+          v-if="loadingAttachments[fullTextAttachment.attachmentId]"
+          type="button"
+          class="px-8px py-4px rounded-6px border border-solid border-v2-border bg-v2-canvas text-11px text-v2-muted cursor-pointer"
+          :data-testid="`v2-attachment-cancel-${fullTextAttachment.attachmentId}`"
+          aria-label="取消下载附件"
+          @click="$emit('cancel-attachment', fullTextAttachment.attachmentId)">
+          取消
+        </button>
+        <span class="text-11px text-v2-muted font-v2-mono">
+          {{ formatByteSize(fullTextAttachment.byteSize) }}
+        </span>
+      </div>
+      <div
+        v-if="fullTextState?.error"
+        class="text-12px p-6px rounded-6px bg-#fef2f2 text-v2-danger border border-solid border-#fecaca"
+        :data-testid="`v2-fulltext-error-${fullTextAttachment.attachmentId}`">
+        <span>{{ fullTextState.error.message }}</span>
+        <button
+          v-if="fullTextState.error.retryable"
+          type="button"
+          class="ml-8px px-8px py-2px rounded-4px border border-solid border-current bg-transparent text-11px cursor-pointer"
+          :data-testid="`v2-fulltext-retry-${fullTextAttachment.attachmentId}`"
+          @click="$emit('expand-full-text', fullTextAttachment)">
+          重试
+        </button>
+      </div>
+      <div
+        v-if="attachmentErrorById[fullTextAttachment.attachmentId]"
+        class="text-12px p-6px rounded-6px bg-#fef2f2 text-v2-danger border border-solid border-#fecaca"
+        :data-testid="`v2-attachment-error-${fullTextAttachment.attachmentId}`">
+        {{ attachmentErrorById[fullTextAttachment.attachmentId].message }}
+      </div>
+    </div>
+
     <!-- 2. 图片缩略图网格在中 -->
     <div
       v-if="normalized.images.length > 0"
@@ -96,13 +188,10 @@
       </div>
     </div>
 
-    <!-- 3. 文件卡片列表在下（绝不自动拉取；Web 走 HEAD 预检 + 原生下载不进 IDB） -->
-    <div
-      v-if="normalized.files.length > 0"
-      class="flex flex-col gap-6px"
-      :data-testid="`v2-msg-files-${messageTestKey}`">
+    <!-- 3. 文件卡片列表在下（绝不自动拉取；Web 走 HEAD 预检 + 原生下载不进 IDB；排除 FULL_TEXT 避免重复卡片） -->
+    <div v-if="regularFiles.length > 0" class="flex flex-col gap-6px" :data-testid="`v2-msg-files-${messageTestKey}`">
       <div
-        v-for="file in normalized.files"
+        v-for="file in regularFiles"
         :key="file.attachmentId"
         class="p-10px rounded-8px border border-solid border-v2-border flex flex-col gap-6px max-w-360px"
         :class="isBot ? 'bg-v2-canvas' : 'bg-v2-sidebar'"
@@ -166,10 +255,15 @@
 </template>
 
 <script setup lang="ts">
-import { Check, Copy, Download, FileText } from 'lucide-vue-next'
+import { Check, ChevronDown, ChevronUp, Copy, Download, FileText } from 'lucide-vue-next'
 import { computed } from 'vue'
-import { renderSafeBotMarkdown } from '@/core/markdown'
-import { type MixedAttachmentItem, normalizeMessageBody } from '@/core/messageBody'
+import { BOT_FULL_TEXT_EXPAND_MAX_BYTES, BOT_MAX_INLINE_TEXT_BYTES, renderSafeBotMarkdown } from '@/core/markdown'
+import {
+  FULL_TEXT_ATTACHMENT_ROLE,
+  type FullTextViewState,
+  type MixedAttachmentItem,
+  normalizeMessageBody
+} from '@/core/messageBody'
 import type { V2TimelineItem } from '@/core/types'
 
 type BotMarkdownSegment = { type: 'md'; html: string } | { type: 'code'; lang: string; code: string }
@@ -182,6 +276,7 @@ const props = defineProps<{
   attachmentPreviewById: Record<string, { url: string; localCached: boolean }>
   attachmentErrorById: Record<string, { code: string; message: string; retryable: boolean }>
   loadingAttachments: Record<string, boolean>
+  fullTextStateById?: Record<string, FullTextViewState>
 }>()
 
 defineEmits<{
@@ -190,6 +285,9 @@ defineEmits<{
   (e: 'open-image', att: MixedAttachmentItem): void
   (e: 'download-file', att: MixedAttachmentItem): void
   (e: 'cancel-attachment', attachmentId: string): void
+  (e: 'expand-full-text', att: MixedAttachmentItem): void
+  (e: 'collapse-full-text', attachmentId: string): void
+  (e: 'cancel-full-text', attachmentId: string): void
 }>()
 
 const messageTestKey = computed(() => props.item.messageId ?? props.item.clientMessageId ?? props.item.key)
@@ -202,13 +300,43 @@ const normalized = computed(() => {
   return base
 })
 
-const hasVisibleText = computed(() => normalized.value.text.trim().length > 0)
+const fullTextAttachment = computed<MixedAttachmentItem | null>(() => {
+  if (!props.isBot) return null
+  return normalized.value.files.find((file) => file.role === FULL_TEXT_ATTACHMENT_ROLE) ?? null
+})
+
+const regularFiles = computed<MixedAttachmentItem[]>(() => {
+  if (!fullTextAttachment.value) return normalized.value.files
+  return normalized.value.files.filter((file) => file.attachmentId !== fullTextAttachment.value!.attachmentId)
+})
+
+const fullTextState = computed<FullTextViewState | null>(() => {
+  const att = fullTextAttachment.value
+  if (!att) return null
+  return props.fullTextStateById?.[att.attachmentId] ?? null
+})
+
+const isFullTextOversized = computed(() =>
+  Boolean(fullTextAttachment.value && fullTextAttachment.value.byteSize > BOT_FULL_TEXT_EXPAND_MAX_BYTES)
+)
+
+const isFullTextExpanded = computed(() => Boolean(fullTextState.value?.expanded && fullTextState.value.text !== null))
+
+const displayedText = computed(() => {
+  if (isFullTextExpanded.value && fullTextState.value?.text !== null && fullTextState.value?.text !== undefined) {
+    return fullTextState.value.text
+  }
+  return normalized.value.text
+})
+
+const hasVisibleText = computed(() => displayedText.value.trim().length > 0)
 
 const botMarkdownSegments = computed<BotMarkdownSegment[]>(() => {
   if (!props.isBot || !hasVisibleText.value) return []
-  const text = normalized.value.text
+  const text = displayedText.value
+  const maxBytes = isFullTextExpanded.value ? BOT_FULL_TEXT_EXPAND_MAX_BYTES : BOT_MAX_INLINE_TEXT_BYTES
   if (!text.includes('```') && !text.includes('~~~')) {
-    return [{ type: 'md', html: renderSafeBotMarkdown(text) }]
+    return [{ type: 'md', html: renderSafeBotMarkdown(text, maxBytes) }]
   }
   const lines = text.replace(/\r\n?/g, '\n').split('\n')
   const segments: BotMarkdownSegment[] = []
@@ -219,7 +347,7 @@ const botMarkdownSegments = computed<BotMarkdownSegment[]>(() => {
     if (mdBuf.length === 0) return
     const chunk = mdBuf.join('\n')
     mdBuf.length = 0
-    const html = renderSafeBotMarkdown(chunk)
+    const html = renderSafeBotMarkdown(chunk, maxBytes)
     if (html) segments.push({ type: 'md', html })
   }
 
