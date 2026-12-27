@@ -59,7 +59,6 @@
     <div
       v-if="activeTab === 'diagram' && !errorMessage"
       class="v2-mermaid-stage"
-      :style="themeStyle"
       data-testid="v2-mermaid-diagram"
       role="button"
       tabindex="0"
@@ -67,7 +66,14 @@
       @click="handleOpenLightbox"
       @keydown.enter.prevent="handleOpenLightbox">
       <div v-if="loading" class="v2-mermaid-loading">正在渲染图表...</div>
-      <div v-else-if="svgMarkup" class="v2-mermaid-svg-wrap pele" v-html="svgMarkup" />
+      <div v-else-if="svgDataUri" class="v2-mermaid-svg-wrap">
+        <img
+          :src="svgDataUri"
+          :alt="title || 'Mermaid 图表'"
+          class="v2-mermaid-img"
+          draggable="false"
+          data-testid="v2-mermaid-img" />
+      </div>
     </div>
 
     <pre v-else class="v2-md-pre v2-mermaid-source" data-testid="v2-mermaid-source"><code>{{ code }}</code></pre>
@@ -77,7 +83,7 @@
 <script setup lang="ts">
 import { Check, Copy, Maximize2 } from 'lucide-vue-next'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { renderMermaidSvg, resolveMermaidThemeVars } from '@/components/chat-render/engines/mermaidEngine'
+import { renderMermaidSvg, toSvgDataUri } from '@/components/chat-render/engines/mermaidEngine'
 import type { LightboxItem } from '@/components/chat-render/lightboxTypes'
 import { copyTextToClipboard } from '@/core/clipboard'
 
@@ -96,7 +102,7 @@ const copied = ref(false)
 let copiedTimer: ReturnType<typeof setTimeout> | null = null
 let renderSeq = 0
 
-const themeStyle = computed(() => resolveMermaidThemeVars())
+const svgDataUri = computed(() => (svgMarkup.value ? toSvgDataUri(svgMarkup.value) : ''))
 
 const runRender = async () => {
   const seq = (renderSeq += 1)
@@ -279,7 +285,8 @@ onBeforeUnmount(() => {
   min-width: 0;
 }
 
-.v2-mermaid-svg-wrap :deep(svg) {
+.v2-mermaid-img {
+  display: block;
   max-width: 100%;
   height: auto;
 }

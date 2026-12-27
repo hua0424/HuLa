@@ -93,12 +93,15 @@
             class="v2-lightbox-img"
             draggable="false"
             data-testid="v2-lightbox-img" />
-          <div
-            v-else
-            class="v2-lightbox-svg pele"
-            :style="mermaidThemeStyle"
-            data-testid="v2-lightbox-svg"
-            v-html="sanitizedSvgMarkup" />
+          <div v-else class="v2-lightbox-svg" data-testid="v2-lightbox-svg">
+            <img
+              v-if="svgDataUri"
+              :src="svgDataUri"
+              :alt="currentItem.title || 'Mermaid 图表'"
+              class="v2-lightbox-svg-img"
+              draggable="false"
+              data-testid="v2-lightbox-svg-img" />
+          </div>
         </div>
 
         <button
@@ -120,7 +123,7 @@
 import Panzoom, { type PanzoomObject } from '@panzoom/panzoom'
 import { ChevronLeft, ChevronRight, Download, RotateCcw, X, ZoomIn, ZoomOut } from 'lucide-vue-next'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { resolveMermaidThemeVars, sanitizeMermaidSvg } from '@/components/chat-render/engines/mermaidEngine'
+import { sanitizeMermaidSvg, toSvgDataUri } from '@/components/chat-render/engines/mermaidEngine'
 import type { LightboxItem, LightboxState } from '@/components/chat-render/lightboxTypes'
 import { getV2CoreContext } from '@/core/context'
 
@@ -154,11 +157,9 @@ const currentItem = computed<LightboxItem | null>(() => {
   return props.state.items[idx] ?? null
 })
 
-const mermaidThemeStyle = computed(() => resolveMermaidThemeVars())
-
-const sanitizedSvgMarkup = computed(() => {
+const svgDataUri = computed(() => {
   if (!currentItem.value || currentItem.value.kind !== 'svg') return ''
-  return sanitizeMermaidSvg(currentItem.value.svgMarkup)
+  return toSvgDataUri(sanitizeMermaidSvg(currentItem.value.svgMarkup))
 })
 
 const handleWheel = (event: WheelEvent) => {
@@ -505,7 +506,7 @@ onBeforeUnmount(() => {
   overflow: visible;
 }
 
-.v2-lightbox-svg :deep(svg) {
+.v2-lightbox-svg-img {
   display: block;
   max-width: 82vw;
   max-height: 72vh;

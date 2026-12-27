@@ -480,16 +480,47 @@ function runUnifiedPipeline(markdown: string): HastRoot {
 
 interface MarkdownFenceSegment {
   readonly fenced: boolean
+  readonly frontmatter?: boolean
   readonly text: string
+}
+
+function findClosedFrontmatterEndLine(lines: string[]): number {
+  if (lines.length < 2) return -1
+  const firstLine = lines[0]
+  const closePattern = /^---[ \t]*$/.test(firstLine)
+    ? /^---[ \t]*$/
+    : /^\+\+\+[ \t]*$/.test(firstLine)
+      ? /^\+\+\+[ \t]*$/
+      : null
+  if (!closePattern) return -1
+  for (let i = 1; i < lines.length; i += 1) {
+    if (closePattern.test(lines[i])) {
+      return i
+    }
+  }
+  return -1
 }
 
 /**
  * 轻量逐行 CommonMark 代码围栏分段器（0-3 前导空格 + >=3 个 ` 或 ~），
- * 仅用于将围栏外病态 `[` 密度段落与正常代码围栏隔离，不误伤任何合法代码块。
+ * 先跳过行首已闭合的 YAML (`---`) / TOML (`+++`) frontmatter，避免其内部包含围栏起始符
+ * 干扰正文围栏状态；仅用于将围栏外病态 `[` 密度段落与正常代码围栏隔离，不误伤任何合法代码块。
  */
 function splitByFencedCodeBlocks(source: string): MarkdownFenceSegment[] {
   const lines = source.split('\n')
   const segments: MarkdownFenceSegment[] = []
+  let startLine = 0
+
+  const frontmatterEnd = findClosedFrontmatterEndLine(lines)
+  if (frontmatterEnd > 0) {
+    segments.push({
+      fenced: false,
+      frontmatter: true,
+      text: lines.slice(0, frontmatterEnd + 1).join('\n')
+    })
+    startLine = frontmatterEnd + 1
+  }
+
   let buf: string[] = []
   let fenceChar = ''
   let fenceLen = 0
@@ -500,7 +531,8 @@ function splitByFencedCodeBlocks(source: string): MarkdownFenceSegment[] {
     buf = []
   }
 
-  for (const line of lines) {
+  for (let idx = startLine; idx < lines.length; idx += 1) {
+    const line = lines[idx]
     if (fenceLen === 0) {
       const openMatch = line.match(/^ {0,3}(`{3,}|~{3,})([^\n]*)$/)
       if (openMatch) {
@@ -547,13 +579,16 @@ export function parseMarkdownToHast(markdown: string, maxBytes: number = BOT_MAX
   if (hasPathologicalBracketDensity(clamped)) {
     const segments = splitByFencedCodeBlocks(clamped)
     const hasOutsidePathological = segments.some(
-      (seg) => !seg.fenced && seg.text.split(/\n[ \t]*\n/).some((para) => hasPathologicalBracketDensity(para))
+      (seg) =>
+        !seg.fenced &&
+        !seg.frontmatter &&
+        seg.text.split(/\n[ \t]*\n/).some((para) => hasPathologicalBracketDensity(para))
     )
     if (hasOutsidePathological) {
       const children: HastElementContent[] = []
       for (const seg of segments) {
         if (!seg.text.trim()) continue
-        if (seg.fenced) {
+        if (seg.fenced || seg.frontmatter) {
           const sub = runUnifiedPipeline(seg.text)
           children.push(...(sub.children as HastElementContent[]))
           continue

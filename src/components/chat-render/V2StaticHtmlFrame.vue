@@ -16,7 +16,7 @@ import DOMPurify from 'dompurify'
 
 export const STATIC_HTML_CSP_CONTENT = "default-src 'none'; style-src 'unsafe-inline'; img-src data:;"
 
-const STATIC_HTML_CSP_META = `<meta http-equiv="Content-Security-Policy" content="${STATIC_HTML_CSP_CONTENT}">`
+const EMPTY_SAFE_STATIC_HTML_DOCUMENT = `<!DOCTYPE html><html><head><meta http-equiv="Content-Security-Policy" content="${STATIC_HTML_CSP_CONTENT}"></head><body></body></html>`
 
 const STATIC_HTML_FORBID_TAGS = [
   'script',
@@ -29,8 +29,16 @@ const STATIC_HTML_FORBID_TAGS = [
   'base',
   'meta',
   'link',
-  'form'
+  'form',
+  'foreignObject',
+  'foreignobject',
+  'audio',
+  'video',
+  'source',
+  'track'
 ]
+
+const STATIC_HTML_FORBID_TAG_SET = new Set(STATIC_HTML_FORBID_TAGS.map((tag) => tag.toLowerCase()))
 
 const STATIC_HTML_FORBID_ATTR = ['srcset', 'ping', 'formaction']
 
@@ -41,12 +49,17 @@ function isPureFragmentHref(raw: string | null): boolean {
 
 /**
  * 静态 HTML 双重安全隔离文档构造器：
- * 1. DOMPurify(WHOLE_DOCUMENT: true) 剥离危险标签与属性；
- * 2. DOM 复核清理禁用标签/属性、剥离 a/area 的 target 与非纯页内锚点 href；
- * 3. 通过 DOM 在 doc.head 首部强注入无脚本/无外网请求 CSP <meta>；
- * 4. 配合 <iframe sandbox="" referrerpolicy="no-referrer" :srcdoc> 实现 DOM 与网络层双重零脚本隔离。
+ * 1. 无 DOMParser 时安全降级为空白 CSP 文档（不保留任何未净化载荷）；
+ * 2. DOMPurify(WHOLE_DOCUMENT: true) 剥离危险标签与属性；
+ * 3. DOM 大小写无关复核清理禁用标签/属性、剥离 a/area 的 target 与非纯页内锚点 href；
+ * 4. 通过 DOM 在 doc.head 首部强注入无脚本/无外网请求 CSP <meta>；
+ * 5. 配合 <iframe sandbox="" referrerpolicy="no-referrer" :srcdoc> 实现 DOM 与网络层双重零脚本隔离。
  */
 export function buildSafeStaticHtmlDocument(rawHtml: string): string {
+  if (typeof DOMParser === 'undefined') {
+    return EMPTY_SAFE_STATIC_HTML_DOCUMENT
+  }
+
   const sanitized = String(
     DOMPurify.sanitize(rawHtml ?? '', {
       WHOLE_DOCUMENT: true,
@@ -55,55 +68,43 @@ export function buildSafeStaticHtmlDocument(rawHtml: string): string {
     })
   )
 
-  if (typeof DOMParser !== 'undefined') {
-    const doc = new DOMParser().parseFromString(sanitized, 'text/html')
-    const forbidSelector = STATIC_HTML_FORBID_TAGS.join(',')
-    for (const el of Array.from(doc.querySelectorAll(forbidSelector))) {
+  const doc = new DOMParser().parseFromString(sanitized, 'text/html')
+  const forbidAttrSet = new Set(STATIC_HTML_FORBID_ATTR)
+  for (const el of Array.from(doc.querySelectorAll('*'))) {
+    if (el !== doc.documentElement && !el.parentNode) continue
+    const tag = el.tagName.toLowerCase()
+    if (STATIC_HTML_FORBID_TAG_SET.has(tag)) {
       el.remove()
+      continue
     }
-    const forbidAttrSet = new Set(STATIC_HTML_FORBID_ATTR)
-    for (const el of Array.from(doc.querySelectorAll('*'))) {
-      const tag = el.tagName.toLowerCase()
-      for (const attr of Array.from(el.attributes)) {
-        const lower = attr.name.toLowerCase()
-        if (lower.startsWith('on') || forbidAttrSet.has(lower)) {
-          el.removeAttribute(attr.name)
-        }
-      }
-      if (tag === 'a' || tag === 'area') {
-        el.removeAttribute('target')
-        if (el.hasAttribute('href') && !isPureFragmentHref(el.getAttribute('href'))) {
-          el.removeAttribute('href')
-        }
-        if (el.hasAttribute('xlink:href') && !isPureFragmentHref(el.getAttribute('xlink:href'))) {
-          el.removeAttribute('xlink:href')
-        }
+    for (const attr of Array.from(el.attributes)) {
+      const lower = attr.name.toLowerCase()
+      if (lower.startsWith('on') || forbidAttrSet.has(lower)) {
+        el.removeAttribute(attr.name)
       }
     }
-
-    let head = doc.head
-    if (!head) {
-      head = doc.createElement('head')
-      doc.documentElement.prepend(head)
+    if (tag === 'a' || tag === 'area') {
+      el.removeAttribute('target')
+      if (el.hasAttribute('href') && !isPureFragmentHref(el.getAttribute('href'))) {
+        el.removeAttribute('href')
+      }
+      if (el.hasAttribute('xlink:href') && !isPureFragmentHref(el.getAttribute('xlink:href'))) {
+        el.removeAttribute('xlink:href')
+      }
     }
-    const cspMeta = doc.createElement('meta')
-    cspMeta.setAttribute('http-equiv', 'Content-Security-Policy')
-    cspMeta.setAttribute('content', STATIC_HTML_CSP_CONTENT)
-    head.prepend(cspMeta)
-
-    return `<!DOCTYPE html>${doc.documentElement.outerHTML}`
   }
 
-  let withCsp: string
-  if (/<head(?:\s[^>]*)?>/i.test(sanitized)) {
-    withCsp = sanitized.replace(/<head(?:\s[^>]*)?>/i, (match) => `${match}${STATIC_HTML_CSP_META}`)
-  } else if (/<html(?:\s[^>]*)?>/i.test(sanitized)) {
-    withCsp = sanitized.replace(/<html(?:\s[^>]*)?>/i, (match) => `${match}<head>${STATIC_HTML_CSP_META}</head>`)
-  } else {
-    withCsp = `<html><head>${STATIC_HTML_CSP_META}</head><body>${sanitized}</body></html>`
+  let head = doc.head
+  if (!head) {
+    head = doc.createElement('head')
+    doc.documentElement.prepend(head)
   }
+  const cspMeta = doc.createElement('meta')
+  cspMeta.setAttribute('http-equiv', 'Content-Security-Policy')
+  cspMeta.setAttribute('content', STATIC_HTML_CSP_CONTENT)
+  head.prepend(cspMeta)
 
-  return /^<!doctype\s+html/i.test(withCsp.trimStart()) ? withCsp : `<!DOCTYPE html>${withCsp}`
+  return `<!DOCTYPE html>${doc.documentElement.outerHTML}`
 }
 </script>
 

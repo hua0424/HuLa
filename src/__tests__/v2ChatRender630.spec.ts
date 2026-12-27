@@ -8,7 +8,7 @@ import {
   highlightCodeLines,
   setHighlightWasmLoaderForTest
 } from '@/components/chat-render/engines/highlightEngine'
-import { sanitizeMermaidSvg } from '@/components/chat-render/engines/mermaidEngine'
+import { sanitizeMermaidSvg, toSvgDataUri } from '@/components/chat-render/engines/mermaidEngine'
 import {
   CSV_TABLE_PREVIEW_MAX_BYTES,
   FILE_PREVIEW_MAX_BYTES,
@@ -480,8 +480,13 @@ describe('aichat V2 #630: Orca-aligned chat rich-text rendering, lightbox & text
 
       expect(validMermaid.find('[data-testid="v2-mermaid-error"]').exists()).toBe(false)
       const diagram = validMermaid.get('[data-testid="v2-mermaid-diagram"]')
-      expect(diagram.html()).toContain('<svg')
-      expect(diagram.html()).not.toContain('foreignObject')
+      expect(diagram.find('svg').exists()).toBe(false)
+      const mermaidImg = diagram.get('[data-testid="v2-mermaid-img"]')
+      const mermaidSrc = mermaidImg.attributes('src') ?? ''
+      expect(mermaidSrc.startsWith('data:image/svg+xml;charset=utf-8,')).toBe(true)
+      const decodedMermaidSvg = decodeURIComponent(mermaidSrc.slice('data:image/svg+xml;charset=utf-8,'.length))
+      expect(decodedMermaidSvg).toContain('<svg')
+      expect(decodedMermaidSvg).not.toContain('foreignObject')
 
       await diagram.trigger('click')
       const emitted = validMermaid.emitted('open-lightbox')
@@ -664,7 +669,7 @@ describe('aichat V2 #630: Orca-aligned chat rich-text rendering, lightbox & text
         wrapper.unmount()
       }
 
-      // 独立验证 SVG 模式灯箱（Mermaid 放大）
+      // 独立验证 SVG 模式灯箱（Mermaid 放大，SVG-as-Image 隔离渲染）
       const svgLb = mount(V2ImageLightbox, {
         props: {
           state: {
@@ -674,7 +679,10 @@ describe('aichat V2 #630: Orca-aligned chat rich-text rendering, lightbox & text
         }
       })
       await flushPromises()
-      expect(document.body.querySelector('[data-testid="v2-lightbox-svg"]')?.innerHTML).toContain('<svg')
+      const svgContainer = document.body.querySelector('[data-testid="v2-lightbox-svg"]')
+      expect(svgContainer?.querySelector('svg')).toBeNull()
+      const svgImg = document.body.querySelector('[data-testid="v2-lightbox-svg-img"]') as HTMLImageElement | null
+      expect(svgImg?.getAttribute('src')?.startsWith('data:image/svg+xml;charset=utf-8,')).toBe(true)
       expect(document.body.querySelector('[data-testid="v2-lightbox-download"]')).toBeNull()
       svgLb.unmount()
     })
@@ -937,16 +945,11 @@ describe('aichat V2 #630: Orca-aligned chat rich-text rendering, lightbox & text
       expect(areaExt?.hasAttribute('target')).toBe(false)
     })
 
-    it('MF-3: hardens sanitizeMermaidSvg against image/feImage/animate*/set, non-fragment href/xlink:href, and unsafe/non-SVG <style> rules', () => {
+    it('MF-3: hardens sanitizeMermaidSvg against image/feImage/animate*/set and non-fragment href/xlink:href while preserving native <style> and standalone SVG attributes', () => {
       const maliciousSvg = [
-        '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" class="pele">',
+        '<svg xmlns:xlink="http://www.w3.org/1999/xlink" class="diagram-custom" style="max-width: 100%;">',
         '  <style>',
-        '    @import url("https://evil.example/leak.css");',
-        '    body { display: none; }',
-        '    :root { --v2-bg-canvas: red; }',
-        '    * { opacity: 0; }',
-        '    div.chat { visibility: hidden; }',
-        '    .pele-node rect { fill: #f7f9fc; background-image: url("https://evil.example/bg.png"); filter: url(#shadow); }',
+        '    .pele-node rect { fill: #f7f9fc; filter: url(#shadow); }',
         '    path.edge { stroke: #64748b; }',
         '  </style>',
         '  <defs>',
@@ -956,7 +959,7 @@ describe('aichat V2 #630: Orca-aligned chat rich-text rendering, lightbox & text
         '  </defs>',
         '  <image href="https://evil.example/pixel.png" width="10" height="10" />',
         '  <filter id="f"><feImage xlink:href="https://evil.example/fe.png" /></filter>',
-        '  <rect width="40" height="20">',
+        '  <rect width="40" height="20" onclick="alert(1)">',
         '    <animate attributeName="x" from="0" to="10" dur="1s" />',
         '    <animateTransform attributeName="transform" type="rotate" from="0" to="360" dur="1s" />',
         '    <animateMotion path="M0,0 L10,10" dur="1s" />',
@@ -973,13 +976,17 @@ describe('aichat V2 #630: Orca-aligned chat rich-text rendering, lightbox & text
       expect(lower).not.toContain('<animatetransform')
       expect(lower).not.toContain('<animatemotion')
       expect(lower).not.toContain('<set')
-      expect(lower).not.toContain('@import')
+      expect(lower).not.toContain('onclick')
       expect(lower).not.toContain('evil.example')
-      expect(lower).not.toContain('body')
-      expect(lower).not.toContain(':root')
-      expect(lower).not.toContain('div.chat')
 
       const doc = new DOMParser().parseFromString(cleaned, 'image/svg+xml')
+      const svgRoot = doc.documentElement
+      expect(svgRoot.getAttribute('xmlns')).toBe('http://www.w3.org/2000/svg')
+      expect(svgRoot.getAttribute('class')?.split(/\s+/)).toEqual(expect.arrayContaining(['diagram-custom', 'pele']))
+      expect(svgRoot.getAttribute('style')).toContain('--pele-bg:')
+      expect(svgRoot.getAttribute('style')).toContain('--pele-accent:')
+      expect(svgRoot.getAttribute('style')).toContain('max-width: 100%')
+
       const goodRef = doc.querySelector('#good-ref')
       expect(goodRef?.getAttribute('href')).toBe('#base-grad')
       const badRef = doc.querySelector('#bad-ref')
@@ -988,10 +995,8 @@ describe('aichat V2 #630: Orca-aligned chat rich-text rendering, lightbox & text
 
       const styleText = doc.querySelector('style')?.textContent ?? ''
       expect(styleText).toContain('.pele-node rect')
-      expect(styleText).toContain('fill: #f7f9fc')
-      expect(styleText).toContain('filter: url(#shadow)')
       expect(styleText).toContain('path.edge')
-      expect(styleText).toContain('stroke: #64748b')
+      expect(doc.querySelector('rect')).not.toBeNull()
     })
 
     it('MF-4: protects outside pathological bracket paragraph even when mixed with normal fenced code blocks (< 1500ms)', () => {
@@ -1310,6 +1315,206 @@ describe('aichat V2 #630: Orca-aligned chat rich-text rendering, lightbox & text
         standaloneLb.unmount()
         standaloneDlg.unmount()
       }
+    })
+  })
+
+  // =========================================================================
+  // R2 Review Blocking Fixes (3 targeted regression tests)
+  // =========================================================================
+  describe('R2 Review Blocking Fixes', () => {
+    it('R2-1: mounts Mermaid via SVG-as-Image data URI in V2MermaidBlock and V2ImageLightbox with 0 inline <svg> in host DOM and complete standalone attributes/sanitization', async () => {
+      // 1) V2MermaidBlock 使用 <img src="data:image/svg+xml;charset=utf-8,...">，宿主 DOM 零内联 <svg>
+      const card = mount(V2MermaidBlock, {
+        props: {
+          code: 'flowchart LR\n  A[Client] --> B[Server]'
+        }
+      })
+
+      try {
+        await vi.waitFor(
+          () => {
+            expect(card.find('[data-testid="v2-mermaid-img"]').exists()).toBe(true)
+          },
+          { timeout: 5000 }
+        )
+
+        const stage = card.get('[data-testid="v2-mermaid-diagram"]')
+        expect(stage.find('svg').exists()).toBe(false)
+
+        const cardSrc = card.get('[data-testid="v2-mermaid-img"]').attributes('src') ?? ''
+        expect(cardSrc.startsWith('data:image/svg+xml;charset=utf-8,')).toBe(true)
+        const cardDecoded = decodeURIComponent(cardSrc.slice('data:image/svg+xml;charset=utf-8,'.length))
+        const cardDoc = new DOMParser().parseFromString(cardDecoded, 'image/svg+xml')
+        expect(cardDoc.documentElement.tagName.toLowerCase()).toBe('svg')
+        expect(cardDoc.documentElement.getAttribute('xmlns')).toBe('http://www.w3.org/2000/svg')
+        expect(cardDoc.documentElement.getAttribute('class')?.split(/\s+/)).toContain('pele')
+        const cardStyle = cardDoc.documentElement.getAttribute('style') ?? ''
+        expect(cardStyle).toContain('--pele-bg: #ffffff')
+        expect(cardStyle).toContain('--pele-fg: #18181b')
+        expect(cardStyle).toContain('--pele-accent: #2563eb')
+        expect(cardDecoded).toContain('Client')
+        expect(cardDecoded).toContain('Server')
+      } finally {
+        card.unmount()
+      }
+
+      // 2) V2ImageLightbox SVG 模式同样走 SVG-as-Image data URI，零内联 <svg>，且解码后确认完整净化与原生 <style>/图形保留
+      const dirtySvg = [
+        '<svg xmlns:xlink="http://www.w3.org/1999/xlink" class="custom-flow" style="background: transparent">',
+        '  <style>.pele-node { stroke-width: 1.5px; }</style>',
+        '  <foreignObject><div>xss</div></foreignObject>',
+        '  <script>alert(1)</script>',
+        '  <iframe src="https://evil.example"></iframe>',
+        '  <image href="https://evil.example/p.png" width="10" height="10" />',
+        '  <filter id="flt"><feImage xlink:href="https://evil.example/fe.png" /></filter>',
+        '  <defs>',
+        '    <linearGradient id="g0"><stop offset="0%" stop-color="#000" /></linearGradient>',
+        '    <linearGradient id="g-ok" href="#g0" />',
+        '    <linearGradient id="g-bad" href="https://evil.example/ext.svg#id" xlink:href="https://evil.example/ext2.svg#id" />',
+        '  </defs>',
+        '  <rect width="80" height="30" onload="alert(2)" onclick="alert(3)">',
+        '    <animate attributeName="x" from="0" to="5" dur="1s" />',
+        '    <animateTransform attributeName="transform" type="scale" from="1" to="2" dur="1s" />',
+        '    <animateMotion path="M0,0 L5,5" dur="1s" />',
+        '    <set attributeName="opacity" to="0" />',
+        '  </rect>',
+        '</svg>'
+      ].join('\n')
+
+      const lb = mount(V2ImageLightbox, {
+        props: {
+          state: {
+            initialIndex: 0,
+            items: [{ kind: 'svg', svgMarkup: dirtySvg, title: 'R2 Mermaid' }]
+          }
+        }
+      })
+
+      try {
+        await flushPromises()
+        const lbWrap = document.body.querySelector('[data-testid="v2-lightbox-svg"]')
+        expect(lbWrap).not.toBeNull()
+        expect(lbWrap?.querySelector('svg')).toBeNull()
+
+        const lbImg = document.body.querySelector('[data-testid="v2-lightbox-svg-img"]') as HTMLImageElement | null
+        const lbSrc = lbImg?.getAttribute('src') ?? ''
+        expect(lbSrc.startsWith('data:image/svg+xml;charset=utf-8,')).toBe(true)
+        expect(toSvgDataUri(sanitizeMermaidSvg(dirtySvg))).toBe(lbSrc)
+
+        const decoded = decodeURIComponent(lbSrc.slice('data:image/svg+xml;charset=utf-8,'.length))
+        const lower = decoded.toLowerCase()
+        for (const forbidden of [
+          '<foreignobject',
+          '<script',
+          '<iframe',
+          '<image',
+          '<feimage',
+          '<animate',
+          '<animatetransform',
+          '<animatemotion',
+          '<set',
+          'onload=',
+          'onclick=',
+          'evil.example'
+        ]) {
+          expect(lower).not.toContain(forbidden)
+        }
+
+        const doc = new DOMParser().parseFromString(decoded, 'image/svg+xml')
+        expect(doc.documentElement.getAttribute('xmlns')).toBe('http://www.w3.org/2000/svg')
+        expect(doc.documentElement.getAttribute('class')?.split(/\s+/)).toEqual(
+          expect.arrayContaining(['custom-flow', 'pele'])
+        )
+        expect(doc.documentElement.getAttribute('style')).toContain('--pele-bg: #ffffff')
+        expect(doc.documentElement.getAttribute('style')).toContain('background: transparent')
+        expect(doc.querySelector('style')?.textContent).toContain('.pele-node { stroke-width: 1.5px; }')
+        expect(doc.querySelector('rect')).not.toBeNull()
+        expect(doc.querySelector('#g-ok')?.getAttribute('href')).toBe('#g0')
+        expect(doc.querySelector('#g-bad')?.hasAttribute('href')).toBe(false)
+        expect(doc.querySelector('#g-bad')?.hasAttribute('xlink:href')).toBe(false)
+      } finally {
+        lb.unmount()
+      }
+    })
+
+    it('R2-2: V2StaticHtmlFrame strips foreignObject/audio/video/source/track and degrades to empty CSP-only doc when DOMParser is undefined', () => {
+      const payload = [
+        '<!DOCTYPE html><html><body>',
+        '<p id="safe">Allowed text</p>',
+        '<svg><foreignObject><div>hidden html</div></foreignObject></svg>',
+        '<audio src="https://evil.example/a.mp3"><source src="https://evil.example/a.ogg" type="audio/ogg" /></audio>',
+        '<video src="https://evil.example/v.mp4"><source src="https://evil.example/v.webm" type="video/webm" /><track src="https://evil.example/sub.vtt" /></video>',
+        '</body></html>'
+      ].join('\n')
+
+      const safe = buildSafeStaticHtmlDocument(payload)
+      const lower = safe.toLowerCase()
+      expect(lower).not.toContain('<foreignobject')
+      expect(lower).not.toContain('<audio')
+      expect(lower).not.toContain('<video')
+      expect(lower).not.toContain('<source')
+      expect(lower).not.toContain('<track')
+      expect(safe).toContain('Allowed text')
+
+      // 当 DOMParser 不可用时，安全降级为空白 CSP 文档（绝不保留任何未净化载荷文本）
+      const originalDOMParser = globalThis.DOMParser
+      try {
+        Object.defineProperty(globalThis, 'DOMParser', {
+          configurable: true,
+          writable: true,
+          value: undefined
+        })
+        const degraded = buildSafeStaticHtmlDocument(
+          '<html><body><p>UNTRUSTED_PAYLOAD_TOKEN</p><script>alert(1)</script></body></html>'
+        )
+        expect(degraded).toBe(
+          `<!DOCTYPE html><html><head><meta http-equiv="Content-Security-Policy" content="${STATIC_HTML_CSP_CONTENT}"></head><body></body></html>`
+        )
+        expect(degraded).not.toContain('UNTRUSTED_PAYLOAD_TOKEN')
+        expect(degraded).not.toContain('<script')
+      } finally {
+        Object.defineProperty(globalThis, 'DOMParser', {
+          configurable: true,
+          writable: true,
+          value: originalDOMParser
+        })
+      }
+    })
+
+    it('R2-3: protects body after YAML (---) and TOML (+++) closed frontmatter containing a fence opener (< 1500ms) while preserving unclosed frontmatter scan behavior', () => {
+      const pathologicalBody = '[a]('.repeat(65_000)
+
+      // 1) YAML 已闭合 frontmatter 内含 ``` 起始符 + 256 KiB 病态 `[` 段落
+      const yamlPayload = ['---', 'title: yaml-test', 'snippet: |', '```ts', '---', '', pathologicalBody].join('\n')
+      const tYaml = performance.now()
+      const yamlHast = parseMarkdownToHast(yamlPayload)
+      const yamlMs = performance.now() - tYaml
+      expect(yamlMs).toBeLessThan(1500)
+      expect(yamlHast.children.some((node) => node.type === 'element' && node.tagName === 'p')).toBe(true)
+      expect(yamlHast.children.some((node) => node.type === 'element' && node.tagName === 'pre')).toBe(false)
+
+      // 2) TOML 已闭合 frontmatter 内含 ``` 起始符 + 256 KiB 病态 `[` 段落
+      const tomlPayload = ['+++', 'title = "toml-test"', '```js', '+++', '', pathologicalBody].join('\n')
+      const tToml = performance.now()
+      const tomlHast = parseMarkdownToHast(tomlPayload)
+      const tomlMs = performance.now() - tToml
+      expect(tomlMs).toBeLessThan(1500)
+      expect(tomlHast.children.some((node) => node.type === 'element' && node.tagName === 'p')).toBe(true)
+      expect(tomlHast.children.some((node) => node.type === 'element' && node.tagName === 'pre')).toBe(false)
+
+      // 3) 未闭合 frontmatter 保持原有围栏扫描行为（普通代码围栏按代码块正常解析）
+      const unclosedFrontmatter = [
+        '---',
+        'not closed frontmatter',
+        '```ts',
+        'export const keptInFence = 1',
+        '```',
+        '',
+        '[x]('.repeat(2_000)
+      ].join('\n')
+      const unclosedHtml = renderMarkdownToSafeHtml(unclosedFrontmatter)
+      expect(unclosedHtml).toContain('class="language-ts"')
+      expect(unclosedHtml).toContain('export const keptInFence = 1')
     })
   })
 })

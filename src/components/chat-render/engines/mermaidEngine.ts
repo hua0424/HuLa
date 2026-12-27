@@ -28,153 +28,9 @@ const MERMAID_FORBID_TAGS_ALL_CASES = Array.from(
   new Set([...MERMAID_FORBID_TAGS, ...MERMAID_FORBID_TAGS.map((tag) => tag.toLowerCase())])
 )
 
-const ALLOWED_SVG_TYPE_SELECTORS = new Set([
-  'svg',
-  'g',
-  'path',
-  'rect',
-  'circle',
-  'ellipse',
-  'line',
-  'polyline',
-  'polygon',
-  'text',
-  'tspan',
-  'marker',
-  'defs',
-  'use',
-  'lineargradient',
-  'radialgradient',
-  'stop',
-  'clippath',
-  'mask',
-  'pattern',
-  'filter',
-  'symbol'
-])
-
 function isPureFragmentRef(raw: string | null): boolean {
   if (!raw) return false
   return /^#[^\s#]+$/.test(raw.trim())
-}
-
-function hasDisallowedCssUrl(value: string): boolean {
-  const urlRe = /url\s*\(([^)]*)\)/gi
-  let match: RegExpExecArray | null = urlRe.exec(value)
-  while (match !== null) {
-    const inner = match[1]
-      .trim()
-      .replace(/^['"]|['"]$/g, '')
-      .trim()
-    if (!isPureFragmentRef(inner)) {
-      return true
-    }
-    match = urlRe.exec(value)
-  }
-  return false
-}
-
-function isSvgScopedSelector(rawSelector: string): boolean {
-  const selector = rawSelector.trim()
-  if (!selector || selector.includes('*') || /:root\b/i.test(selector)) {
-    return false
-  }
-  // 将组合器拆分为复合选择器逐段检查，必须全部落在 SVG 图形元素或 .pele 作用域内
-  const parts = selector.split(/[\s>+~]+/).filter(Boolean)
-  if (parts.length === 0) return false
-
-  let hasSvgOrPeleAnchor = false
-  for (const part of parts) {
-    if (part.startsWith('.pele')) {
-      hasSvgOrPeleAnchor = true
-      continue
-    }
-    // 提取前导类型选择器（若有）
-    const typeMatch = part.match(/^([a-zA-Z][a-zA-Z0-9-]*)/)
-    if (typeMatch) {
-      const tag = typeMatch[1].toLowerCase()
-      if (!ALLOWED_SVG_TYPE_SELECTORS.has(tag)) {
-        return false
-      }
-      hasSvgOrPeleAnchor = true
-      continue
-    }
-    // 纯类名/ID 选择器仅在已存在 .pele 或 SVG 祖先锚点时放行，避免泄露到宿主页面任意 class
-    if (!hasSvgOrPeleAnchor) {
-      return false
-    }
-  }
-  return hasSvgOrPeleAnchor
-}
-
-function sanitizeSvgDeclarations(rawBody: string): string {
-  const kept: string[] = []
-  for (const decl of rawBody.split(';')) {
-    const trimmed = decl.trim()
-    if (!trimmed) continue
-    const colonIdx = trimmed.indexOf(':')
-    if (colonIdx <= 0) continue
-    const prop = trimmed.slice(0, colonIdx).trim()
-    const val = trimmed.slice(colonIdx + 1).trim()
-    if (!prop || !val) continue
-    if (/expression\s*\(|-moz-binding|behavior\s*:|javascript\s*:/i.test(val)) continue
-    if (/url\s*\(/i.test(val) && hasDisallowedCssUrl(val)) continue
-    kept.push(`${prop}: ${val}`)
-  }
-  return kept.join('; ')
-}
-
-/**
- * 净化 Mermaid SVG 内嵌 <style>：
- * 1. 移除 @import 及所有外部 at-rule URL；
- * 2. 拒绝除纯内部锚点 url(#...) 之外的 url(...) 引用；
- * 3. 过滤非 SVG / 非 .pele 作用域选择器，防止污染宿主页面元素。
- */
-export function sanitizeSvgStyleCss(rawCss: string): string {
-  if (!rawCss) return ''
-  // 去注释并移除尖括号防止样式标签逃逸
-  let css = rawCss.replace(/\/\*[\s\S]*?\*\//g, '').replace(/[<>]/g, '')
-  // 移除 @import / @charset / @namespace 等分号结尾 at-rule
-  css = css.replace(/@(?:import|charset|namespace)\b[^;]*;?/gi, '')
-
-  const keptRules: string[] = []
-  let i = 0
-  const n = css.length
-  while (i < n) {
-    while (i < n && /\s/.test(css[i])) i += 1
-    if (i >= n) break
-
-    const openBrace = css.indexOf('{', i)
-    if (openBrace === -1) break
-    const prelude = css.slice(i, openBrace).trim()
-
-    // 匹配对应的闭合花括号（支持嵌套 at-rule 如 @media，直接丢弃含外部资源的 at-rule）
-    let depth = 1
-    let j = openBrace + 1
-    while (j < n && depth > 0) {
-      if (css[j] === '{') depth += 1
-      else if (css[j] === '}') depth -= 1
-      j += 1
-    }
-    const body = css.slice(openBrace + 1, depth === 0 ? j - 1 : j)
-    i = j
-
-    if (!prelude || prelude.startsWith('@')) {
-      continue
-    }
-
-    const safeSelectors = prelude
-      .split(',')
-      .map((s) => s.trim())
-      .filter(isSvgScopedSelector)
-    if (safeSelectors.length === 0) continue
-
-    const safeDecls = sanitizeSvgDeclarations(body)
-    if (!safeDecls) continue
-    keptRules.push(`${safeSelectors.join(', ')} { ${safeDecls}; }`)
-  }
-
-  return keptRules.join('\n')
 }
 
 function readCssToken(name: string, fallback: string): string {
@@ -204,30 +60,32 @@ export function resolveMermaidThemeVars(): Record<string, string> {
   }
 }
 
+function parseSvgRoot(rawSvg: string): { doc: Document; svgRoot: Element } | null {
+  if (typeof DOMParser === 'undefined') return null
+  const parser = new DOMParser()
+  const xmlDoc = parser.parseFromString(rawSvg, 'image/svg+xml')
+  if (!xmlDoc.querySelector('parsererror') && xmlDoc.documentElement?.tagName.toLowerCase() === 'svg') {
+    return { doc: xmlDoc, svgRoot: xmlDoc.documentElement }
+  }
+  const htmlDoc = parser.parseFromString(rawSvg, 'text/html')
+  const svgRoot = htmlDoc.querySelector('svg')
+  return svgRoot ? { doc: htmlDoc, svgRoot } : null
+}
+
 interface PreSanitizeResult {
   readonly svgMarkup: string
-  readonly sanitizedStyles: string[]
+  readonly preservedStyles: string[]
 }
 
 function preSanitizeSvgDom(rawSvg: string): PreSanitizeResult {
-  if (typeof DOMParser === 'undefined') {
-    return { svgMarkup: rawSvg, sanitizedStyles: [] }
+  const parsed = parseSvgRoot(rawSvg)
+  if (!parsed) {
+    return { svgMarkup: rawSvg, preservedStyles: [] }
   }
-  const parser = new DOMParser()
-  let svgRoot: Element | null = null
-  const xmlDoc = parser.parseFromString(rawSvg, 'image/svg+xml')
-  if (!xmlDoc.querySelector('parsererror') && xmlDoc.documentElement?.tagName.toLowerCase() === 'svg') {
-    svgRoot = xmlDoc.documentElement
-  } else {
-    const htmlDoc = parser.parseFromString(rawSvg, 'text/html')
-    svgRoot = htmlDoc.querySelector('svg')
-  }
-  if (!svgRoot) {
-    return { svgMarkup: rawSvg, sanitizedStyles: [] }
-  }
-
-  const sanitizedStyles: string[] = []
+  const { svgRoot } = parsed
+  const preservedStyles: string[] = []
   const elements = [svgRoot, ...Array.from(svgRoot.querySelectorAll('*'))]
+
   for (const el of elements) {
     if (el !== svgRoot && !el.parentNode) continue
     const tagLower = el.tagName.toLowerCase()
@@ -236,12 +94,12 @@ function preSanitizeSvgDom(rawSvg: string): PreSanitizeResult {
       continue
     }
     if (tagLower === 'style') {
-      const cleanedCss = sanitizeSvgStyleCss(el.textContent ?? '')
-      if (cleanedCss) {
-        sanitizedStyles.push(cleanedCss)
+      const cssText = el.textContent ?? ''
+      if (cssText.trim()) {
+        preservedStyles.push(cssText)
       }
-      // 先摘除 <style> 再交 DOMPurify（避免 DOMPurify/happy-dom 删前置 <style> 时误丢后续图形节点），
-      // 净化完成后仅将通过 SVG/.pele 作用域校验的安全规则通过 textContent 挂回 <svg>
+      // 先暂存原生 <style> 再交 DOMPurify（避免 DOMPurify/happy-dom 删前置 <style> 时误丢后续图形节点），
+      // SVG-as-Image 隔离由 <img> 文档边界保障，净化后再原样挂回 root <svg>
       el.remove()
       continue
     }
@@ -255,43 +113,60 @@ function preSanitizeSvgDom(rawSvg: string): PreSanitizeResult {
         if (!isPureFragmentRef(attr.value)) {
           el.removeAttribute(attr.name)
         }
-        continue
-      }
-      if (attrLower === 'style' && /url\s*\(/i.test(attr.value)) {
-        const cleanedStyle = sanitizeSvgDeclarations(attr.value)
-        if (!cleanedStyle) {
-          el.removeAttribute(attr.name)
-        } else {
-          el.setAttribute(attr.name, cleanedStyle)
-        }
       }
     }
   }
-  return { svgMarkup: svgRoot.outerHTML, sanitizedStyles }
+  return { svgMarkup: svgRoot.outerHTML, preservedStyles }
 }
 
-function attachSanitizedSvgStyles(cleanSvg: string, sanitizedStyles: string[]): string {
-  if (sanitizedStyles.length === 0 || typeof DOMParser === 'undefined') {
-    return cleanSvg
+function finalizeStandaloneSvg(cleanSvg: string, preservedStyles: string[]): string {
+  const parsed = parseSvgRoot(cleanSvg)
+  if (!parsed) return cleanSvg
+  const { doc, svgRoot } = parsed
+
+  // SVG-as-Image 独立文档必须显式携带 XML 命名空间
+  svgRoot.setAttribute('xmlns', 'http://www.w3.org/2000/svg')
+
+  // 确保根 <svg> 含 pele 类名且保留既有 class
+  const classes = (svgRoot.getAttribute('class') ?? '').split(/\s+/).filter(Boolean)
+  if (!classes.includes('pele')) {
+    classes.push('pele')
   }
-  const parser = new DOMParser()
-  const doc = parser.parseFromString(cleanSvg, 'image/svg+xml')
-  if (doc.querySelector('parsererror') || doc.documentElement?.tagName.toLowerCase() !== 'svg') {
-    return cleanSvg
+  svgRoot.setAttribute('class', classes.join(' '))
+
+  // 将当前主题 --pele-* 具体色值内联到根 <svg> style（保留既有非 --pele-* 样式声明，幂等去重）
+  const themeVars = resolveMermaidThemeVars()
+  const themeDecls = Object.entries(themeVars).map(([key, val]) => `${key}: ${val}`)
+  const existingDecls = (svgRoot.getAttribute('style') ?? '')
+    .split(';')
+    .map((part) => part.trim())
+    .filter((part) => Boolean(part) && !part.startsWith('--pele-'))
+  svgRoot.setAttribute('style', `${[...themeDecls, ...existingDecls].join('; ')};`)
+
+  // 挂回原生 <style>（由 SVG-as-Image 隔离文档承载，不泄漏到宿主 DOM）
+  for (let i = preservedStyles.length - 1; i >= 0; i -= 1) {
+    const styleEl = doc.createElementNS('http://www.w3.org/2000/svg', 'style')
+    styleEl.textContent = preservedStyles[i]
+    svgRoot.prepend(styleEl)
   }
-  const styleEl = doc.createElementNS('http://www.w3.org/2000/svg', 'style')
-  styleEl.textContent = sanitizedStyles.join('\n')
-  doc.documentElement.prepend(styleEl)
-  return doc.documentElement.outerHTML
+
+  return svgRoot.outerHTML
 }
 
 /**
- * 对 pele 输出的 SVG 执行 DOM 预处理 + DOMPurify 二次净化：
- * 严格禁用 foreignObject/script/iframe/image/feImage/animate* /set/a 与 on*、
- * 仅允许纯内部锚点 href/#fragment，并净化 <style> 防止外链与宿主样式泄露。
+ * 将净化后的独立 SVG 转为 SVG-as-Image Data URI，交由 <img :src> 在隔离图片文档中渲染。
+ */
+export function toSvgDataUri(svgMarkup: string): string {
+  if (!svgMarkup) return ''
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgMarkup)}`
+}
+
+/**
+ * 对 pele 输出的 SVG 执行 DOM 预处理 + DOMPurify 二次净化，并补齐独立 SVG-as-Image 所需的
+ * xmlns、pele 类名与具体 --pele-* 主题色变量。
  */
 export function sanitizeMermaidSvg(rawSvg: string): string {
-  const { svgMarkup, sanitizedStyles } = preSanitizeSvgDom(rawSvg ?? '')
+  const { svgMarkup, preservedStyles } = preSanitizeSvgDom(rawSvg ?? '')
   const purified = String(
     DOMPurify.sanitize(svgMarkup, {
       USE_PROFILES: { svg: true, svgFilters: true },
@@ -299,7 +174,7 @@ export function sanitizeMermaidSvg(rawSvg: string): string {
       ALLOW_DATA_ATTR: false
     })
   )
-  return attachSanitizedSvgStyles(purified, sanitizedStyles)
+  return finalizeStandaloneSvg(purified, preservedStyles)
 }
 
 /**
