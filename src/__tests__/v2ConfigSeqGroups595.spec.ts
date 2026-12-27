@@ -398,7 +398,7 @@ describe('v2 #595 runtime config seq gate & groups nav tab', () => {
     })
 
     expect(wrapper.find('[data-testid="v2-ai-card-m_bot_1"]').exists()).toBe(true)
-    await wrapper.get('[data-testid="v2-code-copy-m_bot_1-1"]').trigger('click')
+    await wrapper.get('[data-testid="v2-ai-card-m_bot_1"] [data-testid="v2-code-block-copy"]').trigger('click')
     await flushPromises()
     expect(writeText).toHaveBeenCalledWith('export const railWidth = 56')
 

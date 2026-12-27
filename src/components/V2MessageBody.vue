@@ -2,33 +2,12 @@
   <div class="v2-message-body flex flex-col gap-6px" data-testid="v2-message-body">
     <!-- 1. 正文在上（仅非空白正文渲染；纯空白文本 + 附件绝不渲染空段落） -->
     <template v-if="hasVisibleText">
-      <div
+      <V2MarkdownContent
         v-if="isBot"
-        class="v2-bot-markdown text-14px text-v2-ink whitespace-normal break-words"
-        :data-testid="`v2-msg-bot-markdown-${messageTestKey}`">
-        <template v-for="(seg, segIdx) in botMarkdownSegments" :key="`${item.key}-seg-${segIdx}`">
-          <div
-            v-if="seg.type === 'code'"
-            class="my-10px rounded-8px border border-solid border-v2-border bg-v2-code overflow-hidden">
-            <div
-              class="flex items-center justify-between px-12px py-6px border-b border-solid border-v2-border bg-v2-rail">
-              <span class="font-v2-mono text-12px text-v2-muted">{{ seg.lang || 'code' }}</span>
-              <button
-                type="button"
-                class="inline-flex items-center gap-4px px-8px py-2px rounded-6px bg-v2-canvas border border-solid border-v2-border text-11px text-v2-muted hover:text-v2-accent hover:border-v2-accent cursor-pointer transition-colors"
-                :data-testid="`v2-code-copy-${messageTestKey}-${segIdx}`"
-                @click="$emit('copy-text', `code:${item.key}:${segIdx}`, seg.code)">
-                <Check v-if="copiedKey === `code:${item.key}:${segIdx}`" :size="13" class="text-v2-online" />
-                <Copy v-else :size="13" />
-                <span>{{ copiedKey === `code:${item.key}:${segIdx}` ? '已复制' : '复制' }}</span>
-              </button>
-            </div>
-            <pre
-              class="v2-md-pre m-0"><code :class="seg.lang ? `language-${seg.lang}` : undefined">{{ seg.code }}</code></pre>
-          </div>
-          <div v-else class="max-w-72ch" v-html="seg.html" />
-        </template>
-      </div>
+        :source="displayedText"
+        :max-bytes="isFullTextExpanded ? BOT_FULL_TEXT_EXPAND_MAX_BYTES : BOT_MAX_INLINE_TEXT_BYTES"
+        :test-id="`v2-msg-bot-markdown-${messageTestKey}`"
+        @open-lightbox="$emit('open-lightbox', $event)" />
       <div
         v-else
         class="text-14px leading-normal text-v2-ink whitespace-pre-wrap break-words"
@@ -157,7 +136,7 @@
           v-else-if="attachmentPreviewById[img.attachmentId]"
           :src="attachmentPreviewById[img.attachmentId].url"
           :alt="img.fileName"
-          class="rounded-8px object-contain cursor-pointer border border-solid border-v2-border"
+          class="rounded-8px object-contain cursor-zoom-in border border-solid border-v2-border"
           :class="normalized.images.length > 1 ? 'max-w-180px max-h-180px' : 'max-w-280px max-h-260px'"
           :data-testid="`v2-attachment-img-${img.attachmentId}`"
           @click="$emit('open-image', img)" />
@@ -198,6 +177,11 @@
         :data-testid="`v2-msg-file-${file.attachmentId}`">
         <div class="flex items-center gap-8px min-w-0">
           <FileText :size="16" class="text-v2-accent shrink-0" />
+          <span
+            class="px-5px py-1px rounded-4px bg-v2-active text-v2-ai-ink font-v2-mono text-10px font-600 shrink-0"
+            :data-testid="`v2-file-badge-${file.attachmentId}`">
+            {{ getFilePolicy(file).badge }}
+          </span>
           <span class="text-13px font-600 text-v2-ink break-all">
             {{ file.fileName }}
           </span>
@@ -211,7 +195,17 @@
           :data-testid="`v2-attachment-error-${file.attachmentId}`">
           {{ attachmentErrorById[file.attachmentId].message }}
         </div>
-        <div class="flex items-center gap-6px">
+        <div class="flex items-center gap-6px flex-wrap">
+          <button
+            v-if="getFilePolicy(file).canPreview"
+            type="button"
+            class="inline-flex items-center gap-4px px-8px py-4px rounded-6px border border-solid border-v2-ai-border bg-v2-canvas text-11px text-v2-ai-ink hover:border-v2-accent cursor-pointer"
+            :data-testid="`v2-attachment-preview-${file.attachmentId}`"
+            :aria-label="`预览 ${file.fileName}`"
+            @click="$emit('preview-file', file)">
+            <Eye :size="12" />
+            <span>预览</span>
+          </button>
           <button
             type="button"
             class="inline-flex items-center gap-4px px-8px py-4px rounded-6px border border-solid border-v2-border bg-v2-canvas text-11px text-v2-ink hover:border-v2-accent cursor-pointer disabled:opacity-50"
@@ -255,9 +249,12 @@
 </template>
 
 <script setup lang="ts">
-import { Check, ChevronDown, ChevronUp, Copy, Download, FileText } from 'lucide-vue-next'
+import { ChevronDown, ChevronUp, Download, Eye, FileText } from 'lucide-vue-next'
 import { computed } from 'vue'
-import { BOT_FULL_TEXT_EXPAND_MAX_BYTES, BOT_MAX_INLINE_TEXT_BYTES, renderSafeBotMarkdown } from '@/core/markdown'
+import { resolveFilePreviewPolicy } from '@/components/chat-render/filePreviewPolicy'
+import type { LightboxItem } from '@/components/chat-render/lightboxTypes'
+import { BOT_FULL_TEXT_EXPAND_MAX_BYTES, BOT_MAX_INLINE_TEXT_BYTES } from '@/components/chat-render/markdownPipeline'
+import V2MarkdownContent from '@/components/chat-render/V2MarkdownContent.vue'
 import {
   FULL_TEXT_ATTACHMENT_ROLE,
   type FullTextViewState,
@@ -265,8 +262,6 @@ import {
   normalizeMessageBody
 } from '@/core/messageBody'
 import type { V2TimelineItem } from '@/core/types'
-
-type BotMarkdownSegment = { type: 'md'; html: string } | { type: 'code'; lang: string; code: string }
 
 const props = defineProps<{
   item: V2TimelineItem
@@ -283,6 +278,8 @@ defineEmits<{
   (e: 'copy-text', key: string, text: string): void
   (e: 'load-image', att: MixedAttachmentItem): void
   (e: 'open-image', att: MixedAttachmentItem): void
+  (e: 'open-lightbox', item: LightboxItem): void
+  (e: 'preview-file', att: MixedAttachmentItem): void
   (e: 'download-file', att: MixedAttachmentItem): void
   (e: 'cancel-attachment', attachmentId: string): void
   (e: 'expand-full-text', att: MixedAttachmentItem): void
@@ -331,67 +328,7 @@ const displayedText = computed(() => {
 
 const hasVisibleText = computed(() => displayedText.value.trim().length > 0)
 
-const botMarkdownSegments = computed<BotMarkdownSegment[]>(() => {
-  if (!props.isBot || !hasVisibleText.value) return []
-  const text = displayedText.value
-  const maxBytes = isFullTextExpanded.value ? BOT_FULL_TEXT_EXPAND_MAX_BYTES : BOT_MAX_INLINE_TEXT_BYTES
-  if (!text.includes('```') && !text.includes('~~~')) {
-    return [{ type: 'md', html: renderSafeBotMarkdown(text, maxBytes) }]
-  }
-  const lines = text.replace(/\r\n?/g, '\n').split('\n')
-  const segments: BotMarkdownSegment[] = []
-  const mdBuf: string[] = []
-  let i = 0
-
-  const flushMd = () => {
-    if (mdBuf.length === 0) return
-    const chunk = mdBuf.join('\n')
-    mdBuf.length = 0
-    const html = renderSafeBotMarkdown(chunk, maxBytes)
-    if (html) segments.push({ type: 'md', html })
-  }
-
-  while (i < lines.length) {
-    const raw = lines[i]
-    const fenceMatch = raw.match(/^( {0,3})(`{3,}|~{3,})([^\n]*)$/)
-    if (fenceMatch) {
-      const indentLen = fenceMatch[1].length
-      const fenceStr = fenceMatch[2]
-      const fenceChar = fenceStr[0]
-      const info = fenceMatch[3]
-      if (fenceChar === '`' && info.includes('`')) {
-        mdBuf.push(raw)
-        i += 1
-        continue
-      }
-      flushMd()
-      const rawLang = info.trim().split(/\s+/)[0] ?? ''
-      const lang = /^[A-Za-z0-9_+-]{1,32}$/.test(rawLang) ? rawLang.replace(/[^A-Za-z0-9_-]/g, '') : ''
-      const codeLines: string[] = []
-      i += 1
-      while (i < lines.length) {
-        const closeLine = lines[i]
-        const closeMatch = closeLine.match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/)
-        if (closeMatch && closeMatch[1][0] === fenceChar && closeMatch[1].length >= fenceStr.length) {
-          i += 1
-          break
-        }
-        let strip = 0
-        while (strip < indentLen && strip < closeLine.length && closeLine.charCodeAt(strip) === 0x20) {
-          strip += 1
-        }
-        codeLines.push(strip > 0 ? closeLine.slice(strip) : closeLine)
-        i += 1
-      }
-      segments.push({ type: 'code', lang, code: codeLines.join('\n') })
-      continue
-    }
-    mdBuf.push(raw)
-    i += 1
-  }
-  flushMd()
-  return segments
-})
+const getFilePolicy = (file: MixedAttachmentItem) => resolveFilePreviewPolicy(file.fileName, file.contentType)
 
 const formatByteSize = (bytes: number): string => {
   if (bytes < 1024) return `${bytes} B`
@@ -399,129 +336,3 @@ const formatByteSize = (bytes: number): string => {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`
 }
 </script>
-
-<style scoped>
-.v2-bot-markdown {
-  line-height: 1.6;
-}
-
-.v2-bot-markdown :deep(p) {
-  margin: 0 0 8px;
-  white-space: pre-wrap;
-}
-
-.v2-bot-markdown :deep(p:last-child) {
-  margin-bottom: 0;
-}
-
-.v2-bot-markdown :deep(h1),
-.v2-bot-markdown :deep(h2),
-.v2-bot-markdown :deep(h3),
-.v2-bot-markdown :deep(h4),
-.v2-bot-markdown :deep(h5),
-.v2-bot-markdown :deep(h6) {
-  margin: 8px 0 4px;
-  font-weight: 600;
-  line-height: 1.35;
-}
-
-.v2-bot-markdown :deep(h1) {
-  font-size: 18px;
-}
-
-.v2-bot-markdown :deep(h2) {
-  font-size: 16px;
-}
-
-.v2-bot-markdown :deep(h3) {
-  font-size: 15px;
-}
-
-.v2-bot-markdown :deep(h4) {
-  font-size: 14px;
-}
-
-.v2-bot-markdown :deep(h5) {
-  font-size: 13px;
-}
-
-.v2-bot-markdown :deep(h6) {
-  font-size: 12px;
-}
-
-.v2-bot-markdown :deep(strong) {
-  font-weight: 600;
-}
-
-.v2-bot-markdown :deep(em) {
-  font-style: italic;
-}
-
-.v2-bot-markdown :deep(ul),
-.v2-bot-markdown :deep(ol) {
-  margin: 6px 0 8px;
-  padding-left: 20px;
-}
-
-.v2-bot-markdown :deep(ul) {
-  list-style-type: disc;
-}
-
-.v2-bot-markdown :deep(ol) {
-  list-style-type: decimal;
-}
-
-.v2-bot-markdown :deep(li) {
-  margin: 3px 0;
-}
-
-.v2-bot-markdown :deep(blockquote) {
-  margin: 6px 0 8px;
-  padding: 6px 10px;
-  border-left: 3px solid var(--v2-ai-bar, #60a5fa);
-  background: var(--v2-bg-canvas, #ffffff);
-  color: var(--v2-text-secondary, #64748b);
-  border-radius: 4px;
-}
-
-.v2-bot-markdown :deep(pre.v2-md-pre) {
-  margin: 0;
-  padding: 12px 14px;
-  background: var(--v2-bg-code, #f8fafc);
-  color: var(--v2-text-primary, #18181b);
-  overflow-x: auto;
-  white-space: pre;
-  font-family: var(--v2-font-mono, ui-monospace, SFMono-Regular, Consolas, Menlo, monospace);
-  font-size: 12.5px;
-  line-height: 1.5;
-}
-
-.v2-bot-markdown :deep(code.v2-md-inline-code) {
-  padding: 1px 5px;
-  border-radius: 4px;
-  background: var(--v2-bg-code, #f8fafc);
-  border: 1px solid var(--v2-border-subtle, #e4e9f0);
-  font-family: var(--v2-font-mono, ui-monospace, SFMono-Regular, Consolas, Menlo, monospace);
-  font-size: 12px;
-}
-
-.v2-bot-markdown :deep(a) {
-  color: var(--v2-ai-ink, #1d4ed8);
-  text-decoration: underline;
-}
-
-.v2-bot-markdown :deep(table) {
-  display: block;
-  max-width: 100%;
-  overflow-x: auto;
-  border-collapse: collapse;
-  margin: 8px 0;
-  font-size: 12px;
-}
-
-.v2-bot-markdown :deep(th),
-.v2-bot-markdown :deep(td) {
-  border: 1px solid var(--v2-border-subtle, #e4e9f0);
-  padding: 5px 8px;
-}
-</style>

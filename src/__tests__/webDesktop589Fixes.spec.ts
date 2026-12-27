@@ -104,28 +104,26 @@ describe('v2 #589 web desktop fixes', () => {
       expect(unoIdx).toBeGreaterThan(resetIdx)
     })
 
-    it('uses normal bubble line-height and restores .v2-bot-markdown base rules in V2MessageBody.vue', () => {
+    it('uses normal bubble line-height and restores .v2-bot-markdown base rules in chat-render/markdown.css', () => {
       const chatPaneSource = readFileSync(resolve(process.cwd(), 'src/components/V2ChatPane.vue'), 'utf8')
       const messageBodySource = readFileSync(resolve(process.cwd(), 'src/components/V2MessageBody.vue'), 'utf8')
+      const markdownCss = readFileSync(resolve(process.cwd(), 'src/components/chat-render/markdown.css'), 'utf8')
       expect(chatPaneSource).not.toContain('leading-1.5')
       expect(messageBodySource).not.toContain('leading-1.5')
       expect(messageBodySource).toMatch(/leading-normal|leading-\[1\.5\]/)
 
-      const styleMatch = messageBodySource.match(/<style scoped>([\s\S]*?)<\/style>/)
-      expect(styleMatch).not.toBeNull()
-      const styleBlock = styleMatch![1]
-      expect(styleBlock).toMatch(/\.v2-bot-markdown\s*\{[^}]*line-height:\s*1\.6/)
-      expect(styleBlock).toMatch(/:deep\(ul\)\s*\{[^}]*list-style-type:\s*disc/)
-      expect(styleBlock).toMatch(/:deep\(ol\)\s*\{[^}]*list-style-type:\s*decimal/)
-      expect(styleBlock).toMatch(/:deep\(strong\)\s*\{[^}]*font-weight:\s*600/)
-      expect(styleBlock).toMatch(/:deep\(em\)\s*\{[^}]*font-style:\s*italic/)
+      expect(markdownCss).toMatch(/\.v2-bot-markdown\s*\{[^}]*line-height:\s*1\.6/)
+      expect(markdownCss).toMatch(/\.v2-bot-markdown\s+ul\s*\{[^}]*list-style-type:\s*disc/)
+      expect(markdownCss).toMatch(/\.v2-bot-markdown\s+ol\s*\{[^}]*list-style-type:\s*decimal/)
+      expect(markdownCss).toMatch(/\.v2-bot-markdown\s+strong\s*\{[^}]*font-weight:\s*600/)
+      expect(markdownCss).toMatch(/\.v2-bot-markdown\s+em\s*\{[^}]*font-style:\s*italic/)
       for (const heading of ['h1', 'h2', 'h3', 'h4', 'h5', 'h6']) {
-        expect(styleBlock).toMatch(new RegExp(`:deep\\(${heading}\\)\\s*\\{[^}]*font-size:`))
+        expect(markdownCss).toMatch(new RegExp(`\\.v2-bot-markdown\\s+${heading}\\s*\\{[^}]*font-size:`))
       }
-      expect(styleBlock).toMatch(/:deep\(pre\.v2-md-pre\)\s*\{[^}]*font-family:[^}]*monospace/)
-      expect(styleBlock).toMatch(/:deep\(pre\.v2-md-pre\)\s*\{[^}]*line-height:\s*1\.5/)
-      expect(styleBlock).toMatch(/:deep\(table\)\s*\{[^}]*overflow-x:\s*auto/)
-      expect(styleBlock).toMatch(/:deep\(table\)\s*\{[^}]*max-width:\s*100%/)
+      expect(markdownCss).toMatch(/\.v2-bot-markdown\s+pre\.v2-md-pre\s*\{[^}]*font-family:[^}]*monospace/)
+      expect(markdownCss).toMatch(/\.v2-bot-markdown\s+pre\.v2-md-pre\s*\{[^}]*line-height:\s*1\.5/)
+      expect(markdownCss).toMatch(/\.v2-bot-markdown\s+table\s*\{[^}]*overflow-x:\s*auto/)
+      expect(markdownCss).toMatch(/\.v2-bot-markdown\s+table\s*\{[^}]*max-width:\s*100%/)
     })
 
     it('resolves self-quote sender in V2ChatPane to displayName or 我 instead of raw u_... UUID', () => {

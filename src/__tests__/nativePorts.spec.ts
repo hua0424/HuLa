@@ -401,7 +401,8 @@ describe('v2/platform/native ports bridge', () => {
       openHomeAndCloseLogin: vi.fn(async () => {}),
       openLoginAndCloseHome: vi.fn(async () => {
         events.push('window_open_login')
-      })
+      }),
+      openExternalUrl: vi.fn(async () => true)
     }
 
     const auth = createTauriAuthPort({
@@ -484,7 +485,8 @@ describe('v2/platform/native ports bridge', () => {
     }
     const windowPort = {
       openHomeAndCloseLogin: vi.fn(async () => {}),
-      openLoginAndCloseHome: vi.fn(async () => {})
+      openLoginAndCloseHome: vi.fn(async () => {}),
+      openExternalUrl: vi.fn(async () => true)
     }
 
     const auth = createTauriAuthPort({

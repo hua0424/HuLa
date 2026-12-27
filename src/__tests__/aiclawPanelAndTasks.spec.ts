@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import V2BotManagementPanel from '@/components/V2BotManagementPanel.vue'
 import V2ChatPane from '@/components/V2ChatPane.vue'
 import { resetV2CoreContextForTest } from '@/core/context'
-import { BOT_MAX_INLINE_TEXT_BYTES, renderSafeBotMarkdown } from '@/core/markdown'
+import { BOT_MAX_INLINE_TEXT_BYTES, renderMarkdownToSafeHtml } from '@/components/chat-render/markdownPipeline'
 import { describeBotTaskState, HANDOVER_UNCONFIRMED_MS, useV2BotStore, type V2BotTaskEntry } from '@/core/stores/bot'
 import { useV2ChatStore } from '@/core/stores/chat'
 import { useV2ContactsStore } from '@/core/stores/contacts'
@@ -902,7 +902,7 @@ describe('v2 #545/#602 BotManagementPanel, Task Status, Group Busy, Manual Refre
       '```'
     ].join('\n')
 
-    const html = renderSafeBotMarkdown(malicious)
+    const html = renderMarkdownToSafeHtml(malicious)
     expect(html).toContain('<h1>')
     expect(html).toContain('<strong>加粗</strong>')
     expect(html).toContain('<em>斜体</em>')
@@ -929,11 +929,11 @@ describe('v2 #545/#602 BotManagementPanel, Task Status, Group Busy, Manual Refre
     expect(anchors[0].getAttribute('href')).toBe('https://example.com/docs')
 
     const nearMax = `${'A'.repeat(250_000)}\n**结尾**`
-    const renderedNearMax = renderSafeBotMarkdown(nearMax)
+    const renderedNearMax = renderMarkdownToSafeHtml(nearMax)
     expect(renderedNearMax).toContain('<strong>结尾</strong>')
 
     const overMax = '中'.repeat(100_000)
-    const renderedOverMax = renderSafeBotMarkdown(overMax)
+    const renderedOverMax = renderMarkdownToSafeHtml(overMax)
     expect(new TextEncoder().encode(renderedOverMax).byteLength).toBeLessThanOrEqual(BOT_MAX_INLINE_TEXT_BYTES + 64)
 
     const wrapper = mount(V2ChatPane, {

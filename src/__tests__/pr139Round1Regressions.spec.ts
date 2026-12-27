@@ -340,7 +340,8 @@ describe('PR #139 Round-1 review regressions (3 P0 + 5 P1 + P2)', () => {
         openHomeAndCloseLogin: vi.fn(async () => {}),
         openLoginAndCloseHome: vi.fn(async (n?: WindowNotice) => {
           notices.push(n)
-        })
+        }),
+        openExternalUrl: vi.fn(async () => true)
       }
       const epoch = new SessionEpochController()
       epoch.syncAuthoritative(2, 'init')

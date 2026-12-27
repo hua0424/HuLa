@@ -109,7 +109,8 @@ export default defineConfig(({ mode }: ConfigEnv) => {
             rootValue: 16, // 1rem = 16px，可根据设计稿调整
             propList: ['*'], // 所有属性都转换
             unitPrecision: 5, // 保留小数位数
-            selectorBlackList: [], // 不转换的类名（可选）
+            selectorBlackList: [/^\.katex/], // 排除 KaTeX 选择器，防止公式基线与分数线变形
+            exclude: /[\\/]katex[\\/]/i, // 双重排除 katex 包内样式（含 .strut/.vlist）
             replace: true, // 替换原来的 px
             mediaQuery: false, // 是否在媒体查询中转换
             minPixelValue: 0 // 最小转换单位

@@ -1,6 +1,6 @@
 import { emit as tauriEmit } from '@tauri-apps/api/event'
 import { WebviewWindow } from '@tauri-apps/api/webviewWindow'
-import type { WindowNotice, WindowPort } from '@/platform/contracts/window'
+import { sanitizeExternalUrl, type WindowNotice, type WindowPort } from '@/platform/contracts/window'
 import { getPlatformContext, type PlatformContext } from '@/platform/runtime'
 
 export interface ManagedWindowHandle {
@@ -30,6 +30,7 @@ export interface TauriWindowAdapter {
   getByLabel(label: string): Promise<ManagedWindowHandle | null>
   create(label: string, options: CreateWindowOptions): Promise<ManagedWindowHandle>
   emitLogout?: () => Promise<void>
+  openExternalUrl?: (safeUrl: string) => Promise<void>
 }
 
 function createDefaultTauriWindowAdapter(): TauriWindowAdapter {
@@ -65,6 +66,10 @@ function createDefaultTauriWindowAdapter(): TauriWindowAdapter {
     },
     async emitLogout() {
       await tauriEmit('logout')
+    },
+    async openExternalUrl(safeUrl: string) {
+      const { openUrl } = await import('@tauri-apps/plugin-opener')
+      await openUrl(safeUrl)
     }
   }
 }
@@ -107,10 +112,23 @@ export function createTauriWindowPort(
   adapter: TauriWindowAdapter = createDefaultTauriWindowAdapter(),
   routes: TauriWindowRoutes = {}
 ): WindowPort {
+  const openExternalUrl = async (rawUrl: string): Promise<boolean> => {
+    const safeUrl = sanitizeExternalUrl(rawUrl)
+    if (!safeUrl) return false
+    if (adapter.openExternalUrl) {
+      await adapter.openExternalUrl(safeUrl)
+    } else {
+      const { openUrl } = await import('@tauri-apps/plugin-opener')
+      await openUrl(safeUrl)
+    }
+    return true
+  }
+
   if (!runtime.isWindows) {
     return {
       async openHomeAndCloseLogin(): Promise<void> {},
-      async openLoginAndCloseHome(): Promise<void> {}
+      async openLoginAndCloseHome(): Promise<void> {},
+      openExternalUrl
     }
   }
 
@@ -188,6 +206,8 @@ export function createTauriWindowPort(
           }
         }
       })
-    }
+    },
+
+    openExternalUrl
   }
 }

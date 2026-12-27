@@ -19,6 +19,7 @@ import { createWebAuthPort, type WebAuthPortHandle } from '@/platform/web/webAut
 import { createWebFilePort } from '@/platform/web/webFilePort'
 import { createWebHttpPort } from '@/platform/web/webHttpPort'
 import { createWebStoragePort } from '@/platform/web/webStoragePort'
+import { createWebWindowPort } from '@/platform/web/webWindowPort'
 import { createWebWsPort } from '@/platform/web/webWsPort'
 
 export type PlatformMode = 'real' | 'mock'
@@ -75,7 +76,7 @@ export function createPlatformContainer(options: CreatePlatformContainerOptions 
   }
 
   const sessionEpoch = new SessionEpochController()
-  const windowPort = options.windowPort ?? createTauriWindowPort(runtime)
+  const windowPort = options.windowPort ?? (runtime.isNative ? createTauriWindowPort(runtime) : createWebWindowPort())
   const endpoints = resolveV2Endpoints({ runtimePlatform: runtime.runtimePlatform })
 
   if (runtime.isNative) {
