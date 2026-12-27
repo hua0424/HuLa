@@ -416,7 +416,7 @@
                   <span>{{ task.refreshing ? '刷新中...' : '手动刷新' }}</span>
                 </button>
                 <button
-                  v-if="item.isSelf && isBotCancellableTask(task)"
+                  v-if="(item.isSelf || allOwnedBotIdSet.has(task.targetBotId)) && isBotCancellableTask(task)"
                   type="button"
                   class="inline-flex items-center gap-4px px-8px py-2px rounded-6px border border-solid border-v2-danger/40 bg-v2-canvas/90 text-v2-danger hover:border-v2-danger text-11px cursor-pointer disabled:opacity-50"
                   :data-testid="`v2-task-cancel-${task.messageId}-${task.targetBotId}`"
@@ -973,15 +973,15 @@ const isBotCancellableTask = (task: V2BotTaskEntry): boolean => {
 const allOwnedBotIdSet = computed(() => new Set(props.allOwnedBotIds ?? []))
 
 const canCancelRunProgress = (progress: V2RunProgressEntry): boolean => {
-  const tasks = props.tasksByMessageId?.[progress.triggerMessageId]
-  if (tasks?.some((t) => t.targetBotId === progress.botId)) {
+  if (allOwnedBotIdSet.value.has(progress.botId)) {
     return true
   }
   const triggerMsg = timelineByMessageId.value[progress.triggerMessageId]
-  if (triggerMsg && (triggerMsg.isSelf || (props.currentUserId && triggerMsg.senderId === props.currentUserId))) {
-    return true
+  if (triggerMsg) {
+    return Boolean(triggerMsg.isSelf || (props.currentUserId && triggerMsg.senderId === props.currentUserId))
   }
-  return allOwnedBotIdSet.value.has(progress.botId)
+  const tasks = props.tasksByMessageId?.[progress.triggerMessageId]
+  return Boolean(tasks?.some((t) => t.targetBotId === progress.botId))
 }
 
 const isTaskCancelling = (messageId: string, botId: string): boolean => {
