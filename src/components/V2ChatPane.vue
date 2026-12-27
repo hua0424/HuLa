@@ -195,7 +195,9 @@
                   :full-text-state-by-id="fullTextStateById"
                   @copy-text="handleCopyText"
                   @load-image="loadAttachmentPreview"
-                  @open-image="openImageAttachment"
+                  @open-image="(att) => openImageLightbox(item, att)"
+                  @open-lightbox="openSvgLightbox"
+                  @preview-file="openFilePreview"
                   @download-file="downloadFileAttachment"
                   @cancel-attachment="cancelAttachmentDownload"
                   @expand-full-text="expandFullText"
@@ -340,7 +342,8 @@
                 :loading-attachments="loadingAttachments"
                 @copy-text="handleCopyText"
                 @load-image="loadAttachmentPreview"
-                @open-image="openImageAttachment"
+                @open-image="(att) => openImageLightbox(item, att)"
+                @preview-file="openFilePreview"
                 @download-file="downloadFileAttachment"
                 @cancel-attachment="cancelAttachmentDownload" />
 
@@ -734,6 +737,16 @@
         </div>
       </footer>
     </template>
+
+    <!-- 文件应用内预览弹层（z-50）与图片/Mermaid 灯箱（z-60，Teleport to body） -->
+    <V2FilePreviewDialog
+      :attachment="previewAttachment"
+      :room-id="room?.roomId ?? null"
+      :suspend-escape="Boolean(lightboxState)"
+      @close="previewAttachment = null"
+      @download="downloadFileAttachment"
+      @open-lightbox="openSvgLightbox" />
+    <V2ImageLightbox :state="lightboxState" @close="lightboxState = null" @download="downloadImageByAttachmentId" />
   </section>
 </template>
 
@@ -760,6 +773,9 @@ import {
   X
 } from 'lucide-vue-next'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import V2FilePreviewDialog from '@/components/chat-render/V2FilePreviewDialog.vue'
+import V2ImageLightbox from '@/components/chat-render/V2ImageLightbox.vue'
+import type { LightboxItem, LightboxState } from '@/components/chat-render/lightboxTypes'
 import V2MessageBody from '@/components/V2MessageBody.vue'
 import { DEFAULT_V2_API_PATH, resolveV2Endpoints } from '@/config/deployment'
 import { showMessageSeq } from '@/config/runtimeConfig'
@@ -879,6 +895,8 @@ const copiedKey = ref<string | null>(null)
 let copiedTimer: ReturnType<typeof setTimeout> | null = null
 
 const isNativePlatform = ref(false)
+const lightboxState = ref<LightboxState | null>(null)
+const previewAttachment = ref<MixedAttachmentItem | null>(null)
 const attachmentPreviewById = ref<Record<string, { url: string; localCached: boolean }>>({})
 const attachmentErrorById = ref<Record<string, { code: string; message: string; retryable: boolean }>>({})
 const loadingAttachments = ref<Record<string, boolean>>({})
@@ -1449,6 +1467,46 @@ const loadAttachmentPreview = async (body: MixedAttachmentItem): Promise<void> =
   await run
 }
 
+const openImageLightbox = (item: V2TimelineItem, clickedImg: MixedAttachmentItem) => {
+  const normalized = normalizeMessageBody(item.kind, item.body)
+  const loadedItems: LightboxItem[] = []
+  let initialIndex = 0
+  for (const img of normalized.images) {
+    const preview = attachmentPreviewById.value[img.attachmentId]
+    if (!preview) continue
+    if (img.attachmentId === clickedImg.attachmentId) {
+      initialIndex = loadedItems.length
+    }
+    loadedItems.push({
+      kind: 'image',
+      src: preview.url,
+      title: img.fileName,
+      attachmentId: img.attachmentId
+    })
+  }
+  if (loadedItems.length === 0) return
+  lightboxState.value = { items: loadedItems, initialIndex }
+}
+
+const openSvgLightbox = (svgItem: LightboxItem) => {
+  lightboxState.value = { items: [svgItem], initialIndex: 0 }
+}
+
+const openFilePreview = (file: MixedAttachmentItem) => {
+  previewAttachment.value = file
+}
+
+const downloadImageByAttachmentId = async (attachmentId: string) => {
+  for (const item of visibleTimeline.value) {
+    const normalized = normalizeMessageBody(item.kind, item.body)
+    const found = normalized.images.find((img) => img.attachmentId === attachmentId)
+    if (found) {
+      await openImageAttachment(found)
+      return
+    }
+  }
+}
+
 const openImageAttachment = async (body: MixedAttachmentItem) => {
   if (!props.room) return
   let ctx: ReturnType<typeof getV2CoreContext>
@@ -1750,6 +1808,8 @@ const expandFullText = async (body: MixedAttachmentItem): Promise<void> => {
 }
 
 const abortAndResetPreviews = () => {
+  lightboxState.value = null
+  previewAttachment.value = null
   for (const ctrl of attachmentAbortControllers.values()) {
     ctrl.abort()
   }

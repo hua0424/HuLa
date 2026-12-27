@@ -2,7 +2,7 @@ import { flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetV2CoreContextForTest } from '@/core/context'
-import { renderSafeBotMarkdown } from '@/core/markdown'
+import { renderMarkdownToSafeHtml } from '@/components/chat-render/markdownPipeline'
 import { BOT_STATUS_POLL_INTERVAL_MS, describeBotTaskState, useV2BotStore } from '@/core/stores/bot'
 import { useV2ChatStore } from '@/core/stores/chat'
 import { useV2SessionStore } from '@/core/stores/session'
@@ -58,7 +58,7 @@ describe('v2 #545 PR #142 P0/P1 & Authoritative R2 Regressions', () => {
       '| a | b |\n| --- |'
     ]
     for (const input of traps) {
-      const html = renderSafeBotMarkdown(input)
+      const html = renderMarkdownToSafeHtml(input)
       expect(typeof html).toBe('string')
       expect(html.length).toBeGreaterThan(0)
     }
@@ -67,40 +67,41 @@ describe('v2 #545 PR #142 P0/P1 & Authoritative R2 Regressions', () => {
   it('P1: enforces CommonMark fenced code block boundaries (```, ~~~, 0-3 spaces, >= opening length, inner shorter/different fences, unclosed EOF)', () => {
     // 4-backtick block containing literal ``` and ~~~ inside without premature closing
     const nestedBackticks = ['````markdown', '```ts', 'const x = 1', '```', '~~~', '````   '].join('\n')
-    const html1 = renderSafeBotMarkdown(nestedBackticks)
+    const html1 = renderMarkdownToSafeHtml(nestedBackticks)
     const div1 = document.createElement('div')
     div1.innerHTML = html1
     const pre1 = div1.querySelectorAll('pre')
     expect(pre1).toHaveLength(1)
-    expect(pre1[0].textContent).toBe('```ts\nconst x = 1\n```\n~~~')
+    expect(pre1[0].textContent?.replace(/\n$/, '')).toBe('```ts\nconst x = 1\n```\n~~~')
 
     // Tilde fence ~~~ containing ``` and shorter ~~ inside, closed by ~~~~
     const tildeFence = ['  ~~~js', '  ```', '  ~~', '  const y = 2', '  ~~~~  '].join('\n')
-    const html2 = renderSafeBotMarkdown(tildeFence)
+    const html2 = renderMarkdownToSafeHtml(tildeFence)
     const div2 = document.createElement('div')
     div2.innerHTML = html2
     const pre2 = div2.querySelectorAll('pre')
     expect(pre2).toHaveLength(1)
-    expect(pre2[0].textContent).toBe('```\n~~\nconst y = 2')
+    expect(pre2[0].textContent?.replace(/\n$/, '')).toBe('```\n~~\nconst y = 2')
 
     // Backtick info-string with backtick is NOT a fenced code block
     const invalidInfo = '```a`b\nplain line'
     const div3 = document.createElement('div')
-    div3.innerHTML = renderSafeBotMarkdown(invalidInfo)
+    div3.innerHTML = renderMarkdownToSafeHtml(invalidInfo)
     expect(div3.querySelectorAll('pre')).toHaveLength(0)
 
-    // 4 leading spaces is NOT a fenced code block
+    // 4 leading spaces is a CommonMark indented code block, NOT a fenced ts code block
     const fourSpaces = '    ```ts\n    code\n    ```'
     const div4 = document.createElement('div')
-    div4.innerHTML = renderSafeBotMarkdown(fourSpaces)
-    expect(div4.querySelectorAll('pre')).toHaveLength(0)
+    div4.innerHTML = renderMarkdownToSafeHtml(fourSpaces)
+    expect(div4.querySelector('code.language-ts')).toBeNull()
+    expect(div4.querySelector('pre')?.textContent).toContain('```ts')
 
     // Unclosed fence safely converges to EOF
     const unclosed = '~~~py\nprint("eof")'
     const div5 = document.createElement('div')
-    div5.innerHTML = renderSafeBotMarkdown(unclosed)
+    div5.innerHTML = renderMarkdownToSafeHtml(unclosed)
     expect(div5.querySelectorAll('pre')).toHaveLength(1)
-    expect(div5.querySelector('pre')?.textContent).toBe('print("eof")')
+    expect(div5.querySelector('pre')?.textContent?.replace(/\n$/, '')).toBe('print("eof")')
   })
 
   it('P1: tokenizes inline code and inline links first so underscores/stars/tildes/parens in URLs and attributes are never corrupted', () => {
@@ -111,7 +112,7 @@ describe('v2 #545 PR #142 P0/P1 & Authoritative R2 Regressions', () => {
       'Bad: [js](javascript:alert(1)) [ent](&#x6a;avascript:alert(1)) [data](data:text/html,<script>1</script>)'
     ].join('\n\n')
 
-    const html = renderSafeBotMarkdown(md)
+    const html = renderMarkdownToSafeHtml(md)
     const div = document.createElement('div')
     div.innerHTML = html
 
@@ -152,7 +153,7 @@ describe('v2 #545 PR #142 P0/P1 & Authoritative R2 Regressions', () => {
 
     for (const payload of payloads) {
       const t0 = performance.now()
-      const html = renderSafeBotMarkdown(payload)
+      const html = renderMarkdownToSafeHtml(payload)
       const elapsedMs = performance.now() - t0
       expect(typeof html).toBe('string')
       expect(elapsedMs).toBeLessThan(1500)

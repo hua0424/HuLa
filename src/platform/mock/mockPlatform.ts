@@ -32,6 +32,7 @@ import {
   MAX_ATTACHMENT_BYTES,
   MAX_AVATAR_BYTES,
   MIN_ATTACHMENT_BYTES,
+  sanitizeExternalUrl,
   SessionEpochStaleError,
   V2HttpError,
   WS_DEFAULT_HEARTBEAT_INTERVAL_MS,
@@ -83,6 +84,7 @@ export interface MockPlatformControls {
   simulateIncomingFrame(frame: V2WsFrame, targetEpoch?: number): boolean
   getSentWsFrames(): Array<{ frame: V2WsFrame; epoch: number }>
   getWindowEvents(): Array<{ action: 'openHomeAndCloseLogin' | 'openLoginAndCloseHome'; notice?: WindowNotice }>
+  getOpenedExternalUrls(): string[]
   getOpenedAttachments(): string[]
   isObjectUrlActive(url: string): boolean
   getActiveObjectUrlCount(): number
@@ -607,12 +609,19 @@ export function createMockPlatform(options: MockPlatformOptions = {}): MockPlatf
 
   // Mock WindowPort
   const windowEvents: Array<{ action: 'openHomeAndCloseLogin' | 'openLoginAndCloseHome'; notice?: WindowNotice }> = []
+  const openedExternalUrls: string[] = []
   const windowPort: WindowPort = {
     async openHomeAndCloseLogin(): Promise<void> {
       windowEvents.push({ action: 'openHomeAndCloseLogin' })
     },
     async openLoginAndCloseHome(notice?: WindowNotice): Promise<void> {
       windowEvents.push({ action: 'openLoginAndCloseHome', notice })
+    },
+    async openExternalUrl(rawUrl: string): Promise<boolean> {
+      const safeUrl = sanitizeExternalUrl(rawUrl)
+      if (!safeUrl) return false
+      openedExternalUrls.push(safeUrl)
+      return true
     }
   }
 
@@ -782,6 +791,9 @@ export function createMockPlatform(options: MockPlatformOptions = {}): MockPlatf
     },
     getWindowEvents() {
       return [...windowEvents]
+    },
+    getOpenedExternalUrls() {
+      return [...openedExternalUrls]
     },
     getOpenedAttachments() {
       return [...openedAttachments]

@@ -134,7 +134,8 @@ function createMinimalPlatformForPane(sessionEpoch: SessionEpochController, file
     file,
     window: {
       openHomeAndCloseLogin: vi.fn(async () => {}),
-      openLoginAndCloseHome: vi.fn(async () => {})
+      openLoginAndCloseHome: vi.fn(async () => {}),
+      openExternalUrl: vi.fn(async () => true)
     }
   }
 }

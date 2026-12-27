@@ -1365,12 +1365,18 @@ describe('v2 #541 M2 Group Chat, Preferences, Notifications, Attachments & Soft-
       expect.any(AbortSignal)
     )
 
-    // 内联图片预览 pixel.png 保持 asset:// 且点击可离线打开
+    // 内联图片预览 pixel.png 保持 asset://，点击打开 V2ImageLightbox，点击灯箱内下载/原生打开触发 openOrSaveAttachment
     await nativeWrapper.get('[data-testid="v2-attachment-load-att_t08_pixel"]').trigger('click')
     await flushPromises()
     const imgEl = nativeWrapper.get('[data-testid="v2-attachment-img-att_t08_pixel"]')
     expect(imgEl.attributes('src')).toContain('asset://')
     await imgEl.trigger('click')
+    await flushPromises()
+    const lightboxEl = document.body.querySelector('[data-testid="v2-image-lightbox"]')
+    expect(lightboxEl).not.toBeNull()
+    const downloadBtn = document.body.querySelector('[data-testid="v2-lightbox-download"]') as HTMLButtonElement | null
+    expect(downloadBtn).not.toBeNull()
+    downloadBtn!.click()
     await flushPromises()
     expect(nativeOpenSpy).toHaveBeenCalledWith(
       'att_t08_pixel',
