@@ -34,15 +34,20 @@ const STATIC_HTML_FORBID_TAGS = [
 
 const STATIC_HTML_FORBID_ATTR = ['srcset', 'ping', 'formaction']
 
+function isPureFragmentHref(raw: string | null): boolean {
+  if (!raw) return false
+  return /^#[^\s#]+$/.test(raw.trim())
+}
+
 /**
  * 静态 HTML 双重安全隔离文档构造器：
  * 1. DOMPurify(WHOLE_DOCUMENT: true) 剥离危险标签与属性；
- * 2. 纵深 DOM 复核清理（兼顾 happy-dom NodeIterator 删节点边界）；
- * 3. 在 <head> 首部强注入无脚本/无外网请求 CSP <meta>；
+ * 2. DOM 复核清理禁用标签/属性、剥离 a/area 的 target 与非纯页内锚点 href；
+ * 3. 通过 DOM 在 doc.head 首部强注入无脚本/无外网请求 CSP <meta>；
  * 4. 配合 <iframe sandbox="" referrerpolicy="no-referrer" :srcdoc> 实现 DOM 与网络层双重零脚本隔离。
  */
 export function buildSafeStaticHtmlDocument(rawHtml: string): string {
-  let sanitized = String(
+  const sanitized = String(
     DOMPurify.sanitize(rawHtml ?? '', {
       WHOLE_DOCUMENT: true,
       FORBID_TAGS: STATIC_HTML_FORBID_TAGS,
@@ -58,14 +63,35 @@ export function buildSafeStaticHtmlDocument(rawHtml: string): string {
     }
     const forbidAttrSet = new Set(STATIC_HTML_FORBID_ATTR)
     for (const el of Array.from(doc.querySelectorAll('*'))) {
+      const tag = el.tagName.toLowerCase()
       for (const attr of Array.from(el.attributes)) {
         const lower = attr.name.toLowerCase()
         if (lower.startsWith('on') || forbidAttrSet.has(lower)) {
           el.removeAttribute(attr.name)
         }
       }
+      if (tag === 'a' || tag === 'area') {
+        el.removeAttribute('target')
+        if (el.hasAttribute('href') && !isPureFragmentHref(el.getAttribute('href'))) {
+          el.removeAttribute('href')
+        }
+        if (el.hasAttribute('xlink:href') && !isPureFragmentHref(el.getAttribute('xlink:href'))) {
+          el.removeAttribute('xlink:href')
+        }
+      }
     }
-    sanitized = doc.documentElement?.outerHTML ?? sanitized
+
+    let head = doc.head
+    if (!head) {
+      head = doc.createElement('head')
+      doc.documentElement.prepend(head)
+    }
+    const cspMeta = doc.createElement('meta')
+    cspMeta.setAttribute('http-equiv', 'Content-Security-Policy')
+    cspMeta.setAttribute('content', STATIC_HTML_CSP_CONTENT)
+    head.prepend(cspMeta)
+
+    return `<!DOCTYPE html>${doc.documentElement.outerHTML}`
   }
 
   let withCsp: string

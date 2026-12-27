@@ -478,6 +478,58 @@ function runUnifiedPipeline(markdown: string): HastRoot {
   return postProcessSanitizedHast(hast)
 }
 
+interface MarkdownFenceSegment {
+  readonly fenced: boolean
+  readonly text: string
+}
+
+/**
+ * 轻量逐行 CommonMark 代码围栏分段器（0-3 前导空格 + >=3 个 ` 或 ~），
+ * 仅用于将围栏外病态 `[` 密度段落与正常代码围栏隔离，不误伤任何合法代码块。
+ */
+function splitByFencedCodeBlocks(source: string): MarkdownFenceSegment[] {
+  const lines = source.split('\n')
+  const segments: MarkdownFenceSegment[] = []
+  let buf: string[] = []
+  let fenceChar = ''
+  let fenceLen = 0
+
+  const flush = (fenced: boolean) => {
+    if (buf.length === 0) return
+    segments.push({ fenced, text: buf.join('\n') })
+    buf = []
+  }
+
+  for (const line of lines) {
+    if (fenceLen === 0) {
+      const openMatch = line.match(/^ {0,3}(`{3,}|~{3,})([^\n]*)$/)
+      if (openMatch) {
+        const ch = openMatch[1][0]
+        const info = openMatch[2]
+        if (!(ch === '`' && info.includes('`'))) {
+          flush(false)
+          fenceChar = ch
+          fenceLen = openMatch[1].length
+          buf.push(line)
+          continue
+        }
+      }
+      buf.push(line)
+    } else {
+      buf.push(line)
+      const closeMatch = line.match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/)
+      if (closeMatch && closeMatch[1][0] === fenceChar && closeMatch[1].length >= fenceLen) {
+        flush(true)
+        fenceChar = ''
+        fenceLen = 0
+      }
+    }
+  }
+
+  flush(fenceLen > 0)
+  return segments
+}
+
 /**
  * 唯一统一 Markdown AST 入口（ChatMarkdownEngine）：
  * UTF-8 截断 -> 货币 `$` 保护 -> unified + remark-parse + remark-gfm(singleTilde:false)
@@ -490,23 +542,36 @@ export function parseMarkdownToHast(markdown: string, maxBytes: number = BOT_MAX
     return { type: 'root', children: [] }
   }
 
-  // 快速防护：仅当文档不含代码围栏且存在单段落 >1024 个 `[` 的病态回溯载荷时，将该病态段落隔离为纯文本 <p>
-  if (!clamped.includes('```') && !clamped.includes('~~~') && hasPathologicalBracketDensity(clamped)) {
-    const blocks = clamped.split(/\n[ \t]*\n/)
-    if (blocks.some((block) => hasPathologicalBracketDensity(block))) {
+  // 快速防护：按代码围栏状态分段，仅对围栏外单段落 >1024 个 `[` 的病态回溯载荷降级为纯文本 <p>，
+  // 含正常围栏代码块与围栏外病态段落的混合文档可同时保留代码块渲染与线性耗时
+  if (hasPathologicalBracketDensity(clamped)) {
+    const segments = splitByFencedCodeBlocks(clamped)
+    const hasOutsidePathological = segments.some(
+      (seg) => !seg.fenced && seg.text.split(/\n[ \t]*\n/).some((para) => hasPathologicalBracketDensity(para))
+    )
+    if (hasOutsidePathological) {
       const children: HastElementContent[] = []
-      for (const block of blocks) {
-        if (!block.trim()) continue
-        if (hasPathologicalBracketDensity(block)) {
-          children.push({
-            type: 'element',
-            tagName: 'p',
-            properties: {},
-            children: [{ type: 'text', value: block }]
-          })
-        } else {
-          const sub = runUnifiedPipeline(block)
+      for (const seg of segments) {
+        if (!seg.text.trim()) continue
+        if (seg.fenced) {
+          const sub = runUnifiedPipeline(seg.text)
           children.push(...(sub.children as HastElementContent[]))
+          continue
+        }
+        const blocks = seg.text.split(/\n[ \t]*\n/)
+        for (const block of blocks) {
+          if (!block.trim()) continue
+          if (hasPathologicalBracketDensity(block)) {
+            children.push({
+              type: 'element',
+              tagName: 'p',
+              properties: {},
+              children: [{ type: 'text', value: block }]
+            })
+          } else {
+            const sub = runUnifiedPipeline(block)
+            children.push(...(sub.children as HastElementContent[]))
+          }
         }
       }
       return { type: 'root', children }

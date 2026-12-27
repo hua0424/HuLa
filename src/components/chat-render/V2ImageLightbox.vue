@@ -44,7 +44,7 @@
             title="适应窗口 (0)"
             @click="resetZoom">
             <RotateCcw :size="15" />
-            <span>Fit</span>
+            <span class="v2-lightbox-btn-label">Fit</span>
           </button>
           <button
             v-if="currentItem.kind === 'image'"
@@ -52,9 +52,10 @@
             class="v2-lightbox-btn"
             data-testid="v2-lightbox-download"
             aria-label="下载或原生打开原图"
+            title="下载 / 原生打开"
             @click="emit('download', currentItem.attachmentId)">
             <Download :size="15" />
-            <span>下载 / 原生打开</span>
+            <span class="v2-lightbox-btn-label">下载 / 原生打开</span>
           </button>
           <button
             type="button"
@@ -118,9 +119,10 @@
 <script setup lang="ts">
 import Panzoom, { type PanzoomObject } from '@panzoom/panzoom'
 import { ChevronLeft, ChevronRight, Download, RotateCcw, X, ZoomIn, ZoomOut } from 'lucide-vue-next'
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { resolveMermaidThemeVars, sanitizeMermaidSvg } from '@/components/chat-render/engines/mermaidEngine'
 import type { LightboxItem, LightboxState } from '@/components/chat-render/lightboxTypes'
+import { getV2CoreContext } from '@/core/context'
 
 const MIN_SCALE = 0.25
 const MAX_SCALE = 8
@@ -140,7 +142,9 @@ const stageRef = ref<HTMLElement | null>(null)
 const panzoomTargetRef = ref<HTMLElement | null>(null)
 
 let panzoomInstance: PanzoomObject | null = null
-let wheelStageEl: HTMLElement | null = null
+let boundTargetEl: HTMLElement | null = null
+let boundStageEl: HTMLElement | null = null
+let unsubEpochChange: (() => void) | null = null
 
 const totalCount = computed(() => props.state?.items.length ?? 0)
 
@@ -172,12 +176,13 @@ const handlePanzoomChange = (event: Event) => {
 }
 
 const destroyPanzoom = () => {
-  if (wheelStageEl) {
-    wheelStageEl.removeEventListener('wheel', handleWheel)
-    wheelStageEl = null
+  if (boundStageEl) {
+    boundStageEl.removeEventListener('wheel', handleWheel)
+    boundStageEl = null
   }
-  if (panzoomTargetRef.value) {
-    panzoomTargetRef.value.removeEventListener('panzoomchange', handlePanzoomChange)
+  if (boundTargetEl) {
+    boundTargetEl.removeEventListener('panzoomchange', handlePanzoomChange)
+    boundTargetEl = null
   }
   if (panzoomInstance) {
     panzoomInstance.destroy()
@@ -185,11 +190,10 @@ const destroyPanzoom = () => {
   }
 }
 
-const initPanzoom = async () => {
+const initPanzoom = () => {
   destroyPanzoom()
   currentScale.value = 1
   if (!props.state || !currentItem.value) return
-  await nextTick()
   const target = panzoomTargetRef.value
   const stage = stageRef.value
   if (!target) return
@@ -206,9 +210,10 @@ const initPanzoom = async () => {
     canvas: true
   })
   target.addEventListener('panzoomchange', handlePanzoomChange)
+  boundTargetEl = target
   if (stage) {
     stage.addEventListener('wheel', handleWheel, { passive: false })
-    wheelStageEl = stage
+    boundStageEl = stage
   }
 }
 
@@ -291,17 +296,45 @@ watch(
       if (typeof window !== 'undefined') {
         window.addEventListener('keydown', handleWindowKeydown)
       }
-      void initPanzoom()
     } else {
-      destroyPanzoom()
+      currentIndex.value = 0
     }
   },
   { immediate: true }
 )
 
-watch(currentIndex, () => {
-  if (props.state) {
-    void initPanzoom()
+// 单一 flush: 'post' 侦听器统一接管 Panzoom 生命周期，同时跟踪模板引用避免首挂 Teleport ref 尚未就绪或切图时双次初始化竞态
+watch(
+  () =>
+    [
+      Boolean(props.state && props.state.items.length > 0),
+      props.state?.items,
+      currentIndex.value,
+      panzoomTargetRef.value,
+      stageRef.value
+    ] as const,
+  ([isOpen, , , target]) => {
+    if (!isOpen || !target) {
+      destroyPanzoom()
+      currentScale.value = 1
+      return
+    }
+    initPanzoom()
+  },
+  { immediate: true, flush: 'post' }
+)
+
+onMounted(() => {
+  try {
+    const ctx = getV2CoreContext()
+    unsubEpochChange = ctx.platform.sessionEpoch.onChange(() => {
+      destroyPanzoom()
+      if (props.state) {
+        emit('close')
+      }
+    })
+  } catch {
+    // 隔离单测无核心上下文时忽略
   }
 })
 
@@ -309,6 +342,8 @@ onBeforeUnmount(() => {
   if (typeof window !== 'undefined') {
     window.removeEventListener('keydown', handleWindowKeydown)
   }
+  unsubEpochChange?.()
+  unsubEpochChange = null
   destroyPanzoom()
 })
 </script>
@@ -325,9 +360,9 @@ onBeforeUnmount(() => {
 }
 
 .v2-lightbox-toolbar {
-  height: 52px;
+  min-height: calc(52px + env(safe-area-inset-top, 0px));
   flex-shrink: 0;
-  padding: 0 16px;
+  padding: env(safe-area-inset-top, 0px) 16px 0;
   background: rgba(15, 23, 42, 0.92);
   border-bottom: 1px solid rgba(255, 255, 255, 0.12);
   color: #f8fafc;
@@ -396,6 +431,34 @@ onBeforeUnmount(() => {
 
 .v2-lightbox-close-btn {
   padding: 5px 7px;
+}
+
+@media (max-width: 640px) {
+  .v2-lightbox-toolbar {
+    padding: env(safe-area-inset-top, 0px) 10px 0;
+    gap: 6px;
+  }
+
+  .v2-lightbox-title-group {
+    gap: 6px;
+  }
+
+  .v2-lightbox-controls {
+    gap: 4px;
+  }
+
+  .v2-lightbox-scale {
+    min-width: 38px;
+    font-size: 11px;
+  }
+
+  .v2-lightbox-btn {
+    padding: 5px 7px;
+  }
+
+  .v2-lightbox-btn-label {
+    display: none;
+  }
 }
 
 .v2-lightbox-stage {

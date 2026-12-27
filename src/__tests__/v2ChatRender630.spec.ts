@@ -873,4 +873,443 @@ describe('aichat V2 #630: Orca-aligned chat rich-text rendering, lightbox & text
       }
     })
   })
+
+  // =========================================================================
+  // MF-8: R1 Review Mandatory Fixes (MF-1..MF-6) & Targeted Behavioral Tests
+  // =========================================================================
+  describe('R1 Review Mandatory Fixes (MF-1..MF-6 & Behavioral Assertions)', () => {
+    it('MF-1: injects CSP <meta> as doc.head.firstElementChild via DOM even with fake <head> text/comments or missing <head>', () => {
+      const fakeHeadInBody =
+        '<!-- <head>fake</head> --><html><body><p>literal &lt;head&gt; tag</p><div data-note="<head>">ok</div></body></html>'
+      const out1 = buildSafeStaticHtmlDocument(fakeHeadInBody)
+      const doc1 = new DOMParser().parseFromString(out1, 'text/html')
+      const first1 = doc1.head?.firstElementChild
+      expect(first1?.tagName.toLowerCase()).toBe('meta')
+      expect(first1?.getAttribute('http-equiv')).toBe('Content-Security-Policy')
+      expect(first1?.getAttribute('content')).toBe(STATIC_HTML_CSP_CONTENT)
+      expect(doc1.body?.textContent).toContain('literal <head> tag')
+
+      const withoutHead = '<html><body><style>p{color:blue}</style><p>body only</p></body></html>'
+      const out2 = buildSafeStaticHtmlDocument(withoutHead)
+      const doc2 = new DOMParser().parseFromString(out2, 'text/html')
+      const first2 = doc2.head?.firstElementChild
+      expect(first2?.tagName.toLowerCase()).toBe('meta')
+      expect(first2?.getAttribute('http-equiv')).toBe('Content-Security-Policy')
+      expect(first2?.getAttribute('content')).toBe(STATIC_HTML_CSP_CONTENT)
+    })
+
+    it('MF-2: strips non-fragment href and target on <a> and <area> while preserving pure in-page #section-1 anchor', () => {
+      const html = [
+        '<!DOCTYPE html><html><body>',
+        '<a id="frag" href="#section-1" target="_blank">Jump</a>',
+        '<a id="ext" href="https://evil.example/phish" target="_top">External</a>',
+        '<a id="proto" href="//evil.example/rel" target="_blank">ProtocolRel</a>',
+        '<a id="path" href="/internal/admin" target="_self">Path</a>',
+        '<a id="rel" href="other.html">Rel</a>',
+        '<a id="mail" href="mailto:test@example.com">Mail</a>',
+        '<a id="empty-hash" href="#">EmptyHash</a>',
+        '<map name="m">',
+        '  <area id="area-frag" href="#section-2" target="_blank" shape="rect" coords="0,0,10,10">',
+        '  <area id="area-ext" href="https://evil.example/area" target="_blank" shape="rect" coords="0,0,10,10">',
+        '</map>',
+        '</body></html>'
+      ].join('\n')
+
+      const safe = buildSafeStaticHtmlDocument(html)
+      const doc = new DOMParser().parseFromString(safe, 'text/html')
+
+      const frag = doc.getElementById('frag')
+      expect(frag?.getAttribute('href')).toBe('#section-1')
+      expect(frag?.hasAttribute('target')).toBe(false)
+
+      for (const id of ['ext', 'proto', 'path', 'rel', 'mail', 'empty-hash']) {
+        const el = doc.getElementById(id)
+        expect(el?.hasAttribute('href')).toBe(false)
+        expect(el?.hasAttribute('target')).toBe(false)
+      }
+
+      const areaFrag = doc.getElementById('area-frag')
+      expect(areaFrag?.getAttribute('href')).toBe('#section-2')
+      expect(areaFrag?.hasAttribute('target')).toBe(false)
+
+      const areaExt = doc.getElementById('area-ext')
+      expect(areaExt?.hasAttribute('href')).toBe(false)
+      expect(areaExt?.hasAttribute('target')).toBe(false)
+    })
+
+    it('MF-3: hardens sanitizeMermaidSvg against image/feImage/animate*/set, non-fragment href/xlink:href, and unsafe/non-SVG <style> rules', () => {
+      const maliciousSvg = [
+        '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" class="pele">',
+        '  <style>',
+        '    @import url("https://evil.example/leak.css");',
+        '    body { display: none; }',
+        '    :root { --v2-bg-canvas: red; }',
+        '    * { opacity: 0; }',
+        '    div.chat { visibility: hidden; }',
+        '    .pele-node rect { fill: #f7f9fc; background-image: url("https://evil.example/bg.png"); filter: url(#shadow); }',
+        '    path.edge { stroke: #64748b; }',
+        '  </style>',
+        '  <defs>',
+        '    <linearGradient id="base-grad"><stop offset="0%" stop-color="#fff" /></linearGradient>',
+        '    <linearGradient id="good-ref" href="#base-grad" />',
+        '    <linearGradient id="bad-ref" href="https://evil.example/sprite.svg#icon" xlink:href="https://evil.example/x.svg#y" />',
+        '  </defs>',
+        '  <image href="https://evil.example/pixel.png" width="10" height="10" />',
+        '  <filter id="f"><feImage xlink:href="https://evil.example/fe.png" /></filter>',
+        '  <rect width="40" height="20">',
+        '    <animate attributeName="x" from="0" to="10" dur="1s" />',
+        '    <animateTransform attributeName="transform" type="rotate" from="0" to="360" dur="1s" />',
+        '    <animateMotion path="M0,0 L10,10" dur="1s" />',
+        '    <set attributeName="fill" to="red" />',
+        '  </rect>',
+        '</svg>'
+      ].join('\n')
+
+      const cleaned = sanitizeMermaidSvg(maliciousSvg)
+      const lower = cleaned.toLowerCase()
+      expect(lower).not.toContain('<image')
+      expect(lower).not.toContain('<feimage')
+      expect(lower).not.toContain('<animate')
+      expect(lower).not.toContain('<animatetransform')
+      expect(lower).not.toContain('<animatemotion')
+      expect(lower).not.toContain('<set')
+      expect(lower).not.toContain('@import')
+      expect(lower).not.toContain('evil.example')
+      expect(lower).not.toContain('body')
+      expect(lower).not.toContain(':root')
+      expect(lower).not.toContain('div.chat')
+
+      const doc = new DOMParser().parseFromString(cleaned, 'image/svg+xml')
+      const goodRef = doc.querySelector('#good-ref')
+      expect(goodRef?.getAttribute('href')).toBe('#base-grad')
+      const badRef = doc.querySelector('#bad-ref')
+      expect(badRef?.hasAttribute('href')).toBe(false)
+      expect(badRef?.hasAttribute('xlink:href')).toBe(false)
+
+      const styleText = doc.querySelector('style')?.textContent ?? ''
+      expect(styleText).toContain('.pele-node rect')
+      expect(styleText).toContain('fill: #f7f9fc')
+      expect(styleText).toContain('filter: url(#shadow)')
+      expect(styleText).toContain('path.edge')
+      expect(styleText).toContain('stroke: #64748b')
+    })
+
+    it('MF-4: protects outside pathological bracket paragraph even when mixed with normal fenced code blocks (< 1500ms)', () => {
+      const mixed = [
+        '```ts',
+        'export const safe = [1, 2, 3]',
+        '```',
+        '',
+        '[a]('.repeat(60_000),
+        '',
+        '~~~python',
+        'print("still rendered")',
+        '~~~'
+      ].join('\n')
+
+      const t0 = performance.now()
+      const hast = parseMarkdownToHast(mixed)
+      const elapsedMs = performance.now() - t0
+
+      expect(elapsedMs).toBeLessThan(1500)
+      expect(hast.type).toBe('root')
+      const html = renderMarkdownToSafeHtml(mixed)
+      expect(html).toContain('class="language-ts"')
+      expect(html).toContain('export const safe = [1, 2, 3]')
+      expect(html).toContain('class="language-python"')
+      expect(html).toContain('print("still rendered")')
+    })
+
+    it('MF-5: clicking Copy Table updates only table state without remounting or resetting sibling V2CodeBlock Wrap state', async () => {
+      const writeText = vi.fn(async (_text: string) => {})
+      const origClipboard = navigator.clipboard
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { writeText }
+      })
+
+      const md = [
+        '| ColA | ColB |',
+        '| --- | --- |',
+        '| 1 | 2 |',
+        '',
+        '```ts',
+        'export const preserveState = true',
+        '```'
+      ].join('\n')
+
+      const wrapper = mount(V2MarkdownContent, {
+        props: { source: md }
+      })
+
+      try {
+        // 先切换兄弟 V2CodeBlock 的 Wrap 局部状态为开启，并记录其 DOM 实例引用
+        const codeBlockElBefore = wrapper.get('[data-testid="v2-code-block"]').element
+        await wrapper.get('[data-testid="v2-code-block-wrap"]').trigger('click')
+        expect(wrapper.get('pre.v2-md-pre').classes()).toContain('is-wrapped')
+
+        // 点击复制表格 -> 表格按钮变为「已复制」，但兄弟 V2CodeBlock DOM 节点与 Wrap 状态保持不变
+        await wrapper.get('[data-testid="v2-md-table-copy"]').trigger('click')
+        await flushPromises()
+
+        expect(writeText).toHaveBeenCalledWith('ColA\tColB\n1\t2')
+        expect(wrapper.get('[data-testid="v2-md-table-copy"]').text()).toContain('已复制')
+        expect(wrapper.get('[data-testid="v2-code-block"]').element).toBe(codeBlockElBefore)
+        expect(wrapper.get('pre.v2-md-pre').classes()).toContain('is-wrapped')
+      } finally {
+        Object.defineProperty(navigator, 'clipboard', {
+          configurable: true,
+          value: origClipboard
+        })
+        wrapper.unmount()
+      }
+    })
+
+    it('MF-6: initializes Panzoom once on open (even with non-zero initialIndex) and detaches tracked target/stage listeners on switch and close', async () => {
+      let listenerOwner: object | null = document.createElement('div')
+      while (listenerOwner && !Object.hasOwn(listenerOwner, 'addEventListener')) {
+        listenerOwner = Object.getPrototypeOf(listenerOwner)
+      }
+      const proto = listenerOwner as EventTarget
+      const targetAddSpy = vi.spyOn(proto, 'addEventListener')
+      const targetRemoveSpy = vi.spyOn(proto, 'removeEventListener')
+
+      const items = [
+        { kind: 'image' as const, src: 'blob:1', title: 'first.png', attachmentId: 'i1' },
+        { kind: 'image' as const, src: 'blob:2', title: 'second.png', attachmentId: 'i2' }
+      ]
+
+      const wrapper = mount(V2ImageLightbox, {
+        props: {
+          state: { items, initialIndex: 1 }
+        }
+      })
+      await flushPromises()
+
+      try {
+        const panzoomAdds = targetAddSpy.mock.calls.filter(([evt]) => evt === 'panzoomchange')
+        const wheelAdds = targetAddSpy.mock.calls.filter(([evt]) => evt === 'wheel')
+        expect(panzoomAdds).toHaveLength(1)
+        expect(wheelAdds).toHaveLength(1)
+        expect(document.body.querySelector('[data-testid="v2-lightbox-counter"]')?.textContent?.trim()).toBe('2 / 2')
+
+        // 切换到上一张：旧监听被解绑，新监听重新绑定一次
+        ;(document.body.querySelector('[data-testid="v2-lightbox-prev"]') as HTMLButtonElement).click()
+        await flushPromises()
+        expect(targetRemoveSpy.mock.calls.filter(([evt]) => evt === 'panzoomchange')).toHaveLength(1)
+        expect(targetRemoveSpy.mock.calls.filter(([evt]) => evt === 'wheel')).toHaveLength(1)
+        expect(targetAddSpy.mock.calls.filter(([evt]) => evt === 'panzoomchange')).toHaveLength(2)
+        expect(targetAddSpy.mock.calls.filter(([evt]) => evt === 'wheel')).toHaveLength(2)
+
+        // 关闭（state -> null）：即便 v-if 已卸载 DOM，仍精确解绑已跟踪的 target/stage 监听
+        await wrapper.setProps({ state: null })
+        await flushPromises()
+        expect(targetRemoveSpy.mock.calls.filter(([evt]) => evt === 'panzoomchange')).toHaveLength(2)
+        expect(targetRemoveSpy.mock.calls.filter(([evt]) => evt === 'wheel')).toHaveLength(2)
+      } finally {
+        wrapper.unmount()
+      }
+    })
+
+    it('Behavioral 7: previews att_ts code file in V2FilePreviewDialog via readAttachmentText -> V2CodeBlock with TypeScript label', async () => {
+      const platform = createPlatformContainer({ mode: 'mock', runtimePlatform: 'web' })
+      bindV2CoreContext(platform)
+
+      const tsSource = 'export function greet(name: string): string {\n  return "hello " + name\n}'
+      const readTextSpy = vi.spyOn(platform.file, 'readAttachmentText').mockResolvedValueOnce(tsSource)
+
+      const tsAtt: MixedAttachmentItem = {
+        kind: 'FILE',
+        attachmentId: 'att_ts',
+        fileName: 'index.ts',
+        contentType: 'text/plain',
+        byteSize: tsSource.length
+      }
+
+      const wrapper = mount(V2FilePreviewDialog, {
+        props: { attachment: tsAtt, roomId: 'room_630' }
+      })
+
+      try {
+        await vi.waitFor(
+          () => {
+            expect(document.body.querySelector('[data-testid="v2-code-block-lang"]')?.textContent).toBe('TypeScript')
+          },
+          { timeout: 5000 }
+        )
+        expect(readTextSpy).toHaveBeenCalledTimes(1)
+        expect(document.body.querySelector('[data-testid="v2-code-block"]')?.textContent).toContain(
+          'export function greet'
+        )
+      } finally {
+        wrapper.unmount()
+      }
+    })
+
+    it('Behavioral 8: aborts pending readAttachmentText on dialog close or attachment switch and ignores late resolution/rejection', async () => {
+      const platform = createPlatformContainer({ mode: 'mock', runtimePlatform: 'web' })
+      bindV2CoreContext(platform)
+
+      const signals: AbortSignal[] = []
+      let resolveFirst!: (val: string) => void
+      let rejectSecond!: (err: Error) => void
+      let callNum = 0
+
+      vi.spyOn(platform.file, 'readAttachmentText').mockImplementation((params) => {
+        callNum += 1
+        if (params.signal) signals.push(params.signal)
+        if (callNum === 1) {
+          return new Promise<string>((resolve) => {
+            resolveFirst = resolve
+          })
+        }
+        if (callNum === 2) {
+          return new Promise<string>((_resolve, reject) => {
+            rejectSecond = reject
+          })
+        }
+        return Promise.resolve('export const fresh = 3')
+      })
+
+      const att1: MixedAttachmentItem = {
+        kind: 'FILE',
+        attachmentId: 'att_slow_1',
+        fileName: 'a.ts',
+        contentType: 'text/plain',
+        byteSize: 64
+      }
+      const att2: MixedAttachmentItem = {
+        kind: 'FILE',
+        attachmentId: 'att_slow_2',
+        fileName: 'b.ts',
+        contentType: 'text/plain',
+        byteSize: 64
+      }
+      const att3: MixedAttachmentItem = {
+        kind: 'FILE',
+        attachmentId: 'att_fast_3',
+        fileName: 'c.ts',
+        contentType: 'text/plain',
+        byteSize: 64
+      }
+
+      const wrapper = mount(V2FilePreviewDialog, {
+        props: { attachment: att1, roomId: 'room_630' }
+      })
+
+      try {
+        await flushPromises()
+        expect(signals).toHaveLength(1)
+        expect(signals[0].aborted).toBe(false)
+
+        // 切换附件 att1 -> att2：att1 的 AbortSignal 立即中止，迟到 resolve 绝不覆盖 att2
+        await wrapper.setProps({ attachment: att2 })
+        await flushPromises()
+        expect(signals[0].aborted).toBe(true)
+        expect(signals).toHaveLength(2)
+
+        resolveFirst('STALE_CONTENT_FROM_ATT1')
+        await flushPromises()
+        expect(document.body.textContent).not.toContain('STALE_CONTENT_FROM_ATT1')
+
+        // 再切换到 att3：att2 的 AbortSignal 立即中止，迟到 reject 绝不污染 att3 成功内容
+        await wrapper.setProps({ attachment: att3 })
+        await flushPromises()
+        expect(signals[1].aborted).toBe(true)
+
+        rejectSecond(new V2HttpError(503, 'ATTACHMENT_UNAVAILABLE', 'late error', 'req_late'))
+        await flushPromises()
+        expect(document.body.querySelector('[data-testid="v2-file-preview-error"]')).toBeNull()
+        expect(document.body.querySelector('[data-testid="v2-code-block"]')?.textContent).toContain(
+          'export const fresh = 3'
+        )
+      } finally {
+        wrapper.unmount()
+      }
+    })
+
+    it('Behavioral 9: sessionEpoch account switch closes BOTH V2FilePreviewDialog and V2ImageLightbox', async () => {
+      const platform = createPlatformContainer({ mode: 'mock', runtimePlatform: 'web' })
+      bindV2CoreContext(platform)
+
+      vi.spyOn(platform.file, 'readAttachmentText').mockResolvedValue('# Account A Doc')
+
+      const roomA = makeRoomView({ roomId: 'room_epoch' })
+      const msg = makeMessageItem({
+        messageId: 'm_epoch',
+        kind: 'MIXED',
+        body: {
+          text: '切号测试',
+          attachments: [
+            { kind: 'IMAGE', attachmentId: 'img_ep', fileName: 'ep.png', contentType: 'image/png', byteSize: 256 },
+            { kind: 'FILE', attachmentId: 'file_ep', fileName: 'ep.md', contentType: 'text/markdown', byteSize: 128 }
+          ]
+        }
+      })
+
+      // 1) 在 V2ChatPane 集成中同时打开文件预览与图片灯箱，sessionEpoch.bump() 一键关闭两个弹层
+      const pane = mount(V2ChatPane, {
+        props: {
+          room: roomA,
+          timeline: [msg],
+          hasMore: false,
+          loadingHistory: false,
+          currentUserId: 'usr_alice_01'
+        }
+      })
+
+      try {
+        await pane.get('[data-testid="v2-attachment-load-img_ep"]').trigger('click')
+        await flushPromises()
+        await pane.get('[data-testid="v2-attachment-preview-file_ep"]').trigger('click')
+        await flushPromises()
+        await pane.get('[data-testid="v2-attachment-img-img_ep"]').trigger('click')
+        await flushPromises()
+
+        expect(document.body.querySelector('[data-testid="v2-file-preview-dialog"]')).not.toBeNull()
+        expect(document.body.querySelector('[data-testid="v2-image-lightbox"]')).not.toBeNull()
+
+        platform.sessionEpoch.bump('account_switch')
+        await flushPromises()
+
+        expect(document.body.querySelector('[data-testid="v2-file-preview-dialog"]')).toBeNull()
+        expect(document.body.querySelector('[data-testid="v2-image-lightbox"]')).toBeNull()
+      } finally {
+        pane.unmount()
+      }
+
+      // 2) 独立挂载的 V2ImageLightbox 与 V2FilePreviewDialog 也会在 sessionEpoch.bump() 时各自发射 close
+      const standaloneLb = mount(V2ImageLightbox, {
+        props: {
+          state: {
+            initialIndex: 0,
+            items: [{ kind: 'image', src: 'blob:solo', title: 'solo.png', attachmentId: 'solo_1' }]
+          }
+        }
+      })
+      const standaloneDlg = mount(V2FilePreviewDialog, {
+        props: {
+          attachment: {
+            kind: 'FILE',
+            attachmentId: 'solo_md',
+            fileName: 'solo.md',
+            contentType: 'text/markdown',
+            byteSize: 64
+          },
+          roomId: 'room_epoch'
+        }
+      })
+
+      try {
+        await flushPromises()
+        platform.sessionEpoch.bump('account_switch_2')
+        await flushPromises()
+        expect(standaloneLb.emitted('close')).toHaveLength(1)
+        expect(standaloneDlg.emitted('close')).toHaveLength(1)
+      } finally {
+        standaloneLb.unmount()
+        standaloneDlg.unmount()
+      }
+    })
+  })
 })
