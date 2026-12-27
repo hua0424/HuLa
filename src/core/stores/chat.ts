@@ -1166,13 +1166,14 @@ export const useV2ChatStore = defineStore(
                 ...resp.data.messages
                   .filter(
                     (m) =>
-                      m.senderId === currentUserId &&
-                      (isDirectBot ||
-                        (Array.isArray(m.mentions) && m.mentions.length > 0) ||
-                        activeRunMsgIds.has(m.messageId) ||
-                        Boolean(
-                          trackedRoomTasks && Object.values(trackedRoomTasks).some((t) => t.messageId === m.messageId)
-                        ))
+                      (m.senderId === currentUserId &&
+                        (isDirectBot ||
+                          (Array.isArray(m.mentions) && m.mentions.length > 0) ||
+                          activeRunMsgIds.has(m.messageId) ||
+                          Boolean(
+                            trackedRoomTasks && Object.values(trackedRoomTasks).some((t) => t.messageId === m.messageId)
+                          ))) ||
+                      (m.senderType === 'BOT' && Array.isArray(m.mentions) && m.mentions.length > 0)
                   )
                   .map((m) => m.messageId),
                 ...trackedNonTerminalMsgIds
