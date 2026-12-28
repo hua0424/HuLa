@@ -40,29 +40,24 @@ import { V2HttpError } from '@/platform/contracts/http'
 import { MAX_EXTERNAL_URL_CHARS, sanitizeExternalUrl } from '@/platform/contracts/window'
 import { createTauriWindowPort } from '@/platform/native/tauriWindowPort'
 import { createPlatformContext } from '@/platform/runtime'
+import {
+  makeRoomView as baseMakeRoomView,
+  makeTimelineItem as baseMakeTimelineItem
+} from '@/__tests__/helpers/v2Fixtures'
 import { createWebWindowPort } from '@/platform/web/webWindowPort'
 
-function makeRoomView(overrides: Partial<V2RoomView> = {}): V2RoomView {
-  return {
+const makeRoomView = (overrides: Partial<V2RoomView> = {}) =>
+  baseMakeRoomView({
     roomId: 'room_630',
     roomType: 'DIRECT',
     name: 'AI 助手',
-    avatarUrl: null,
+    displayName: 'AI 助手',
     peerUserId: 'bot_630',
     ownerId: null,
     myRole: null,
     allMuted: false,
     mySpeakMutedUntil: null,
-    memberEpoch: '1',
-    membershipVersion: '1',
-    pinned: false,
-    muted: false,
-    roomLastSeq: '10',
-    serverUnreadCount: 0,
-    previewJson: null,
     updatedAt: '2026-12-27T08:00:00.000Z',
-    readSeq: '10',
-    remark: null,
     peerUser: {
       id: 'bot_630',
       username: 'bot_630',
@@ -70,38 +65,28 @@ function makeRoomView(overrides: Partial<V2RoomView> = {}): V2RoomView {
       avatarUrl: null,
       accountType: 'BOT'
     },
-    displayName: 'AI 助手',
-    displayAvatarUrl: null,
-    previewText: '',
-    unreadCount: 0,
     ...overrides
-  }
-}
+  })
 
-function makeMessageItem(overrides: Partial<V2TimelineItem> = {}): V2TimelineItem {
+const makeMessageItem = (overrides: Partial<V2TimelineItem> = {}) => {
   const body = overrides.body ?? { text: overrides.text ?? 'hello' }
   const kind = overrides.kind ?? 'TEXT'
   const messageId = overrides.messageId ?? 'm_630_1'
-  return {
+  return baseMakeTimelineItem({
     key: `msg:${messageId}`,
     roomId: 'room_630',
     messageId,
-    clientMessageId: null,
     seq: '10',
     senderId: 'bot_630',
     senderType: 'BOT',
     kind,
     body,
     text: formatMessagePreviewText(kind, body),
-    mentions: [],
-    inReplyTo: null,
     committedAt: '2026-12-27T08:00:00.000Z',
     createdAtMs: 1_798_360_000_000,
     isSelf: false,
-    status: 'SENT',
-    errorCode: null,
     ...overrides
-  }
+  })
 }
 
 function loadLocalHighlightsWasm(): ArrayBuffer {

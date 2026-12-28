@@ -15,36 +15,24 @@ import { useV2SessionStore } from '@/core/stores/session'
 import type { BotDetail, ContactItemDto, HostSummary, RoomSummaryDto, V2RoomView, V2TimelineItem } from '@/core/types'
 import { createPlatformContainer } from '@/platform'
 import { V2HttpError } from '@/platform/contracts/http'
+import {
+  makeDeferred as deferred,
+  makeRoomView as baseMakeRoomView,
+  makeTimelineItem as baseMakeTimelineItem
+} from '@/__tests__/helpers/v2Fixtures'
 import V2DesktopShellView from '@/views/V2DesktopShellView.vue'
 
-function deferred<T>() {
-  let resolve!: (value: T | PromiseLike<T>) => void
-  let reject!: (reason?: unknown) => void
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res
-    reject = rej
-  })
-  return { promise, resolve, reject }
-}
-
-function makeDirectRoomView(overrides: Partial<V2RoomView> = {}): V2RoomView {
-  return {
+const makeDirectRoomView = (overrides: Partial<V2RoomView> = {}) =>
+  baseMakeRoomView({
     roomId: 'dir_bot_1',
     roomType: 'DIRECT',
     name: 'Code Bot',
-    avatarUrl: null,
+    displayName: 'Code Bot',
     peerUserId: 'bot_1',
     ownerId: null,
-    memberEpoch: '1',
-    membershipVersion: '1',
-    pinned: false,
-    muted: false,
     roomLastSeq: '2',
-    serverUnreadCount: 0,
-    previewJson: null,
-    updatedAt: '2026-12-23T08:00:00.000Z',
     readSeq: '2',
-    remark: null,
+    updatedAt: '2026-12-23T08:00:00.000Z',
     peerUser: {
       id: 'bot_1',
       username: 'bot_1',
@@ -52,36 +40,19 @@ function makeDirectRoomView(overrides: Partial<V2RoomView> = {}): V2RoomView {
       avatarUrl: null,
       accountType: 'BOT'
     },
-    displayName: 'Code Bot',
-    displayAvatarUrl: null,
-    previewText: '',
-    unreadCount: 0,
     ...overrides
-  }
-}
+  })
 
-function makeTimelineItem(overrides: Partial<V2TimelineItem> = {}): V2TimelineItem {
-  return {
-    key: 'msg:m_1',
+const makeTimelineItem = (overrides: Partial<V2TimelineItem> = {}) =>
+  baseMakeTimelineItem({
     roomId: 'dir_bot_1',
-    messageId: 'm_1',
-    clientMessageId: null,
-    seq: '1',
     senderId: 'u_self_uuid_001',
-    senderType: 'HUMAN',
-    kind: 'TEXT',
     body: { text: '你在线吗' },
     text: '你在线吗',
-    mentions: [],
-    inReplyTo: null,
     committedAt: '2026-12-23T08:00:00.000Z',
     createdAtMs: 1798012800000,
-    isSelf: true,
-    status: 'SENT',
-    errorCode: null,
     ...overrides
-  }
-}
+  })
 
 describe('v2 #589 web desktop fixes', () => {
   beforeEach(() => {

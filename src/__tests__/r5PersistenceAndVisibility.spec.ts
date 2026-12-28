@@ -9,76 +9,51 @@ import { useV2ContactsStore } from '@/core/stores/contacts'
 import { useV2SessionStore } from '@/core/stores/session'
 import type { ContactItemDto, RoomSummaryDto, ServerMessageDto, V2TimelineItem } from '@/core/types'
 import { V2HttpError } from '@/platform/contracts/http'
+import {
+  makeDeferred,
+  makePublicUser,
+  makeRoomSummary as baseMakeRoomSummary,
+  makeServerMessage as baseMakeServerMessage
+} from '@/__tests__/helpers/v2Fixtures'
 import { createMockPlatform } from '@/platform/mock/mockPlatform'
 
-function makeDeferred<T = void>() {
-  let resolve!: (value: T | PromiseLike<T>) => void
-  let reject!: (reason?: unknown) => void
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res
-    reject = rej
-  })
-  return { promise, resolve, reject }
-}
+const makeContact = (userId: string, username: string, remark: string | null = null): ContactItemDto => ({
+  user: makePublicUser({ id: userId, username, displayName: username.toUpperCase() }),
+  remark
+})
 
-function makeContact(userId: string, username: string, remark: string | null = null): ContactItemDto {
-  return {
-    user: {
-      id: userId,
-      username,
-      displayName: username.toUpperCase(),
-      avatarUrl: null,
-      accountType: 'HUMAN'
-    },
-    remark
-  }
-}
-
-function makeMessage(
+const makeMessage = (
   roomId: string,
   seq: number,
   senderId: string,
   text: string,
   overrides: Partial<ServerMessageDto> = {}
-): ServerMessageDto {
-  return {
+) =>
+  baseMakeServerMessage({
     messageId: `m_${roomId}_seq${seq}`,
     seq: String(seq),
     senderId,
     senderType: 'HUMAN',
-    kind: 'TEXT',
     body: { text },
-    mentions: [],
-    inReplyTo: null,
     committedAt: `2026-12-12T10:00:${String(seq % 60).padStart(2, '0')}.000Z`,
     ...overrides
-  }
-}
+  })
 
-function makeRoom(overrides: Partial<RoomSummaryDto> = {}): RoomSummaryDto {
-  return {
+const makeRoom = (overrides: Partial<RoomSummaryDto> = {}) =>
+  baseMakeRoomSummary({
     roomId: 'r_synth_epoch4',
-    roomType: 'GROUP',
     name: 'Synth Epoch Room',
-    avatarUrl: null,
-    peerUserId: null,
     ownerId: 'usr_owner',
     memberEpoch: '3',
     membershipVersion: '3',
-    joinAfterSeq: '0',
-    pinned: false,
-    muted: false,
     roomLastSeq: '2',
     readSeq: '2',
-    visibleUnreadCount: 0,
     previewMessage: makeMessage('r_synth_epoch4', 2, 'u_synth_other', 'SYNTH-PRE-REJOIN-SEQ2-CONTENT', {
       messageId: 'm_synth_seq2'
     }),
     updatedAt: '2026-12-12T10:00:02.000Z',
-    remark: null,
     ...overrides
-  }
-}
+  })
 
 describe('v2 R5 persistence & visibility regressions (P1-1 contacts + P1-2 room eviction / memberEpoch / joinAfterSeq)', () => {
   beforeEach(() => {

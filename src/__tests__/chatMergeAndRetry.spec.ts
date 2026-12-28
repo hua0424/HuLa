@@ -5,22 +5,19 @@ import { useV2ChatStore } from '@/core/stores/chat'
 import { useV2SessionStore } from '@/core/stores/session'
 import type { RoomSummaryDto, ServerMessageDto } from '@/core/types'
 import { createPlatformContainer } from '@/platform'
+import { makeServerMessage as baseMakeServerMessage } from '@/__tests__/helpers/v2Fixtures'
 import { V2HttpError } from '@/platform/contracts/http'
 
-function makeServerMessage(seq: number, senderId: string, text: string, clientMessageId?: string): ServerMessageDto {
-  return {
+const makeServerMessage = (seq: number, senderId: string, text: string, clientMessageId?: string) =>
+  baseMakeServerMessage({
     messageId: `m_${seq}`,
     seq: String(seq),
     senderId,
     senderType: 'HUMAN',
-    kind: 'TEXT',
     body: { text },
-    mentions: [],
-    inReplyTo: null,
     committedAt: `2026-12-11T10:00:${String(seq % 60).padStart(2, '0')}.000Z`,
     ...(clientMessageId ? { clientMessageId } : {})
-  }
-}
+  })
 
 describe('v2/core chat merge, T03 55-msg pagination, optimistic claim, retry/409 & P1-6 readSeq', () => {
   beforeEach(() => {

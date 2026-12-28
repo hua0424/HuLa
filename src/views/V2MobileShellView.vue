@@ -46,38 +46,10 @@
           @left-room="settingsOpen = false" />
         <V2ChatPane
           v-else-if="activeTab === 'chat' && chatStore.activeRoomId"
-          :room="chatStore.activeRoom"
-          :timeline="chatStore.activeTimeline"
-          :has-more="activeRoomHasMore"
-          :loading-history="activeRoomLoadingHistory"
+          v-bind="chatPaneProps"
           :show-back="true"
-          :send-error="sendError"
-          :sending="sendingComposed"
-          :members="activeRoomMembers"
-          :users-by-id="usersByIdWithSelf"
-          :current-user-id="sessionStore.currentAccount?.id"
-          :blocked-user-ids="activeRoomBlockedUserIds"
-          :in-flight-uploads="allInFlightUploads"
-          :tasks-by-message-id="activeRoomTasksByMessage"
-          :busy-runs="activeRoomBusyRuns"
-          :run-progress="activeRoomRunProgress"
-          :bot-mode="chatStore.botMode"
-          :bot-ids="ownedBotIds"
-          :all-owned-bot-ids="allOwnedBotIds"
-          :cancelling-keys="cancellingKeys"
-          :cancel-error="cancelError"
-          @back="handleMobileBack"
-          @send="handleSend"
-          @send-composed="handleSendComposed"
-          @upload-file="handleUploadFile"
-          @cancel-upload="chatStore.cancelUpload"
-          @toggle-settings="settingsOpen = !settingsOpen"
-          @retry="handleRetry"
-          @discard="handleDiscard"
-          @load-earlier="handleLoadEarlier"
-          @mark-read="handleMarkRead"
-          @refresh-task="handleRefreshTask"
-          @cancel-task="handleCancelTask" />
+          v-on="chatPaneListeners"
+          @back="handleMobileBack" />
         <V2RoomList
           v-else-if="activeTab === 'chat'"
           :rooms="chatStore.sortedRooms"
@@ -194,39 +166,18 @@ const {
   runtimePlatform,
   activeTab,
   initializing,
-  sendError,
-  sendingComposed,
-  cancelError,
-  cancellingKeys,
   creatingGroup,
   createGroupError,
   settingsOpen,
   quotaWarning,
   incomingToast,
-  activeRoomHasMore,
-  activeRoomLoadingHistory,
-  activeRoomMembers,
-  allInFlightUploads,
-  activeRoomBlockedUserIds,
-  activeRoomTasksByMessage,
-  activeRoomBusyRuns,
-  activeRoomRunProgress,
   ownedBotIds,
-  allOwnedBotIds,
-  usersByIdWithSelf,
+  chatPaneProps,
+  chatPaneListeners,
   handleSelectRoom,
   handleMobileBack,
   handleStartDirect,
   handleCreateGroup,
-  handleSend,
-  handleSendComposed,
-  handleRefreshTask,
-  handleCancelTask,
-  handleUploadFile,
-  handleRetry,
-  handleDiscard,
-  handleLoadEarlier,
-  handleMarkRead,
   handleTogglePin,
   handleToggleMute,
   handleLogout,

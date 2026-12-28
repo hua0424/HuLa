@@ -28,19 +28,24 @@ import {
   type V2TimelineItem
 } from '@/core/types'
 import { createPlatformContainer } from '@/platform'
+import {
+  makeRoomMember as baseMakeRoomMember,
+  makeRoomSummary as baseMakeRoomSummary,
+  makeRoomView as baseMakeRoomView
+} from '@/__tests__/helpers/v2Fixtures'
 import { V2HttpError } from '@/platform/contracts/http'
 
-function makeMember(
+const makeMember = (
   overrides: Partial<RoomMemberDto> & {
     userId: string
     role?: RoomMemberDto['role']
     accountType?: 'HUMAN' | 'BOT'
     displayName?: string
   }
-): RoomMemberDto {
+): RoomMemberDto => {
   const accountType =
     overrides.accountType ?? (overrides.role === 'BOT' || overrides.userId.startsWith('bot_') ? 'BOT' : 'HUMAN')
-  return {
+  return baseMakeRoomMember({
     userId: overrides.userId,
     role: overrides.role ?? (accountType === 'BOT' ? 'BOT' : 'MEMBER'),
     memberEpoch: overrides.memberEpoch ?? '1',
@@ -53,63 +58,35 @@ function makeMember(
       avatarUrl: null,
       accountType
     }
-  }
+  })
 }
 
-function makeGroupRoomView(overrides: Partial<V2RoomView> = {}): V2RoomView {
-  return {
+const makeGroupRoomView = (overrides: Partial<V2RoomView> = {}) =>
+  baseMakeRoomView({
     roomId: 'grp_619',
-    roomType: 'GROUP',
     name: '项目群',
-    avatarUrl: null,
-    peerUserId: null,
-    ownerId: 'usr_alice_01',
-    myRole: 'OWNER',
-    allMuted: false,
-    mySpeakMutedUntil: null,
-    memberEpoch: '1',
-    membershipVersion: '1',
-    pinned: false,
-    muted: false,
-    roomLastSeq: '2',
-    serverUnreadCount: 0,
-    previewJson: null,
-    updatedAt: '2026-12-25T10:00:00.000Z',
-    readSeq: '2',
-    remark: null,
-    peerUser: null,
     displayName: '项目群',
-    displayAvatarUrl: null,
-    previewText: '',
-    unreadCount: 0,
+    myRole: 'OWNER',
+    allMuted: false,
+    mySpeakMutedUntil: null,
+    roomLastSeq: '2',
+    readSeq: '2',
+    updatedAt: '2026-12-25T10:00:00.000Z',
     ...overrides
-  }
-}
+  })
 
-function makeRoomSummary(overrides: Partial<RoomSummaryDto> = {}): RoomSummaryDto {
-  return {
+const makeRoomSummary = (overrides: Partial<RoomSummaryDto> = {}) =>
+  baseMakeRoomSummary({
     roomId: 'grp_619',
-    roomType: 'GROUP',
-    peerUserId: null,
     name: '项目群',
-    avatarUrl: null,
-    ownerId: 'usr_alice_01',
     myRole: 'OWNER',
     allMuted: false,
     mySpeakMutedUntil: null,
     updatedAt: '2026-12-25T10:00:00.000Z',
-    memberEpoch: '1',
-    membershipVersion: '1',
     roomLastSeq: '2',
     readSeq: '2',
-    pinned: false,
-    muted: false,
-    remark: null,
-    previewMessage: null,
-    visibleUnreadCount: 0,
     ...overrides
-  }
-}
+  })
 
 describe('aichat V2 #619: group admin, mute, owner transfer & soft dissolve', () => {
   beforeEach(() => {

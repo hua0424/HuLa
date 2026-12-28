@@ -1,58 +1,40 @@
 import { mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  makeRoomView as baseMakeRoomView,
+  makeTimelineItem as baseMakeTimelineItem
+} from '@/__tests__/helpers/v2Fixtures'
 import V2ChatPane from '@/components/V2ChatPane.vue'
 import type { V2RoomView, V2TimelineItem } from '@/core/types'
 
-function makeRoom(overrides: Partial<V2RoomView> = {}): V2RoomView {
-  return {
+const makeRoom = (overrides: Partial<V2RoomView> = {}) =>
+  baseMakeRoomView({
     roomId: 'r_ui_1',
     roomType: 'DIRECT',
     name: 'Bob',
-    avatarUrl: null,
+    displayName: 'Bob Remark',
     peerUserId: 'usr_bob_02',
     ownerId: null,
-    memberEpoch: '1',
-    membershipVersion: '1',
-    pinned: false,
-    muted: false,
     roomLastSeq: '2',
-    serverUnreadCount: 0,
-    previewJson: null,
-    updatedAt: '2026-12-11T10:00:00.000Z',
     readSeq: '2',
     remark: 'Bob Remark',
-    peerUser: null,
-    displayName: 'Bob Remark',
-    displayAvatarUrl: null,
+    updatedAt: '2026-12-11T10:00:00.000Z',
     previewText: 'hello',
-    unreadCount: 0,
     ...overrides
-  }
-}
+  })
 
-function makeTimelineItem(overrides: Partial<V2TimelineItem> = {}): V2TimelineItem {
-  return {
-    key: 'msg:m_1',
+const makeTimelineItem = (overrides: Partial<V2TimelineItem> = {}) =>
+  baseMakeTimelineItem({
     roomId: 'r_ui_1',
-    messageId: 'm_1',
-    clientMessageId: null,
-    seq: '1',
     senderId: 'usr_bob_02',
-    senderType: 'HUMAN',
-    kind: 'TEXT',
     body: { text: '你好' },
     text: '你好',
-    mentions: [],
-    inReplyTo: null,
     committedAt: '2026-12-11T10:00:00.000Z',
     createdAtMs: 1765447200000,
     isSelf: false,
-    status: 'SENT',
-    errorCode: null,
     ...overrides
-  }
-}
+  })
 
 describe('v2/components/V2ChatPane UI ergonomics (IME Enter guard & optimistic retry)', () => {
   beforeEach(() => {

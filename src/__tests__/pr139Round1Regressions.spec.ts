@@ -11,14 +11,7 @@ import { computeRoomUnreadCount, mergeNotificationsByVersion } from '@/core/seq'
 import { useV2ChatStore } from '@/core/stores/chat'
 import { useV2ContactsStore } from '@/core/stores/contacts'
 import { useV2SessionStore } from '@/core/stores/session'
-import {
-  buildProfilePatchPayload,
-  type NotificationItemDto,
-  type RoomSummaryDto,
-  type ServerMessageDto,
-  type V2RoomView,
-  type V2TimelineItem
-} from '@/core/types'
+import { buildProfilePatchPayload, type RoomSummaryDto } from '@/core/types'
 import { createPlatformContainer } from '@/platform'
 import { type HttpPort, SessionEpochStaleError } from '@/platform/contracts/http'
 import type { LocalMessageRecord } from '@/platform/contracts/storage'
@@ -31,133 +24,81 @@ import { SessionEpochController } from '@/platform/sessionEpoch'
 import { createObjectUrlRegistry } from '@/platform/web/objectUrlRegistry'
 import { createWebFilePort } from '@/platform/web/webFilePort'
 import { createWebWsPort, type WebSocketLike } from '@/platform/web/webWsPort'
+import {
+  makeDeferred,
+  makeLocalMessage as baseMakeLocalMessage,
+  makeNotificationItem as makeNotification,
+  makeRoomSummary as baseMakeRoomSummary,
+  makeRoomView as baseMakeRoomView,
+  makeServerMessage as baseMakeServerMessage,
+  makeTimelineItem as baseMakeTimelineItem
+} from '@/__tests__/helpers/v2Fixtures'
+import { createM1EvidenceRecorder } from '@/core/m1Evidence'
 import V2AuthView from '@/views/V2AuthView.vue'
 import V2ShellView from '@/views/V2ShellView.vue'
 
-function makeDeferred<T = void>() {
-  let resolve!: (value: T | PromiseLike<T>) => void
-  let reject!: (reason?: unknown) => void
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res
-    reject = rej
-  })
-  return { promise, resolve, reject }
-}
-
-function makeServerMessage(roomId: string, seq: number, senderId: string, text: string): ServerMessageDto {
-  return {
+const makeServerMessage = (roomId: string, seq: number, senderId: string, text: string) =>
+  baseMakeServerMessage({
     messageId: `msg_${roomId}_${seq}`,
     seq: String(seq),
     senderId,
     senderType: 'HUMAN',
-    kind: 'TEXT',
     body: { text },
-    mentions: [],
-    inReplyTo: null,
     committedAt: `2026-12-11T10:00:${String(seq % 60).padStart(2, '0')}.000Z`,
     clientMessageId: undefined
-  }
-}
+  })
 
-function makeRoomSummary(overrides: Partial<RoomSummaryDto> = {}): RoomSummaryDto {
-  return {
+const makeRoomSummary = (overrides: Partial<RoomSummaryDto> = {}) =>
+  baseMakeRoomSummary({
     roomId: 'room_a',
     roomType: 'DIRECT',
     name: 'Bob',
-    avatarUrl: null,
     peerUserId: 'usr_bob_02',
     ownerId: null,
-    memberEpoch: '1',
-    membershipVersion: '1',
-    pinned: false,
-    muted: false,
     roomLastSeq: '5',
     readSeq: '0',
     visibleUnreadCount: 5,
     previewMessage: makeServerMessage('room_a', 5, 'usr_bob_02', 'msg 5'),
     updatedAt: '2026-12-11T10:00:05.000Z',
-    remark: null,
     ...overrides
-  }
-}
+  })
 
-function makeLocalMessage(roomId: string, seq: number, senderId: string): LocalMessageRecord {
-  return {
+const makeLocalMessage = (roomId: string, seq: number, senderId: string) =>
+  baseMakeLocalMessage({
     messageId: `msg_${roomId}_${seq}`,
     roomId,
     seq: String(seq),
     senderId,
     senderType: 'HUMAN',
-    kind: 'TEXT',
     bodyJson: JSON.stringify({ text: `m${seq}` }),
-    mentionsJson: null,
-    inReplyTo: null,
-    committedAt: `2026-12-11T10:00:${String(seq % 60).padStart(2, '0')}.000Z`,
-    clientMessageId: null
-  }
-}
+    committedAt: `2026-12-11T10:00:${String(seq % 60).padStart(2, '0')}.000Z`
+  })
 
-function makeTimelineItem(seq: number, roomId = 'room_a'): V2TimelineItem {
-  return {
+const makeTimelineItem = (seq: number, roomId = 'room_a') =>
+  baseMakeTimelineItem({
     key: `msg:msg_${roomId}_${seq}`,
     roomId,
     messageId: `msg_${roomId}_${seq}`,
-    clientMessageId: null,
     seq: String(seq),
     senderId: 'usr_bob_02',
-    senderType: 'HUMAN',
-    kind: 'TEXT',
     body: { text: `m${seq}` },
     text: `m${seq}`,
-    mentions: [],
-    inReplyTo: null,
     committedAt: `2026-12-11T10:00:${String(seq % 60).padStart(2, '0')}.000Z`,
     createdAtMs: 1765447200000 + seq * 1000,
-    isSelf: false,
-    status: 'SENT',
-    errorCode: null
-  }
-}
+    isSelf: false
+  })
 
-function makeRoomView(roomId = 'room_a'): V2RoomView {
-  return {
+const makeRoomView = (roomId = 'room_a') =>
+  baseMakeRoomView({
     roomId,
     roomType: 'DIRECT',
     name: 'Bob',
-    avatarUrl: null,
+    displayName: 'Bob',
     peerUserId: 'usr_bob_02',
     ownerId: null,
-    memberEpoch: '1',
-    membershipVersion: '1',
-    pinned: false,
-    muted: false,
-    roomLastSeq: '10',
-    serverUnreadCount: 0,
-    previewJson: null,
     updatedAt: '2026-12-11T10:00:10.000Z',
-    readSeq: '10',
-    remark: null,
-    peerUser: null,
-    displayName: 'Bob',
-    displayAvatarUrl: null,
-    previewText: 'm10',
-    unreadCount: 0
-  }
-}
-
-function makeNotification(overrides: Partial<NotificationItemDto> = {}): NotificationItemDto {
-  return {
-    notificationId: 'notif_1',
-    kind: 'CONTACT_REQUEST',
-    subjectId: 'req_1',
-    actorId: 'usr_bob_02',
-    status: 'PENDING',
-    version: '1',
-    createdAt: '2026-12-11T10:00:00.000Z',
-    seenAt: null,
-    ...overrides
-  }
-}
+    previewText: 'm10'
+  })
 
 function createTestRouter(initialPath: string) {
   const router = createRouter({
@@ -186,7 +127,7 @@ describe('PR #139 Round-1 review regressions (3 P0 + 5 P1 + P2)', () => {
       const sessionStore = useV2SessionStore()
       const chatStore = useV2ChatStore()
       const contactsStore = useV2ContactsStore()
-      const ctx = sessionStore.bindPlatform(platform)
+      const ctx = sessionStore.bindPlatform(platform, createM1EvidenceRecorder({ enabled: true }))
 
       platform.mockControls!.setHttpHandler((req) => {
         if (req.path === '/api/v2/rooms') return { items: [makeRoomSummary()], nextCursor: null }

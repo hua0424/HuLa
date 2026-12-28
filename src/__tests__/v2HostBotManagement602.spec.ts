@@ -20,16 +20,16 @@ import type {
 } from '@/core/types'
 import { createPlatformContainer } from '@/platform'
 import type { PublicUser } from '@/platform/contracts/auth'
+import {
+  makeBotDetail as baseMakeBotDetail,
+  makeHostSummary as baseMakeHostSummary
+} from '@/__tests__/helpers/v2Fixtures'
 import { V2HttpError } from '@/platform/contracts/http'
 
-function makeHost(overrides: Partial<HostSummary> = {}): HostSummary {
-  return {
+const makeHost = (overrides: Partial<HostSummary> = {}) =>
+  baseMakeHostSummary({
     hostId: 'h_win_1',
     displayName: 'Windows 开发机',
-    enabled: true,
-    online: true,
-    osPlatform: 'win32',
-    osArch: 'x64',
     frameworks: [
       {
         id: 'claude-code',
@@ -60,25 +60,19 @@ function makeHost(overrides: Partial<HostSummary> = {}): HostSummary {
     catalogVersion: '3',
     botCount: 1,
     ...overrides
-  }
-}
+  })
 
-function makeBot(overrides: Partial<BotDetail> = {}): BotDetail {
-  return {
+const makeBot = (overrides: Partial<BotDetail> = {}) =>
+  baseMakeBotDetail({
     botId: 'bot_code_1',
     hostId: 'h_win_1',
     displayName: '代码助手',
-    avatarUrl: null,
-    persona: '严谨简洁',
-    enabled: true,
     frameworkId: 'claude-code',
     modelId: 'claude-sonnet-4',
     reasoningEffort: 'medium',
-    contextGeneration: '1',
     configVersion: '2',
     ...overrides
-  }
-}
+  })
 
 describe('v2 #602 Host->Bot two-tier desktop management, 3-level cascading config, fast-fail & cross-Host zero-regression', () => {
   beforeEach(() => {

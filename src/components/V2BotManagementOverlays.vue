@@ -667,8 +667,10 @@
                 <span v-if="turn.runId" class="truncate">run: {{ turn.runId }}</span>
                 <span v-if="turn.at || turn.createdAt">{{ turn.at || turn.createdAt }}</span>
               </div>
-              <div v-if="turn.text" class="text-13px text-v2-ink leading-normal whitespace-pre-wrap break-words">
-                {{ turn.text }}
+              <div
+                v-if="turn.resultText || turn.text"
+                class="text-13px text-v2-ink leading-normal whitespace-pre-wrap break-words">
+                {{ turn.resultText || turn.text }}
               </div>
               <div v-if="turn.inChatWindow === false" class="text-11px text-v2-warn">
                 已超出聊天室窗口，仅执行历史侧只读可见

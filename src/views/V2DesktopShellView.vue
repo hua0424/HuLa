@@ -183,37 +183,7 @@
 
         <main class="flex-1 h-full min-w-0 min-h-0 flex bg-v2-canvas">
           <div class="flex-1 min-w-0 h-full flex flex-col">
-            <V2ChatPane
-              :room="chatStore.activeRoom"
-              :timeline="chatStore.activeTimeline"
-              :has-more="activeRoomHasMore"
-              :loading-history="activeRoomLoadingHistory"
-              :send-error="sendError"
-              :sending="sendingComposed"
-              :members="activeRoomMembers"
-              :users-by-id="usersByIdWithSelf"
-              :current-user-id="sessionStore.currentAccount?.id"
-              :blocked-user-ids="activeRoomBlockedUserIds"
-              :in-flight-uploads="allInFlightUploads"
-              :tasks-by-message-id="activeRoomTasksByMessage"
-              :busy-runs="activeRoomBusyRuns"
-              :run-progress="activeRoomRunProgress"
-              :bot-mode="chatStore.botMode"
-              :bot-ids="ownedBotIds"
-              :all-owned-bot-ids="allOwnedBotIds"
-              :cancelling-keys="cancellingKeys"
-              :cancel-error="cancelError"
-              @send="handleSend"
-              @send-composed="handleSendComposed"
-              @upload-file="handleUploadFile"
-              @cancel-upload="chatStore.cancelUpload"
-              @toggle-settings="settingsOpen = !settingsOpen"
-              @retry="handleRetry"
-              @discard="handleDiscard"
-              @load-earlier="handleLoadEarlier"
-              @mark-read="handleMarkRead"
-              @refresh-task="handleRefreshTask"
-              @cancel-task="handleCancelTask" />
+            <V2ChatPane v-bind="chatPaneProps" v-on="chatPaneListeners" />
           </div>
           <V2RoomSettingsPanel
             v-if="settingsOpen && chatStore.activeRoom"
@@ -276,38 +246,17 @@ const {
   runtimePlatform,
   activeTab,
   initializing,
-  sendError,
-  sendingComposed,
-  cancelError,
-  cancellingKeys,
   creatingGroup,
   createGroupError,
   settingsOpen,
   quotaWarning,
   incomingToast,
-  activeRoomHasMore,
-  activeRoomLoadingHistory,
-  activeRoomMembers,
-  allInFlightUploads,
-  activeRoomBlockedUserIds,
-  activeRoomTasksByMessage,
-  activeRoomBusyRuns,
-  activeRoomRunProgress,
   ownedBotIds,
-  allOwnedBotIds,
-  usersByIdWithSelf,
+  chatPaneProps,
+  chatPaneListeners,
   handleSelectRoom,
   handleStartDirect,
   handleCreateGroup,
-  handleSend,
-  handleSendComposed,
-  handleRefreshTask,
-  handleCancelTask,
-  handleUploadFile,
-  handleRetry,
-  handleDiscard,
-  handleLoadEarlier,
-  handleMarkRead,
   handleTogglePin,
   handleToggleMute,
   handleLogout,

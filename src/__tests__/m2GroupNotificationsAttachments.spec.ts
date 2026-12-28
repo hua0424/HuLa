@@ -21,47 +21,23 @@ import {
   type V2TimelineItem
 } from '@/core/types'
 import { createPlatformContainer } from '@/platform'
+import { makeRoomMember, makeRoomSummary } from '@/__tests__/helpers/v2Fixtures'
 import { V2HttpError } from '@/platform/contracts/http'
-import { filesToPickedFiles } from '@/platform/web/webFilePort'
+import { filesToPickedFiles } from '@/platform/shared/fileUtils'
 
-function makeGroupRoomSummary(overrides: Partial<RoomSummaryDto> = {}): RoomSummaryDto {
-  return {
+const makeGroupRoomSummary = (overrides: Partial<RoomSummaryDto> = {}) =>
+  makeRoomSummary({
     roomId: 'grp_1',
-    roomType: 'GROUP',
-    peerUserId: null,
     name: 'M2 测试群',
     avatarUrl: '/api/v2/assets/avatars/grp_av_1.png',
-    ownerId: 'usr_alice_01',
     updatedAt: '2026-12-12T08:00:00.000Z',
-    memberEpoch: '1',
-    membershipVersion: '1',
     roomLastSeq: '2',
     readSeq: '2',
-    pinned: false,
-    muted: false,
-    remark: null,
-    previewMessage: null,
-    visibleUnreadCount: 0,
     ...overrides
-  }
-}
+  })
 
-function makeMember(overrides: Partial<RoomMemberDto> = {}): RoomMemberDto {
-  return {
-    userId: 'usr_bob_02',
-    role: 'MEMBER',
-    memberEpoch: '1',
-    nicknameInRoom: '鲍勃在群里',
-    user: {
-      id: 'usr_bob_02',
-      username: 'bob',
-      displayName: 'Bob',
-      avatarUrl: null,
-      accountType: 'HUMAN'
-    },
-    ...overrides
-  }
-}
+const makeMember = (overrides: Partial<RoomMemberDto> = {}) =>
+  makeRoomMember({ nicknameInRoom: '鲍勃在群里', ...overrides })
 
 describe('v2 #541 M2 Group Chat, Preferences, Notifications, Attachments & Soft-Trim', () => {
   beforeEach(() => {

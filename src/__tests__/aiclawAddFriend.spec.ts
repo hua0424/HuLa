@@ -12,70 +12,18 @@ import { useV2SessionStore } from '@/core/stores/session'
 import type { BotDetail, ContactItemDto, HostSummary, RoomSummaryDto } from '@/core/types'
 import { createPlatformContainer } from '@/platform'
 import { V2HttpError } from '@/platform/contracts/http'
+import {
+  makeBotContact,
+  makeBotDetail,
+  makeDeferred as deferred,
+  makeHostSummary
+} from '@/__tests__/helpers/v2Fixtures'
 import V2DesktopShellView from '@/views/V2DesktopShellView.vue'
 
-function makeHost(overrides: Partial<HostSummary> = {}): HostSummary {
-  return {
-    hostId: 'h_owner_1',
-    ownerId: 'usr_alice_01',
-    displayName: '我的开发机',
-    secretVersion: 1,
-    online: true,
-    osPlatform: 'win32',
-    osArch: 'x64',
-    frameworks: [],
-    catalogVersion: '1',
-    botCount: 0,
-    enabled: true,
-    lastSeenAt: '2026-12-20T12:00:00.000Z',
-    createdAt: '2026-12-20T12:00:00.000Z',
-    updatedAt: '2026-12-20T12:00:00.000Z',
-    ...overrides
-  }
-}
+const makeHost = (overrides: Partial<HostSummary> = {}) =>
+  makeHostSummary({ hostId: 'h_owner_1', displayName: '我的开发机', ...overrides })
 
-function makeBot(overrides: Partial<BotDetail> = {}): BotDetail {
-  return {
-    botId: 'bot_owner_1',
-    hostId: 'h_owner_1',
-    ownerId: 'usr_alice_01',
-    displayName: '我的代码助手',
-    avatarUrl: null,
-    persona: '严谨简洁',
-    frameworkId: null,
-    modelId: null,
-    reasoningEffort: null,
-    configVersion: '1',
-    contextGeneration: '1',
-    enabled: true,
-    createdAt: '2026-12-20T12:00:00.000Z',
-    updatedAt: '2026-12-20T12:00:00.000Z',
-    ...overrides
-  }
-}
-
-function makeBotContact(bot: BotDetail): ContactItemDto {
-  return {
-    user: {
-      id: bot.botId,
-      username: `bot_${bot.botId}`,
-      displayName: bot.displayName,
-      avatarUrl: bot.avatarUrl,
-      accountType: 'BOT'
-    },
-    remark: null
-  }
-}
-
-function deferred<T>() {
-  let resolve!: (value: T | PromiseLike<T>) => void
-  let reject!: (reason?: unknown) => void
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res
-    reject = rej
-  })
-  return { promise, resolve, reject }
-}
+const makeBot = (overrides: Partial<BotDetail> = {}) => makeBotDetail({ hostId: 'h_owner_1', ...overrides })
 
 describe('v2 #575/#602 owner enabled Bot row add-friend flow', () => {
   beforeEach(() => {

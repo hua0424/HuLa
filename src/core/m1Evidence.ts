@@ -1,3 +1,5 @@
+import { isV2DiagnosticsEnabled } from '@/config/diagnostics'
+
 export type M1EvidenceKind = 'http' | 'ws.ready' | 'ws.chat.message' | 'ws.reconnect'
 
 export interface M1EvidenceEntry {
@@ -63,7 +65,14 @@ export function sanitizeEvidenceEntry(entry: M1EvidenceEntry & Record<string, un
   return out
 }
 
+export interface CreateM1EvidenceRecorderOptions {
+  maxEntries?: number
+  enabled?: boolean
+}
+
 export interface M1EvidenceRecorder {
+  isEnabled(): boolean
+  setEnabled(enabled: boolean): void
   recordHttp(params: {
     method: string
     path: string
@@ -79,10 +88,15 @@ export interface M1EvidenceRecorder {
   clear(): void
 }
 
-export function createM1EvidenceRecorder(maxEntries = MAX_EVIDENCE_ENTRIES): M1EvidenceRecorder {
+export function createM1EvidenceRecorder(
+  options: number | CreateM1EvidenceRecorderOptions = MAX_EVIDENCE_ENTRIES
+): M1EvidenceRecorder {
+  const maxEntries = typeof options === 'number' ? options : (options.maxEntries ?? MAX_EVIDENCE_ENTRIES)
+  let enabled = typeof options === 'number' ? true : (options.enabled ?? true)
   const entries: M1EvidenceEntry[] = []
 
   const push = (entry: M1EvidenceEntry) => {
+    if (!enabled) return
     entries.push(sanitizeEvidenceEntry(entry as M1EvidenceEntry & Record<string, unknown>))
     if (entries.length > maxEntries) {
       entries.splice(0, entries.length - maxEntries)
@@ -90,7 +104,16 @@ export function createM1EvidenceRecorder(maxEntries = MAX_EVIDENCE_ENTRIES): M1E
   }
 
   return {
+    isEnabled() {
+      return enabled
+    },
+
+    setEnabled(next: boolean) {
+      enabled = next
+    },
+
     recordHttp(params) {
+      if (!enabled) return
       push({
         kind: 'http',
         ts: new Date().toISOString(),
@@ -103,6 +126,7 @@ export function createM1EvidenceRecorder(maxEntries = MAX_EVIDENCE_ENTRIES): M1E
     },
 
     recordWsReady(params) {
+      if (!enabled) return
       push({
         kind: 'ws.ready',
         ts: new Date().toISOString(),
@@ -111,6 +135,7 @@ export function createM1EvidenceRecorder(maxEntries = MAX_EVIDENCE_ENTRIES): M1E
     },
 
     recordWsChatMessage(params) {
+      if (!enabled) return
       push({
         kind: 'ws.chat.message',
         ts: new Date().toISOString(),
@@ -122,6 +147,7 @@ export function createM1EvidenceRecorder(maxEntries = MAX_EVIDENCE_ENTRIES): M1E
     },
 
     recordWsReconnect(params) {
+      if (!enabled) return
       push({
         kind: 'ws.reconnect',
         ts: new Date().toISOString(),
@@ -144,4 +170,6 @@ export function createM1EvidenceRecorder(maxEntries = MAX_EVIDENCE_ENTRIES): M1E
   }
 }
 
-export const sharedM1EvidenceRecorder = createM1EvidenceRecorder()
+export const sharedM1EvidenceRecorder = createM1EvidenceRecorder({
+  enabled: isV2DiagnosticsEnabled()
+})

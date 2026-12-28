@@ -26,6 +26,12 @@ import {
   type V2TimelineItem
 } from '@/core/types'
 import { V2HttpError } from '@/platform/contracts/http'
+import {
+  makeRoomSummary as baseMakeRoomSummary,
+  makeRoomView as baseMakeRoomView,
+  makeServerMessage as baseMakeServerMessage,
+  makeTaskEntry as baseMakeTaskEntry
+} from '@/__tests__/helpers/v2Fixtures'
 import { createMockPlatform } from '@/platform/mock/mockPlatform'
 
 interface MockNotificationInstance {
@@ -35,105 +41,52 @@ interface MockNotificationInstance {
   close: ReturnType<typeof vi.fn>
 }
 
-function makeRoomSummary(overrides: Partial<RoomSummaryDto> = {}): RoomSummaryDto {
-  return {
+const makeRoomSummary = (overrides: Partial<RoomSummaryDto> = {}) =>
+  baseMakeRoomSummary({
     roomId: 'rm_group_01',
-    roomType: 'GROUP',
-    peerUserId: null,
     name: 'Dev Group',
-    avatarUrl: null,
     ownerId: 'usr_owner_99',
     updatedAt: '2026-12-25T10:00:00.000Z',
-    memberEpoch: '1',
-    membershipVersion: '1',
-    joinAfterSeq: '0',
-    roomLastSeq: '10',
-    readSeq: '10',
-    pinned: false,
-    muted: false,
-    remark: null,
-    previewMessage: null,
-    visibleUnreadCount: 0,
     ...overrides
-  }
-}
+  })
 
-function makeRoomView(overrides: Partial<V2RoomView> = {}): V2RoomView {
-  return {
+const makeRoomView = (overrides: Partial<V2RoomView> = {}) =>
+  baseMakeRoomView({
     roomId: 'rm_group_01',
-    roomType: 'GROUP',
     name: 'Dev Group',
-    avatarUrl: null,
-    peerUserId: null,
-    ownerId: 'usr_owner_99',
-    memberEpoch: '1',
-    membershipVersion: '1',
-    joinAfterSeq: '0',
-    pinned: false,
-    muted: false,
-    roomLastSeq: '10',
-    serverUnreadCount: 0,
-    previewJson: null,
-    updatedAt: '2026-12-25T10:00:00.000Z',
-    readSeq: '10',
-    remark: null,
-    peerUser: null,
     displayName: 'Dev Group',
-    displayAvatarUrl: null,
-    previewText: '',
-    unreadCount: 0,
+    ownerId: 'usr_owner_99',
+    updatedAt: '2026-12-25T10:00:00.000Z',
     ...overrides
-  }
-}
+  })
 
-function makeServerMessage(
+const makeServerMessage = (
   roomId: string,
   seq: string,
   senderId: string,
   text: string,
   overrides: Partial<ServerMessageDto> = {}
-): ServerMessageDto {
-  return {
+) =>
+  baseMakeServerMessage({
     messageId: `m_${roomId}_${seq}`,
     seq,
     senderId,
-    senderType: senderId.startsWith('bot_') ? 'BOT' : 'HUMAN',
-    kind: 'TEXT',
     body: { text },
-    mentions: [],
-    inReplyTo: null,
     committedAt: '2026-12-25T10:01:00.000Z',
     ...overrides
-  }
-}
+  })
 
-function makeTaskEntry(overrides: Partial<V2BotTaskEntry> = {}): V2BotTaskEntry {
-  return {
+const makeTaskEntry = (overrides: Partial<V2BotTaskEntry> = {}) =>
+  baseMakeTaskEntry({
     deliveryId: 'dlv_1',
     messageId: 'msg_trigger_1',
     targetBotId: 'bot_alpha',
-    state: 'RUNNING',
-    version: '2',
-    runId: 'run_1',
     lastHeartbeatAt: null,
-    awaitingConfirmation: false,
-    replyMessageId: null,
-    failureCode: null,
-    failureSummary: null,
-    handoverDeadline: null,
     roomId: 'rm_group_01',
-    memberEpoch: '1',
     firstSeenAtMs: 1_700_000_000_000,
     updatedAtMs: 1_700_000_000_000,
-    localUpdateSeq: 1,
-    refreshing: false,
-    refreshNotice: null,
-    refreshBlocked: false,
-    temporarilyPaused: false,
-    statusUnconfirmed: false,
     ...overrides
-  }
-}
+  })
 
 async function setupLoggedInAlice(rooms: RoomSummaryDto[] = [makeRoomSummary()], bots: BotDetail[] = []) {
   const platform = createMockPlatform({ runtimePlatform: 'web' })

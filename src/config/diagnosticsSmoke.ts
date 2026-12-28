@@ -1,6 +1,6 @@
 import { SessionEpochStaleError } from '@/platform/contracts/http'
-import { generateRequestId } from '@/platform/native/tauriInvoke'
 import { SessionEpochController } from '@/platform/sessionEpoch'
+import { generateRequestId } from '@/platform/shared/httpUtils'
 import { createObjectUrlRegistry, type ObjectUrlApi } from '@/platform/web/objectUrlRegistry'
 import { createWebStoragePort, deleteWebDatabasesForScope } from '@/platform/web/webStoragePort'
 

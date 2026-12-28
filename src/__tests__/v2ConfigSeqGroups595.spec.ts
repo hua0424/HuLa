@@ -11,57 +11,34 @@ import { useV2ContactsStore } from '@/core/stores/contacts'
 import { useV2SessionStore } from '@/core/stores/session'
 import type { RoomSummaryDto, V2RoomView, V2TimelineItem } from '@/core/types'
 import { createPlatformContainer } from '@/platform'
+import {
+  makeRoomView as baseMakeRoomView,
+  makeTimelineItem as baseMakeTimelineItem
+} from '@/__tests__/helpers/v2Fixtures'
 import V2DesktopShellView from '@/views/V2DesktopShellView.vue'
 
-function makeRoomView(overrides: Partial<V2RoomView> = {}): V2RoomView {
-  return {
+const makeRoomView = (overrides: Partial<V2RoomView> = {}) =>
+  baseMakeRoomView({
     roomId: 'grp_alpha',
-    roomType: 'GROUP',
     name: '测试群',
-    avatarUrl: null,
-    peerUserId: null,
-    ownerId: 'u_self',
-    memberEpoch: '1',
-    membershipVersion: '1',
-    pinned: false,
-    muted: false,
-    roomLastSeq: '5',
-    serverUnreadCount: 0,
-    previewJson: null,
-    updatedAt: '2026-12-23T08:00:00.000Z',
-    readSeq: '2',
-    remark: null,
-    peerUser: null,
     displayName: '测试群',
-    displayAvatarUrl: null,
-    previewText: '',
-    unreadCount: 0,
+    ownerId: 'u_self',
+    roomLastSeq: '5',
+    readSeq: '2',
+    updatedAt: '2026-12-23T08:00:00.000Z',
     ...overrides
-  }
-}
+  })
 
-function makeTimelineItem(overrides: Partial<V2TimelineItem> = {}): V2TimelineItem {
-  return {
-    key: 'msg:m_1',
+const makeTimelineItem = (overrides: Partial<V2TimelineItem> = {}) =>
+  baseMakeTimelineItem({
     roomId: 'grp_alpha',
-    messageId: 'm_1',
-    clientMessageId: null,
-    seq: '1',
     senderId: 'u_self',
-    senderType: 'HUMAN',
-    kind: 'TEXT',
     body: { text: 'hello' },
     text: 'hello',
-    mentions: [],
-    inReplyTo: null,
     committedAt: '2026-12-23T08:00:00.000Z',
     createdAtMs: 1798012800000,
-    isSelf: true,
-    status: 'SENT',
-    errorCode: null,
     ...overrides
-  }
-}
+  })
 
 async function mountDesktopShellWithRooms(rooms: RoomSummaryDto[]) {
   const platform = createPlatformContainer({ mode: 'mock', runtimePlatform: 'web' })

@@ -386,6 +386,7 @@ fn get_invoke_handlers() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Se
         storage::v2_storage_replace_contacts,
         storage::v2_storage_upsert_read_position,
         storage::v2_storage_get_read_position,
+        storage::v2_storage_list_read_positions,
         storage::v2_storage_upsert_attachment_meta,
         storage::v2_storage_get_attachment_meta,
         storage::v2_storage_get_meta,

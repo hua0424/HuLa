@@ -3,7 +3,6 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { resetV2CoreContextForTest } from '@/core/context'
 import { createImeComposerGuard } from '@/core/ime'
 import { createM1EvidenceRecorder, sanitizeEvidenceEntry } from '@/core/m1Evidence'
-import { V2_STORE_OPTIONS } from '@/core/storeOptions'
 import { useV2ChatStore } from '@/core/stores/chat'
 import { useV2ContactsStore } from '@/core/stores/contacts'
 import { useV2SessionStore } from '@/core/stores/session'
@@ -158,15 +157,17 @@ describe('v2/core T01 account isolation, WS reconnect reasons, IME guard & sanit
     expect(guard.shouldSubmitOnKeydown({ key: 'Enter' })).toBe(true)
   })
 
-  it('records sanitized M1 evidence with zero secrets and enforces persist:false on all V2 stores', () => {
-    expect(V2_STORE_OPTIONS.persist).toBe(false)
-    // 确认三组 V2 Store 均可实例化且独立运行
+  it('records sanitized M1 evidence with zero secrets and isolates V2 stores without localStorage persistence', () => {
+    // 确认三组 V2 Store 均可实例化且独立运行，且不向全局 localStorage 泄漏状态
     const s = useV2SessionStore()
     const c = useV2ChatStore()
     const k = useV2ContactsStore()
     expect(s.$id).toBe('v2-session')
     expect(c.$id).toBe('v2-chat')
     expect(k.$id).toBe('v2-contacts')
+    expect(localStorage.getItem('v2-session')).toBeNull()
+    expect(localStorage.getItem('v2-chat')).toBeNull()
+    expect(localStorage.getItem('v2-contacts')).toBeNull()
 
     const recorder = createM1EvidenceRecorder()
     recorder.recordHttp({

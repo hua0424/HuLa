@@ -86,21 +86,44 @@ export default defineConfig(({ mode }: ConfigEnv) => {
     })
   }
 
+  const stripNativeAndMockInWeb = isWebPlatform && (config.VITE_V2_PLATFORM_MODE ?? '').trim().toLowerCase() !== 'mock'
+
   return {
     base: isWebPlatform ? './' : '/',
     resolve: {
-      alias: {
+      alias: [
+        ...(stripNativeAndMockInWeb
+          ? [
+              {
+                find: '@/platform/osProbe',
+                replacement: fileURLToPath(new URL('./src/platform/osProbe.web.ts', import.meta.url))
+              },
+              {
+                find: '@/platform/nativeAssembly',
+                replacement: fileURLToPath(new URL('./src/platform/nativeAssembly.web.ts', import.meta.url))
+              },
+              {
+                find: '@/platform/native/tauriInvoke',
+                replacement: fileURLToPath(new URL('./src/platform/native/tauriInvoke.web.ts', import.meta.url))
+              }
+            ]
+          : []),
         // 配置主路径别名@
-        '@': fileURLToPath(new URL('./src', import.meta.url)),
+        {
+          find: '@',
+          replacement: fileURLToPath(new URL('./src', import.meta.url))
+        },
         // 配置路径别名~(根路径)
-        '~': fileURLToPath(new URL('.', import.meta.url))
-      }
+        {
+          find: '~',
+          replacement: fileURLToPath(new URL('.', import.meta.url))
+        }
+      ]
     },
     css: {
       preprocessorOptions: {
         scss: {
-          api: 'modern-compiler',
-          additionalData: '@use "@/styles/scss/global/variable.scss" as *;' // 加载全局样式，使用scss特性
+          api: 'modern-compiler'
         }
       },
       postcss: {

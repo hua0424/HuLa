@@ -139,7 +139,7 @@
           class="rounded-8px object-contain cursor-zoom-in border border-solid border-v2-border"
           :class="normalized.images.length > 1 ? 'max-w-180px max-h-180px' : 'max-w-280px max-h-260px'"
           :data-testid="`v2-attachment-img-${img.attachmentId}`"
-          @click="$emit('open-image', img)" />
+          @click="$emit('open-image', img, item)" />
         <div v-else class="flex items-center gap-6px">
           <button
             type="button"
@@ -277,7 +277,7 @@ const props = defineProps<{
 defineEmits<{
   (e: 'copy-text', key: string, text: string): void
   (e: 'load-image', att: MixedAttachmentItem): void
-  (e: 'open-image', att: MixedAttachmentItem): void
+  (e: 'open-image', att: MixedAttachmentItem, item: V2TimelineItem): void
   (e: 'open-lightbox', item: LightboxItem): void
   (e: 'preview-file', att: MixedAttachmentItem): void
   (e: 'download-file', att: MixedAttachmentItem): void

@@ -8,29 +8,19 @@ import { useV2ChatStore } from '@/core/stores/chat'
 import { useV2SessionStore } from '@/core/stores/session'
 import { type BotTaskViewDto, isBotRefreshableTask, type RoomSummaryDto, type ServerMessageDto } from '@/core/types'
 import { createPlatformContainer } from '@/platform'
+import {
+  makeRoomSummary as baseMakeRoomSummary,
+  makeServerMessage as baseMakeServerMessage
+} from '@/__tests__/helpers/v2Fixtures'
 import { V2HttpError } from '@/platform/contracts/http'
 
-function makeRoom(overrides: Partial<RoomSummaryDto> = {}): RoomSummaryDto {
-  return {
+const makeRoom = (overrides: Partial<RoomSummaryDto> = {}) =>
+  baseMakeRoomSummary({
     roomId: 'grp_r2',
-    roomType: 'GROUP',
-    peerUserId: null,
     name: 'R2 回归群',
-    avatarUrl: null,
-    ownerId: 'usr_alice_01',
     updatedAt: '2026-12-13T08:00:00.000Z',
-    memberEpoch: '1',
-    membershipVersion: '1',
-    roomLastSeq: '10',
-    readSeq: '10',
-    pinned: false,
-    muted: false,
-    remark: null,
-    previewMessage: null,
-    visibleUnreadCount: 0,
     ...overrides
-  }
-}
+  })
 
 describe('v2 #545 PR #142 P0/P1 & Authoritative R2 Regressions', () => {
   beforeEach(() => {
@@ -706,20 +696,12 @@ function makeDirectRoom(overrides: Partial<RoomSummaryDto> = {}): RoomSummaryDto
   })
 }
 
-function makeServerMessage(overrides: Partial<ServerMessageDto> = {}): ServerMessageDto {
-  return {
-    messageId: 'm_1',
-    seq: '1',
-    senderId: 'usr_alice_01',
-    senderType: 'HUMAN',
-    kind: 'TEXT',
+const makeServerMessage = (overrides: Partial<ServerMessageDto> = {}) =>
+  baseMakeServerMessage({
     body: { text: '你好' },
-    mentions: [],
-    inReplyTo: null,
     committedAt: '2026-12-13T08:00:00.000Z',
     ...overrides
-  }
-}
+  })
 
 function makeTaskFrame(roomId: string, task: BotTaskViewDto, memberEpoch = '1') {
   return {

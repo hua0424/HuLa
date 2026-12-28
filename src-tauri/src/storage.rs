@@ -668,6 +668,27 @@ pub async fn get_read_position_db(
     }
 }
 
+pub async fn list_read_positions_db(
+    db: &DatabaseConnection,
+) -> Result<Vec<V2ReadPositionRecord>, String> {
+    let rows = db
+        .query_all(Statement::from_string(
+            DbBackend::Sqlite,
+            "SELECT room_id, read_seq, member_epoch FROM v2_read_positions".to_string(),
+        ))
+        .await
+        .map_err(|e| format!("批量读取 v2_read_positions 失败: {e}"))?;
+    let mut out = Vec::with_capacity(rows.len());
+    for r in rows {
+        out.push(V2ReadPositionRecord {
+            room_id: r.try_get("", "room_id").map_err(|e| e.to_string())?,
+            read_seq: r.try_get("", "read_seq").map_err(|e| e.to_string())?,
+            member_epoch: r.try_get("", "member_epoch").map_err(|e| e.to_string())?,
+        });
+    }
+    Ok(out)
+}
+
 pub async fn upsert_attachment_meta_db(
     db: &DatabaseConnection,
     meta: &V2AttachmentRecord,
@@ -994,6 +1015,18 @@ pub async fn v2_storage_get_read_position(
         .get_binding_for_epoch(session_epoch)
         .await?;
     get_read_position_db(&binding.db, &room_id).await
+}
+
+#[tauri::command]
+pub async fn v2_storage_list_read_positions(
+    state: State<'_, crate::AppData>,
+    session_epoch: u64,
+) -> Result<Vec<V2ReadPositionRecord>, String> {
+    let binding = state
+        .v2_session
+        .get_binding_for_epoch(session_epoch)
+        .await?;
+    list_read_positions_db(&binding.db).await
 }
 
 #[tauri::command]
@@ -1473,6 +1506,44 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(other_msgs.len(), 2);
+
+        db.close().await.unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn list_read_positions_returns_all_persisted_rooms() {
+        let root = std::env::temp_dir().join(format!("hula_v2_read_pos_{}", uuid::Uuid::new_v4()));
+        let dep = "http://localhost:8088/api/v2";
+        let paths = AccountPaths::from_data_root(&root, dep, "usr_read_pos").unwrap();
+        let db = open_and_verify_v2_db(&paths, dep, "usr_read_pos")
+            .await
+            .unwrap();
+
+        assert!(list_read_positions_db(&db).await.unwrap().is_empty());
+
+        upsert_read_position_db(&db, "r_alpha", "42", "1")
+            .await
+            .unwrap();
+        upsert_read_position_db(&db, "r_beta", "9007199254740993", "3")
+            .await
+            .unwrap();
+        upsert_read_position_db(&db, "r_gamma", "7", "2")
+            .await
+            .unwrap();
+
+        let mut positions = list_read_positions_db(&db).await.unwrap();
+        positions.sort_by(|a, b| a.room_id.cmp(&b.room_id));
+        assert_eq!(positions.len(), 3);
+        assert_eq!(positions[0].room_id, "r_alpha");
+        assert_eq!(positions[0].read_seq, "42");
+        assert_eq!(positions[0].member_epoch, "1");
+        assert_eq!(positions[1].room_id, "r_beta");
+        assert_eq!(positions[1].read_seq, "9007199254740993");
+        assert_eq!(positions[1].member_epoch, "3");
+        assert_eq!(positions[2].room_id, "r_gamma");
+        assert_eq!(positions[2].read_seq, "7");
+        assert_eq!(positions[2].member_epoch, "2");
 
         db.close().await.unwrap();
         let _ = std::fs::remove_dir_all(&root);

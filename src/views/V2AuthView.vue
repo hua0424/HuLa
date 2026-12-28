@@ -26,7 +26,7 @@
             人与 AI 同场协作的清爽聊天空间
           </h2>
           <p class="text-14px text-v2-muted m-0 leading-relaxed">
-            单聊、群聊与你的 AIClaw 助手，在同一条清晰消息流里高效同步。
+            单聊、群聊与你的 AI 助手，在同一条清晰消息流里高效同步。
           </p>
         </div>
 
@@ -43,7 +43,7 @@
               class="w-32px h-32px rounded-8px bg-v2-canvas border border-solid border-v2-border text-v2-accent flex items-center justify-center shrink-0">
               <Bot :size="16" />
             </span>
-            <span>一键拉入个人 AIClaw</span>
+            <span>一键拉入个人 AI 助手</span>
           </li>
           <li class="flex items-center gap-12px text-14px text-v2-ink">
             <span
@@ -233,8 +233,7 @@ const switchMode = (next: 'login' | 'register') => {
 const showCurrentWindowsWindow = async () => {
   if (!platform.runtime.isWindows || platform.mode !== 'real') return
   try {
-    const { getCurrentWebviewWindow } = await import('@tauri-apps/api/webviewWindow')
-    await getCurrentWebviewWindow().show()
+    await platform.window.showCurrentWindow?.()
   } catch {
     // 非 Tauri 运行时忽略
   }

@@ -10,6 +10,7 @@ vi.mock('@tauri-apps/api/core', () => ({
   convertFileSrc: convertFileSrcSpy
 }))
 
+import { makeRoomView as baseMakeRoomView } from '@/__tests__/helpers/v2Fixtures'
 import V2ChatPane from '@/components/V2ChatPane.vue'
 import V2MessageBody from '@/components/V2MessageBody.vue'
 import { bindV2CoreContext, resetV2CoreContextForTest } from '@/core/context'
@@ -43,27 +44,18 @@ function createStubWebStorage() {
   return { storage, putBlob, upsertAttachmentMeta, getBlob, getAttachmentMeta, deleteBlob }
 }
 
-function makeRoomView(overrides: Partial<V2RoomView> = {}): V2RoomView {
-  return {
+const makeRoomView = (overrides: Partial<V2RoomView> = {}) =>
+  baseMakeRoomView({
     roomId: 'room_bot_625',
     roomType: 'DIRECT',
     name: 'AI 助手',
-    avatarUrl: null,
+    displayName: 'AI 助手',
     peerUserId: 'bot_625',
     ownerId: null,
     myRole: null,
     allMuted: false,
     mySpeakMutedUntil: null,
-    memberEpoch: '1',
-    membershipVersion: '1',
-    pinned: false,
-    muted: false,
-    roomLastSeq: '10',
-    serverUnreadCount: 0,
-    previewJson: null,
     updatedAt: '2026-12-26T10:00:00.000Z',
-    readSeq: '10',
-    remark: null,
     peerUser: {
       id: 'bot_625',
       username: 'bot_625',
@@ -71,13 +63,8 @@ function makeRoomView(overrides: Partial<V2RoomView> = {}): V2RoomView {
       avatarUrl: null,
       accountType: 'BOT'
     },
-    displayName: 'AI 助手',
-    displayAvatarUrl: null,
-    previewText: '',
-    unreadCount: 0,
     ...overrides
-  }
-}
+  })
 
 function makeBotFullTextItem(params: {
   roomId?: string

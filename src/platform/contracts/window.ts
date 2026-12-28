@@ -48,5 +48,6 @@ export function sanitizeExternalUrl(rawUrl: string): string | null {
 export interface WindowPort {
   openHomeAndCloseLogin(): Promise<void>
   openLoginAndCloseHome(notice?: WindowNotice): Promise<void>
+  showCurrentWindow?(): Promise<void>
   openExternalUrl(rawUrl: string): Promise<boolean>
 }

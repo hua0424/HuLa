@@ -20,74 +20,37 @@ import {
   type V2TimelineItem
 } from '@/core/types'
 import { createPlatformContainer } from '@/platform'
-import type { PublicUser } from '@/platform/contracts/auth'
 import { V2HttpError } from '@/platform/contracts/http'
 import { SessionEpochController } from '@/platform/sessionEpoch'
 import { createObjectUrlRegistry } from '@/platform/web/objectUrlRegistry'
 import { createWebFilePort } from '@/platform/web/webFilePort'
 import { createWebHttpPort } from '@/platform/web/webHttpPort'
 import type { WebStoragePort } from '@/platform/web/webStoragePort'
+import {
+  makePublicUser as makeUser,
+  makeRoomSummary as baseMakeRoomSummary,
+  makeRoomView as baseMakeRoomView
+} from '@/__tests__/helpers/v2Fixtures'
 import V2ShellView from '@/views/V2ShellView.vue'
 
-function makeUser(overrides: Partial<PublicUser> = {}): PublicUser {
-  return {
-    id: 'usr_bob_02',
-    username: 'bob',
-    displayName: 'Bob',
-    avatarUrl: null,
-    accountType: 'HUMAN',
-    ...overrides
-  }
-}
-
-function makeRoomSummary(overrides: Partial<RoomSummaryDto> = {}): RoomSummaryDto {
-  return {
-    roomId: 'room_1',
-    roomType: 'GROUP',
-    peerUserId: null,
+const makeRoomSummary = (overrides: Partial<RoomSummaryDto> = {}) =>
+  baseMakeRoomSummary({
     name: '测试群',
-    avatarUrl: null,
-    ownerId: 'usr_alice_01',
     updatedAt: '2026-12-21T08:00:00.000Z',
-    memberEpoch: '1',
-    membershipVersion: '1',
     roomLastSeq: '1',
     readSeq: '1',
-    pinned: false,
-    muted: false,
-    remark: null,
-    previewMessage: null,
-    visibleUnreadCount: 0,
     ...overrides
-  }
-}
+  })
 
-function makeRoomView(overrides: Partial<V2RoomView> = {}): V2RoomView {
-  return {
-    roomId: 'room_1',
-    roomType: 'GROUP',
+const makeRoomView = (overrides: Partial<V2RoomView> = {}) =>
+  baseMakeRoomView({
     name: '测试群',
-    avatarUrl: null,
-    peerUserId: null,
-    ownerId: 'usr_alice_01',
-    memberEpoch: '1',
-    membershipVersion: '1',
-    pinned: false,
-    muted: false,
-    roomLastSeq: '2',
-    serverUnreadCount: 0,
-    previewJson: null,
-    updatedAt: '2026-12-21T08:00:00.000Z',
-    readSeq: '2',
-    remark: null,
-    peerUser: null,
     displayName: '测试群',
-    displayAvatarUrl: null,
-    previewText: '',
-    unreadCount: 0,
+    roomLastSeq: '2',
+    readSeq: '2',
+    updatedAt: '2026-12-21T08:00:00.000Z',
     ...overrides
-  }
-}
+  })
 
 function makeTimelineAttachmentItems(roomId: string): V2TimelineItem[] {
   return [

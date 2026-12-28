@@ -8,12 +8,15 @@ import {
   type PickedFile,
   type PresignedUploadParams
 } from '@/platform/contracts/file'
-import { canRetryAfterCsrfRefresh, SessionEpochStaleError, V2HttpError } from '@/platform/contracts/http'
-import { generateRequestId, parseV2ErrorBody } from '@/platform/native/tauriInvoke'
+import { SessionEpochStaleError, V2HttpError } from '@/platform/contracts/http'
 import type { SessionEpochController } from '@/platform/sessionEpoch'
+import { filesToPickedFiles } from '@/platform/shared/fileUtils'
+import { generateRequestId, parseV2ErrorBody } from '@/platform/shared/httpUtils'
+import { type CsrfSessionSnapshot, recoverCsrfAndRetry } from '@/platform/web/csrfRecovery'
 import type { ManagedObjectUrlRegistry } from '@/platform/web/objectUrlRegistry'
-import type { CsrfSessionSnapshot } from '@/platform/web/webHttpPort'
 import type { WebStoragePort } from '@/platform/web/webStoragePort'
+
+export { filesToPickedFiles }
 
 export const DEFAULT_WEB_UPLOAD_TIMEOUT_MS = 10 * 60 * 1000
 export const DEFAULT_PICKER_CANCEL_FALLBACK_MS = 300
@@ -32,32 +35,6 @@ export interface CreateWebFilePortOptions {
   pickerCancelFallbackMs?: number
   fetchImpl?: typeof fetch
   createXhr?: () => XMLHttpRequest
-}
-
-export function filesToPickedFiles(files: FileList | File[], maxBytes: number = MAX_ATTACHMENT_BYTES): PickedFile[] {
-  const list = Array.from(files)
-  const picked: PickedFile[] = []
-  for (const f of list) {
-    if (f.size < MIN_ATTACHMENT_BYTES) {
-      throw new V2HttpError(400, 'INVALID_ARGUMENT', '空文件 (0 B) 不允许上传', generateRequestId())
-    }
-    if (f.size > maxBytes) {
-      throw new V2HttpError(
-        413,
-        'ATTACHMENT_TOO_LARGE',
-        `文件大小超出限制 (${f.size} > ${maxBytes})`,
-        generateRequestId()
-      )
-    }
-    picked.push({
-      id: generateRequestId(),
-      name: f.name || 'attachment.bin',
-      mimeType: f.type || 'application/octet-stream',
-      byteSize: f.size,
-      webFile: f
-    })
-  }
-  return picked
 }
 
 function normalizeAttachmentHttpError(status: number, text: string, requestId: string): V2HttpError {
@@ -637,66 +614,23 @@ export function createWebFilePort(options: CreateWebFilePortOptions): FilePort {
 
         // PR #549：与 webHttpPort 同源的 403 CSRF_INVALID 单次校准重试守卫
         if (error.status === 403 && error.code === 'CSRF_INVALID' && options.refreshCsrfSession) {
-          if (!originalSnapshot) {
-            await options.onCsrfRecoveryMismatch?.('expired', capturedEpoch)
-            throw error
-          }
-          const refreshSignal = options.sessionEpoch.createScopedSignal(capturedEpoch, params.signal)
-          let refreshed: CsrfSessionSnapshot | null = null
-          try {
-            refreshed = await options.refreshCsrfSession(capturedEpoch, refreshSignal)
-          } catch (refreshErr) {
-            if (!options.sessionEpoch.isCurrent(capturedEpoch) || refreshErr instanceof SessionEpochStaleError) {
-              throw new SessionEpochStaleError(capturedEpoch, options.sessionEpoch.current, 'webFile.csrfRefreshStale')
-            }
-            if (params.signal?.aborted) {
-              throw createAbortError('上传已取消')
-            }
-            if (refreshErr instanceof V2HttpError && refreshErr.status === 401) {
-              options.onUnauthorized?.(refreshErr, capturedEpoch)
-              await options.onCsrfRecoveryMismatch?.('expired', capturedEpoch)
-              throw refreshErr
-            }
-            throw refreshErr
-          }
-
-          if (!options.sessionEpoch.isCurrent(capturedEpoch)) {
-            throw new SessionEpochStaleError(capturedEpoch, options.sessionEpoch.current, 'webFile.csrfAfterRefresh')
-          }
-          if (params.signal?.aborted) {
-            throw createAbortError('上传已取消')
-          }
-
-          const allowed = canRetryAfterCsrfRefresh({
-            originalAccountId: originalSnapshot.accountId,
-            originalSessionId: originalSnapshot.sessionId,
+          return await recoverCsrfAndRetry<T>({
+            error,
             capturedEpoch,
-            currentEpoch: options.sessionEpoch.current,
-            refreshedAccountId: refreshed?.accountId,
-            refreshedSessionId: refreshed?.sessionId,
-            refreshedCsrfToken: refreshed?.csrfToken
+            sessionEpoch: options.sessionEpoch,
+            originalSnapshot,
+            signal: params.signal,
+            refreshCsrfSession: options.refreshCsrfSession,
+            onCsrfRecoveryMismatch: options.onCsrfRecoveryMismatch,
+            onUnauthorized: options.onUnauthorized,
+            retryWithToken: (csrfToken) =>
+              sendXhrOnce<T>({
+                ...params,
+                csrfTokenOverride: csrfToken
+              }),
+            contextPrefix: 'webFile',
+            createAbortError: () => createAbortError('上传已取消')
           })
-
-          if (!allowed || !refreshed?.csrfToken) {
-            await options.onCsrfRecoveryMismatch?.(refreshed ? 'mismatch' : 'expired', capturedEpoch)
-            throw error
-          }
-
-          try {
-            return await sendXhrOnce<T>({
-              ...params,
-              csrfTokenOverride: refreshed.csrfToken
-            })
-          } catch (retryErr) {
-            if (
-              retryErr instanceof V2HttpError &&
-              retryErr.status === 401 &&
-              options.sessionEpoch.isCurrent(capturedEpoch)
-            ) {
-              options.onUnauthorized?.(retryErr, capturedEpoch)
-            }
-            throw retryErr
-          }
         }
       }
 
@@ -850,6 +784,8 @@ export function createWebFilePort(options: CreateWebFilePortOptions): FilePort {
   }
 
   return {
+    requiresLocalCacheBeforeOpen: false,
+
     async pickFiles(pickOptions): Promise<PickedFile[]> {
       if (typeof document === 'undefined') {
         return []
@@ -1118,6 +1054,21 @@ export function createWebFilePort(options: CreateWebFilePortOptions): FilePort {
       document.body.appendChild(anchor)
       anchor.click()
       anchor.remove()
+    },
+
+    retainObjectUrl(url: string): void {
+      options.objectUrlRegistry.retain(url)
+    },
+
+    releaseObjectUrl(url: string): void {
+      options.objectUrlRegistry.release(url)
+      if (!options.objectUrlRegistry.has(url)) {
+        for (const [key, entry] of resolvedPreviews.entries()) {
+          if (entry.url === url) {
+            resolvedPreviews.delete(key)
+          }
+        }
+      }
     },
 
     revokeAllObjectUrls(): void {
