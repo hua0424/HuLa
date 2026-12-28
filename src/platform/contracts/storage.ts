@@ -125,6 +125,7 @@ export interface StoragePort {
   replaceContacts(contacts: LocalContactRecord[], epoch: number): Promise<void>
   upsertReadPosition(roomId: string, readSeq: string, memberEpoch: string, epoch: number): Promise<void>
   getReadPosition(roomId: string, epoch: number): Promise<LocalReadPositionRecord | null>
+  listReadPositions(epoch: number): Promise<LocalReadPositionRecord[]>
 
   // 本地附件索引
   upsertAttachmentMeta(meta: LocalAttachmentRecord, epoch: number): Promise<void>
@@ -134,4 +135,7 @@ export interface StoragePort {
   getMeta(key: string, epoch: number): Promise<string | null>
   setMeta(key: string, value: string, epoch: number): Promise<void>
   deleteMeta(key: string, epoch: number): Promise<void>
+
+  /** 可选配额告警订阅（H5 端实现，原生端可省略） */
+  onQuotaWarning?(listener: (message: string) => void): () => void
 }

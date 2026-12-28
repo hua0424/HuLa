@@ -1,5 +1,5 @@
-import { type as getTauriOsType } from '@tauri-apps/plugin-os'
 import type { ClientType } from '@/platform/contracts/auth'
+import { getNativeOsType } from '@/platform/osProbe'
 
 export type LayoutMode = 'desktop' | 'mobile'
 export type RuntimePlatform = 'tauri-windows' | 'tauri-android' | 'web'
@@ -48,13 +48,7 @@ export function createPlatformContext(runtimePlatform: RuntimePlatform): Platfor
 
 const defaultProbe: RuntimeProbe = {
   isTauri: () => typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window,
-  getOsType: () => {
-    try {
-      return getTauriOsType()
-    } catch {
-      return undefined
-    }
-  }
+  getOsType: () => getNativeOsType()
 }
 
 /**

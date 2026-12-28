@@ -1,5 +1,5 @@
 import { emit as tauriEmit } from '@tauri-apps/api/event'
-import { WebviewWindow } from '@tauri-apps/api/webviewWindow'
+import { getCurrentWebviewWindow, WebviewWindow } from '@tauri-apps/api/webviewWindow'
 import { sanitizeExternalUrl, type WindowNotice, type WindowPort } from '@/platform/contracts/window'
 import { getPlatformContext, type PlatformContext } from '@/platform/runtime'
 
@@ -29,6 +29,7 @@ export interface CreateWindowOptions {
 export interface TauriWindowAdapter {
   getByLabel(label: string): Promise<ManagedWindowHandle | null>
   create(label: string, options: CreateWindowOptions): Promise<ManagedWindowHandle>
+  showCurrentWindow?: () => Promise<void>
   emitLogout?: () => Promise<void>
   openExternalUrl?: (safeUrl: string) => Promise<void>
 }
@@ -63,6 +64,9 @@ function createDefaultTauriWindowAdapter(): TauriWindowAdapter {
         )
       })
       return win as unknown as ManagedWindowHandle
+    },
+    async showCurrentWindow() {
+      await getCurrentWebviewWindow().show()
     },
     async emitLogout() {
       await tauriEmit('logout')
@@ -128,6 +132,7 @@ export function createTauriWindowPort(
     return {
       async openHomeAndCloseLogin(): Promise<void> {},
       async openLoginAndCloseHome(): Promise<void> {},
+      async showCurrentWindow(): Promise<void> {},
       openExternalUrl
     }
   }
@@ -206,6 +211,18 @@ export function createTauriWindowPort(
           }
         }
       })
+    },
+
+    async showCurrentWindow(): Promise<void> {
+      try {
+        if (adapter.showCurrentWindow) {
+          await adapter.showCurrentWindow()
+        } else {
+          await getCurrentWebviewWindow().show()
+        }
+      } catch {
+        // 非 Tauri 运行时忽略
+      }
     },
 
     openExternalUrl

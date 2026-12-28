@@ -146,6 +146,8 @@ export default defineComponent({
       }
     }
 
+    const handleOpenLightbox = (item: LightboxItem) => emit('open-lightbox', item)
+
     // 在 setup() 中一次性稳定构造 components 映射，避免每次 render 分配新组件引用导致子树重建
     const components: Partial<Components> = {
       a(anchorProps: Record<string, unknown>, ctx?: { slots?: Slots }) {
@@ -192,7 +194,7 @@ export default defineComponent({
         if (language.toLowerCase() === 'mermaid') {
           return h(V2MermaidBlock, {
             code: rawCode,
-            onOpenLightbox: (item: LightboxItem) => emit('open-lightbox', item)
+            onOpenLightbox: handleOpenLightbox
           })
         }
 

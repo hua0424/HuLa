@@ -6,14 +6,9 @@ import {
   SessionEpochStaleError,
   type V2HttpError
 } from '@/platform/contracts/http'
-import {
-  defaultNativeBridge,
-  generateRequestId,
-  type NativeBridge,
-  normalizeNativeError,
-  parseV2ErrorBody
-} from '@/platform/native/tauriInvoke'
+import { defaultNativeBridge, type NativeBridge, normalizeNativeError } from '@/platform/native/tauriInvoke'
 import type { SessionEpochController } from '@/platform/sessionEpoch'
+import { generateRequestId, parseV2ErrorBody } from '@/platform/shared/httpUtils'
 
 interface NativeHttpResponse {
   status: number

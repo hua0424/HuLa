@@ -11,104 +11,67 @@ import { useV2SessionStore } from '@/core/stores/session'
 import type { RoomMessagesPageDto, RoomSummaryDto, ServerMessageDto, V2RoomView, V2TimelineItem } from '@/core/types'
 import { V2HttpError } from '@/platform/contracts/http'
 import type { LocalMessageRecord } from '@/platform/contracts/storage'
+import {
+  makeLocalMessage as baseMakeLocalMessage,
+  makeRoomSummary as baseMakeRoomSummary,
+  makeRoomView as baseMakeRoomView,
+  makeServerMessage as baseMakeServerMessage
+} from '@/__tests__/helpers/v2Fixtures'
 import { createMockPlatform } from '@/platform/mock/mockPlatform'
 
-function makeLocalMessage(
+const makeLocalMessage = (
   roomId: string,
   seq: string | number,
   senderId: string,
   text: string,
   overrides: Partial<LocalMessageRecord> = {}
-): LocalMessageRecord {
+) => {
   const seqStr = String(seq)
-  return {
+  return baseMakeLocalMessage({
     roomId,
     messageId: `m_${roomId}_${seqStr}`,
     seq: seqStr,
     senderId,
-    senderType: senderId.startsWith('bot_') ? 'BOT' : 'HUMAN',
-    kind: 'TEXT',
     bodyJson: JSON.stringify({ text }),
-    mentionsJson: null,
-    inReplyTo: null,
-    clientMessageId: null,
     committedAt: '2026-12-24T10:00:00.000Z',
     ...overrides
-  }
+  })
 }
 
-function makeServerMessage(
+const makeServerMessage = (
   roomId: string,
   seq: string | number,
   senderId: string,
   text: string,
   overrides: Partial<ServerMessageDto> = {}
-): ServerMessageDto {
+) => {
   const seqStr = String(seq)
-  return {
+  return baseMakeServerMessage({
     messageId: `m_${roomId}_${seqStr}`,
     seq: seqStr,
     senderId,
-    senderType: senderId.startsWith('bot_') ? 'BOT' : 'HUMAN',
-    kind: 'TEXT',
     body: { text },
-    mentions: [],
-    inReplyTo: null,
     committedAt: '2026-12-24T10:00:00.000Z',
     ...overrides
-  }
+  })
 }
 
-function makeRoomSummary(overrides: Partial<RoomSummaryDto> = {}): RoomSummaryDto {
-  return {
+const makeRoomSummary = (overrides: Partial<RoomSummaryDto> = {}) =>
+  baseMakeRoomSummary({
     roomId: 'rm_group_01',
-    roomType: 'GROUP',
-    peerUserId: null,
     name: 'Arch Group',
-    avatarUrl: null,
-    ownerId: 'usr_alice_01',
     updatedAt: '2026-12-24T10:00:00.000Z',
-    memberEpoch: '1',
-    membershipVersion: '1',
-    joinAfterSeq: '0',
-    roomLastSeq: '10',
-    readSeq: '10',
-    pinned: false,
-    muted: false,
-    remark: null,
-    previewMessage: null,
-    visibleUnreadCount: 0,
     ...overrides
-  }
-}
+  })
 
-function makeRoomView(overrides: Partial<V2RoomView> = {}): V2RoomView {
-  return {
+const makeRoomView = (overrides: Partial<V2RoomView> = {}) =>
+  baseMakeRoomView({
     roomId: 'rm_group_01',
-    roomType: 'GROUP',
     name: 'Arch Group',
-    avatarUrl: null,
-    peerUserId: null,
-    ownerId: 'usr_alice_01',
-    memberEpoch: '1',
-    membershipVersion: '1',
-    joinAfterSeq: '0',
-    pinned: false,
-    muted: false,
-    roomLastSeq: '10',
-    serverUnreadCount: 0,
-    previewJson: null,
-    updatedAt: '2026-12-24T10:00:00.000Z',
-    readSeq: '10',
-    remark: null,
-    peerUser: null,
     displayName: 'Arch Group',
-    displayAvatarUrl: null,
-    previewText: '',
-    unreadCount: 0,
+    updatedAt: '2026-12-24T10:00:00.000Z',
     ...overrides
-  }
-}
+  })
 
 async function setupLoggedInAlice(roomOverrides: Partial<RoomSummaryDto> = {}) {
   const platform = createMockPlatform({ runtimePlatform: 'web' })

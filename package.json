@@ -138,7 +138,6 @@
     "husky": "^9.1.7",
     "internal-ip": "^8.0.1",
     "lint-staged": "^16.2.7",
-    "pinia-plugin-persistedstate": "^4.7.1",
     "postcss-pxtorem": "^6.1.0",
     "prettier": "^3.7.4",
     "release-it": "^19.0.6",

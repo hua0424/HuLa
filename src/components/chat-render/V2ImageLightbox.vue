@@ -148,6 +148,54 @@ let panzoomInstance: PanzoomObject | null = null
 let boundTargetEl: HTMLElement | null = null
 let boundStageEl: HTMLElement | null = null
 let unsubEpochChange: (() => void) | null = null
+const retainedImageUrls = new Set<string>()
+
+const retainObjectUrlSafely = (url: string) => {
+  try {
+    getV2CoreContext().platform.file.retainObjectUrl?.(url)
+  } catch {
+    // 隔离单测无核心上下文时忽略
+  }
+}
+
+const releaseObjectUrlSafely = (url: string) => {
+  try {
+    getV2CoreContext().platform.file.releaseObjectUrl?.(url)
+  } catch {
+    // 隔离单测无核心上下文时忽略
+  }
+}
+
+const syncLightboxObjectUrlLeases = (nextState: LightboxState | null) => {
+  const nextUrls = new Set<string>()
+  if (nextState) {
+    for (const item of nextState.items) {
+      if (item.kind === 'image' && item.src) {
+        nextUrls.add(item.src)
+      }
+    }
+  }
+  // 先对新图片加租约，再释放旧图片租约，避免换图瞬间出现 refCount===0 窗口
+  for (const url of nextUrls) {
+    if (!retainedImageUrls.has(url)) {
+      retainObjectUrlSafely(url)
+      retainedImageUrls.add(url)
+    }
+  }
+  for (const url of Array.from(retainedImageUrls)) {
+    if (!nextUrls.has(url)) {
+      retainedImageUrls.delete(url)
+      releaseObjectUrlSafely(url)
+    }
+  }
+}
+
+const releaseAllLightboxLeases = () => {
+  for (const url of Array.from(retainedImageUrls)) {
+    retainedImageUrls.delete(url)
+    releaseObjectUrlSafely(url)
+  }
+}
 
 const totalCount = computed(() => props.state?.items.length ?? 0)
 
@@ -289,6 +337,7 @@ const handleWindowKeydown = (event: KeyboardEvent) => {
 watch(
   () => props.state,
   (nextState) => {
+    syncLightboxObjectUrlLeases(nextState)
     if (typeof window !== 'undefined') {
       window.removeEventListener('keydown', handleWindowKeydown)
     }
@@ -329,6 +378,7 @@ onMounted(() => {
   try {
     const ctx = getV2CoreContext()
     unsubEpochChange = ctx.platform.sessionEpoch.onChange(() => {
+      retainedImageUrls.clear()
       destroyPanzoom()
       if (props.state) {
         emit('close')
@@ -345,6 +395,7 @@ onBeforeUnmount(() => {
   }
   unsubEpochChange?.()
   unsubEpochChange = null
+  releaseAllLightboxLeases()
   destroyPanzoom()
 })
 </script>

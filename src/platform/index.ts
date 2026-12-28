@@ -1,12 +1,7 @@
 import { resolveV2Endpoints } from '@/config/deployment'
 import type { AuthPort, FilePort, HttpPort, StoragePort, WindowPort, WsPort } from '@/platform/contracts'
-import { createMockPlatform, type MockPlatformControls, type MockPlatformOptions } from '@/platform/mock/mockPlatform'
-import { createTauriAuthPort } from '@/platform/native/tauriAuthPort'
-import { createTauriFilePort } from '@/platform/native/tauriFilePort'
-import { createTauriHttpPort } from '@/platform/native/tauriHttpPort'
-import { createTauriStoragePort } from '@/platform/native/tauriStoragePort'
-import { createTauriWindowPort } from '@/platform/native/tauriWindowPort'
-import { createTauriWsPort } from '@/platform/native/tauriWsPort'
+import type { MockPlatformControls, MockPlatformOptions } from '@/platform/mock/mockPlatform'
+import { assembleMockPlatformContainer, assembleNativePlatformContainer } from '@/platform/nativeAssembly'
 import {
   createPlatformContext,
   getPlatformContext,
@@ -57,71 +52,23 @@ export function createPlatformContainer(options: CreatePlatformContainerOptions 
   const runtime = options.runtimePlatform ? createPlatformContext(options.runtimePlatform) : getPlatformContext()
 
   if (mode === 'mock') {
-    const mock = createMockPlatform({
-      ...options.mockOptions,
-      runtimePlatform: options.mockOptions?.runtimePlatform ?? runtime.runtimePlatform
+    return assembleMockPlatformContainer({
+      runtime,
+      mockOptions: options.mockOptions,
+      windowPort: options.windowPort
     })
-    return {
-      mode: 'mock',
-      runtime: mock.runtime,
-      sessionEpoch: mock.sessionEpoch,
-      auth: mock.auth,
-      http: mock.http,
-      ws: mock.ws,
-      storage: mock.storage,
-      file: mock.file,
-      window: options.windowPort ?? mock.window,
-      mockControls: mock.controls
-    }
+  }
+
+  if (runtime.isNative) {
+    return assembleNativePlatformContainer({
+      runtime,
+      windowPort: options.windowPort
+    })
   }
 
   const sessionEpoch = new SessionEpochController()
-  const windowPort = options.windowPort ?? (runtime.isNative ? createTauriWindowPort(runtime) : createWebWindowPort())
+  const windowPort = options.windowPort ?? createWebWindowPort()
   const endpoints = resolveV2Endpoints({ runtimePlatform: runtime.runtimePlatform })
-
-  if (runtime.isNative) {
-    const http = createTauriHttpPort({
-      apiBaseUrl: endpoints.apiBaseUrl,
-      sessionEpoch
-    })
-    const storage = createTauriStoragePort({ sessionEpoch })
-    let authRef: AuthPort | null = null
-    const ws = createTauriWsPort({
-      wsUrl: endpoints.wsUrl,
-      http,
-      sessionEpoch,
-      onSessionRevoked: () => {
-        void authRef?.logout('kicked')
-      }
-    })
-    const auth = createTauriAuthPort({
-      deploymentKey: endpoints.deploymentKey,
-      apiBaseUrl: endpoints.apiBaseUrl,
-      runtime,
-      sessionEpoch,
-      http,
-      ws,
-      window: windowPort
-    })
-    authRef = auth
-    const file = createTauriFilePort({
-      apiBaseUrl: endpoints.apiBaseUrl,
-      runtime,
-      sessionEpoch,
-      storage
-    })
-    return {
-      mode: 'real',
-      runtime,
-      sessionEpoch,
-      auth,
-      http,
-      ws,
-      storage,
-      file,
-      window: windowPort
-    }
-  }
 
   // H5 真实五端口装配
   const objectUrlRegistry = createObjectUrlRegistry({ sessionEpoch })

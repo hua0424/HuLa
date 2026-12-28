@@ -130,6 +130,10 @@ export function createTauriStoragePort(options: CreateTauriStoragePortOptions): 
       return await callScoped<LocalReadPositionRecord | null>('v2_storage_get_read_position', epoch, { roomId })
     },
 
+    async listReadPositions(epoch: number): Promise<LocalReadPositionRecord[]> {
+      return await callScoped<LocalReadPositionRecord[]>('v2_storage_list_read_positions', epoch)
+    },
+
     async upsertAttachmentMeta(meta: LocalAttachmentRecord, epoch: number): Promise<void> {
       await callScoped<void>('v2_storage_upsert_attachment_meta', epoch, { meta })
     },

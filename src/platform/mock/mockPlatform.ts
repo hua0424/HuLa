@@ -346,6 +346,11 @@ export function createMockPlatform(options: MockPlatformOptions = {}): MockPlatf
       return record ? { ...record } : null
     },
 
+    async listReadPositions(epoch: number): Promise<LocalReadPositionRecord[]> {
+      const partition = requirePartition(epoch)
+      return Array.from(partition.readPositions.values()).map((record) => ({ ...record }))
+    },
+
     async upsertAttachmentMeta(meta: LocalAttachmentRecord, epoch: number): Promise<void> {
       const partition = requirePartition(epoch)
       partition.attachments.set(meta.attachmentId, { ...meta })
@@ -379,6 +384,8 @@ export function createMockPlatform(options: MockPlatformOptions = {}): MockPlatf
   let pickedFilesQueue: PickedFile[] = []
 
   const file: FilePort = {
+    requiresLocalCacheBeforeOpen: runtime.isNative,
+
     async pickFiles(pickOptions): Promise<PickedFile[]> {
       const selected = pickedFilesQueue.splice(0, pickOptions.multiple ? pickedFilesQueue.length : 1)
       for (const item of selected) {
@@ -441,6 +448,10 @@ export function createMockPlatform(options: MockPlatformOptions = {}): MockPlatf
       sessionEpoch.assertCurrent(epoch, 'file.openOrSaveAttachment')
       openedAttachments.push(attachmentId)
     },
+
+    retainObjectUrl(): void {},
+
+    releaseObjectUrl(): void {},
 
     revokeAllObjectUrls(): void {
       activeObjectUrls.clear()
@@ -617,6 +628,7 @@ export function createMockPlatform(options: MockPlatformOptions = {}): MockPlatf
     async openLoginAndCloseHome(notice?: WindowNotice): Promise<void> {
       windowEvents.push({ action: 'openLoginAndCloseHome', notice })
     },
+    async showCurrentWindow(): Promise<void> {},
     async openExternalUrl(rawUrl: string): Promise<boolean> {
       const safeUrl = sanitizeExternalUrl(rawUrl)
       if (!safeUrl) return false

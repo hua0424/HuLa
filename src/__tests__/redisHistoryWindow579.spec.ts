@@ -9,78 +9,63 @@ import { useV2SessionStore } from '@/core/stores/session'
 import type { RoomMessagesPageDto, RoomSummaryDto, ServerMessageDto } from '@/core/types'
 import { V2HttpError } from '@/platform/contracts/http'
 import type { LocalMessageRecord } from '@/platform/contracts/storage'
+import {
+  makeLocalMessage as baseMakeLocalMessage,
+  makeRoomSummary as baseMakeRoomSummary,
+  makeServerMessage as baseMakeServerMessage
+} from '@/__tests__/helpers/v2Fixtures'
 import { createMockPlatform } from '@/platform/mock/mockPlatform'
 
-function makeServerMessage(
+const makeServerMessage = (
   roomId: string,
   seq: string | number,
   senderId: string,
   text: string,
   overrides: Partial<ServerMessageDto> = {}
-): ServerMessageDto {
+) => {
   const seqStr = String(seq)
   const suffix = Number(BigInt(seqStr) % 60n)
-  return {
+  return baseMakeServerMessage({
     messageId: `m_${roomId}_${seqStr}`,
     seq: seqStr,
     senderId,
     senderType: 'HUMAN',
-    kind: 'TEXT',
     body: { text },
-    mentions: [],
-    inReplyTo: null,
     committedAt: `2026-12-20T10:00:${String(suffix).padStart(2, '0')}.000Z`,
     ...overrides
-  }
+  })
 }
 
-function makeLocalMessage(
+const makeLocalMessage = (
   roomId: string,
   seq: string | number,
   senderId: string,
   text: string,
   overrides: Partial<LocalMessageRecord> = {}
-): LocalMessageRecord {
+) => {
   const seqStr = String(seq)
   const suffix = Number(BigInt(seqStr) % 60n)
-  return {
+  return baseMakeLocalMessage({
     roomId,
     messageId: `m_${roomId}_${seqStr}`,
     seq: seqStr,
     senderId,
     senderType: 'HUMAN',
-    kind: 'TEXT',
     bodyJson: JSON.stringify({ text }),
-    mentionsJson: null,
-    inReplyTo: null,
-    clientMessageId: null,
     committedAt: `2026-12-20T10:00:${String(suffix).padStart(2, '0')}.000Z`,
     ...overrides
-  }
+  })
 }
 
-function makeRoomSummary(overrides: Partial<RoomSummaryDto> = {}): RoomSummaryDto {
-  return {
+const makeRoomSummary = (overrides: Partial<RoomSummaryDto> = {}) =>
+  baseMakeRoomSummary({
     roomId: 'r_579',
-    roomType: 'GROUP',
-    peerUserId: null,
     name: 'Redis Window Room',
-    avatarUrl: null,
-    ownerId: 'usr_alice_01',
     updatedAt: '2026-12-20T10:01:00.000Z',
-    memberEpoch: '1',
-    membershipVersion: '1',
-    joinAfterSeq: '0',
     roomLastSeq: '18',
     readSeq: '18',
-    pinned: false,
-    muted: false,
-    remark: null,
-    previewMessage: null,
-    visibleUnreadCount: 0,
     ...overrides
-  }
-}
+  })
 
 describe('v2 #579 Redis history window (historyStartSeq) adaptation & local history preservation', () => {
   beforeEach(() => {

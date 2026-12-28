@@ -7,16 +7,16 @@ import { useV2BotStore } from '@/core/stores/bot'
 import { useV2SessionStore } from '@/core/stores/session'
 import type { BotAccessResponseDto, BotDetail, FrameworkModelDto, HostSummary } from '@/core/types'
 import { createPlatformContainer } from '@/platform'
+import {
+  makeBotDetail as baseMakeBotDetail,
+  makeHostSummary as baseMakeHostSummary
+} from '@/__tests__/helpers/v2Fixtures'
 import { V2HttpError } from '@/platform/contracts/http'
 
-function makeHost(overrides: Partial<HostSummary> = {}): HostSummary {
-  return {
+const makeHost = (overrides: Partial<HostSummary> = {}) =>
+  baseMakeHostSummary({
     hostId: 'h_mob_1',
     displayName: '移动测试主机',
-    enabled: true,
-    online: true,
-    osPlatform: 'win32',
-    osArch: 'x64',
     frameworks: [
       {
         id: 'claude-code',
@@ -44,30 +44,23 @@ function makeHost(overrides: Partial<HostSummary> = {}): HostSummary {
         supportsEffort: false
       }
     ],
-    catalogVersion: '1',
     botCount: 1,
     ...overrides
-  }
-}
+  })
 
-function makeBot(overrides: Partial<BotDetail> = {}): BotDetail {
-  return {
+const makeBot = (overrides: Partial<BotDetail> = {}) =>
+  baseMakeBotDetail({
     botId: 'bot_mob_1',
     hostId: 'h_mob_1',
     displayName: '移动端助手',
-    avatarUrl: null,
     description: '初始公开简介',
     persona: '私密人设内容',
     sharePolicy: 'PRIVATE',
-    enabled: true,
     frameworkId: 'claude-code',
     modelId: 'claude-sonnet-4',
     reasoningEffort: 'medium',
-    contextGeneration: '1',
-    configVersion: '1',
     ...overrides
-  }
-}
+  })
 
 describe('v2 #604 Mobile Host -> Bot two-tier management adaptation', () => {
   beforeEach(() => {

@@ -24,62 +24,38 @@ import { useV2SessionStore } from '@/core/stores/session'
 import type { RoomSummaryDto, V2RoomView, V2TimelineItem } from '@/core/types'
 import { createPlatformContainer } from '@/platform'
 import { V2HttpError } from '@/platform/contracts/http'
+import {
+  makeRoomSummary as baseMakeRoomSummary,
+  makeRoomView as baseMakeRoomView
+} from '@/__tests__/helpers/v2Fixtures'
 import V2DesktopShellView from '@/views/V2DesktopShellView.vue'
 
-function makeRoomSummary(overrides: Partial<RoomSummaryDto> = {}): RoomSummaryDto {
-  return {
+const makeRoomSummary = (overrides: Partial<RoomSummaryDto> = {}) =>
+  baseMakeRoomSummary({
     roomId: 'grp_624',
-    roomType: 'GROUP',
-    peerUserId: null,
     name: '624 多附件测试群',
-    avatarUrl: null,
-    ownerId: 'usr_alice_01',
     myRole: 'OWNER',
     allMuted: false,
     mySpeakMutedUntil: null,
     updatedAt: '2026-12-25T10:00:00.000Z',
-    memberEpoch: '1',
-    membershipVersion: '1',
     roomLastSeq: '1',
     readSeq: '1',
-    pinned: false,
-    muted: false,
-    remark: null,
-    previewMessage: null,
-    visibleUnreadCount: 0,
     ...overrides
-  }
-}
+  })
 
-function makeRoomView(overrides: Partial<V2RoomView> = {}): V2RoomView {
-  return {
+const makeRoomView = (overrides: Partial<V2RoomView> = {}) =>
+  baseMakeRoomView({
     roomId: 'grp_624',
-    roomType: 'GROUP',
     name: '624 多附件测试群',
-    avatarUrl: null,
-    peerUserId: null,
-    ownerId: 'usr_alice_01',
+    displayName: '624 多附件测试群',
     myRole: 'OWNER',
     allMuted: false,
     mySpeakMutedUntil: null,
-    memberEpoch: '1',
-    membershipVersion: '1',
-    pinned: false,
-    muted: false,
     roomLastSeq: '2',
-    serverUnreadCount: 0,
-    previewJson: null,
-    updatedAt: '2026-12-25T10:00:00.000Z',
     readSeq: '2',
-    remark: null,
-    peerUser: null,
-    displayName: '624 多附件测试群',
-    displayAvatarUrl: null,
-    previewText: '',
-    unreadCount: 0,
+    updatedAt: '2026-12-25T10:00:00.000Z',
     ...overrides
-  }
-}
+  })
 
 describe('aichat V2 #624: messageBody, V2MessageBody & multi-attachment composer staging', () => {
   beforeEach(() => {

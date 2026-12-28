@@ -10,7 +10,6 @@ import { formatBotShareAuthError, formatGroupMuteOrPermissionError } from '@/cor
 import type { PublicUser } from '@/platform/contracts/auth'
 import type { PickedFile } from '@/platform/contracts/file'
 import { SessionEpochStaleError, V2HttpError } from '@/platform/contracts/http'
-import type { WebStoragePort } from '@/platform/web/webStoragePort'
 import { resolveEffectiveLayoutMode, resolveRouteFamily } from '@/router/webLayout'
 
 export type V2ShellTab = 'chat' | 'groups' | 'contacts' | 'notifications' | 'bot' | 'profile'
@@ -172,9 +171,8 @@ export function useV2Shell() {
     if (typeof window !== 'undefined') {
       window.addEventListener('focus', handleForegroundCalibrate)
     }
-    const webStorage = platform.storage as Partial<WebStoragePort>
-    if (typeof webStorage.onQuotaWarning === 'function') {
-      unsubQuotaWarning = webStorage.onQuotaWarning((msg) => {
+    if (typeof platform.storage.onQuotaWarning === 'function') {
+      unsubQuotaWarning = platform.storage.onQuotaWarning((msg) => {
         quotaWarning.value = msg
       })
     }
@@ -455,6 +453,44 @@ export function useV2Shell() {
     }
   }
 
+  const chatPaneProps = computed(() => ({
+    room: chatStore.activeRoom,
+    timeline: chatStore.activeTimeline,
+    hasMore: activeRoomHasMore.value,
+    loadingHistory: activeRoomLoadingHistory.value,
+    sendError: sendError.value,
+    sending: sendingComposed.value,
+    members: activeRoomMembers.value,
+    usersById: usersByIdWithSelf.value,
+    currentUserId: sessionStore.currentAccount?.id,
+    blockedUserIds: activeRoomBlockedUserIds.value,
+    inFlightUploads: allInFlightUploads.value,
+    tasksByMessageId: activeRoomTasksByMessage.value,
+    busyRuns: activeRoomBusyRuns.value,
+    runProgress: activeRoomRunProgress.value,
+    botMode: chatStore.botMode,
+    botIds: ownedBotIds.value,
+    allOwnedBotIds: allOwnedBotIds.value,
+    cancellingKeys: cancellingKeys.value,
+    cancelError: cancelError.value
+  }))
+
+  const chatPaneListeners = {
+    send: handleSend,
+    'send-composed': handleSendComposed,
+    'upload-file': handleUploadFile,
+    'cancel-upload': chatStore.cancelUpload,
+    'toggle-settings': () => {
+      settingsOpen.value = !settingsOpen.value
+    },
+    retry: handleRetry,
+    discard: handleDiscard,
+    'load-earlier': handleLoadEarlier,
+    'mark-read': handleMarkRead,
+    'refresh-task': handleRefreshTask,
+    'cancel-task': handleCancelTask
+  }
+
   return {
     sessionStore,
     chatStore,
@@ -483,6 +519,8 @@ export function useV2Shell() {
     ownedBotIds,
     allOwnedBotIds,
     usersByIdWithSelf,
+    chatPaneProps,
+    chatPaneListeners,
     handleSelectRoom,
     handleMobileBack,
     handleStartDirect,

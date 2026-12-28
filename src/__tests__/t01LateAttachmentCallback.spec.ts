@@ -34,43 +34,20 @@ import { createTauriFilePort } from '@/platform/native/tauriFilePort'
 import type { NativeBridge } from '@/platform/native/tauriInvoke'
 import { createTauriStoragePort } from '@/platform/native/tauriStoragePort'
 import { createPlatformContext } from '@/platform/runtime'
+import { makeDeferred, makeRoomView as baseMakeRoomView } from '@/__tests__/helpers/v2Fixtures'
 import { SessionEpochController } from '@/platform/sessionEpoch'
 
-function makeDeferred<T = void>() {
-  let resolve!: (value: T | PromiseLike<T>) => void
-  let reject!: (reason?: unknown) => void
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res
-    reject = rej
-  })
-  return { promise, resolve, reject }
-}
-
-function makeRoom(roomId = 'room_shared'): V2RoomView {
-  return {
+const makeRoom = (roomId = 'room_shared'): V2RoomView =>
+  baseMakeRoomView({
     roomId,
-    roomType: 'GROUP',
     name: 'Shared Group',
-    avatarUrl: null,
-    peerUserId: null,
-    ownerId: 'usr_a',
-    memberEpoch: '1',
-    membershipVersion: '1',
-    pinned: false,
-    muted: false,
-    roomLastSeq: '1',
-    serverUnreadCount: 0,
-    previewJson: null,
-    updatedAt: '2026-12-13T10:00:00.000Z',
-    readSeq: '1',
-    remark: null,
-    peerUser: null,
     displayName: 'Shared Group',
-    displayAvatarUrl: null,
-    previewText: '[图片]',
-    unreadCount: 0
-  }
-}
+    ownerId: 'usr_a',
+    roomLastSeq: '1',
+    readSeq: '1',
+    updatedAt: '2026-12-13T10:00:00.000Z',
+    previewText: '[图片]'
+  })
 
 function makeImageItem(roomId: string, attachmentId: string, fileName = 'shared.png'): V2TimelineItem {
   return {

@@ -11,15 +11,10 @@ import {
 } from '@/platform/contracts/file'
 import { SessionEpochStaleError, V2HttpError } from '@/platform/contracts/http'
 import type { StoragePort } from '@/platform/contracts/storage'
-import {
-  defaultNativeBridge,
-  generateRequestId,
-  type NativeBridge,
-  normalizeNativeError,
-  parseV2ErrorBody
-} from '@/platform/native/tauriInvoke'
+import { defaultNativeBridge, type NativeBridge, normalizeNativeError } from '@/platform/native/tauriInvoke'
 import type { PlatformContext } from '@/platform/runtime'
 import type { SessionEpochController } from '@/platform/sessionEpoch'
+import { generateRequestId, parseV2ErrorBody } from '@/platform/shared/httpUtils'
 
 interface NativeUploadOutput {
   status: number
@@ -119,6 +114,8 @@ export function createTauriFilePort(options: CreateTauriFilePortOptions): FilePo
   }
 
   return {
+    requiresLocalCacheBeforeOpen: true,
+
     async pickFiles(pickOptions): Promise<PickedFile[]> {
       const selected = await openFileDialog({
         multiple: Boolean(pickOptions.multiple),
@@ -442,6 +439,10 @@ export function createTauriFilePort(options: CreateTauriFilePortOptions): FilePo
         throw normalizeNativeError(error, sessionEpoch, options.sessionEpoch.current)
       }
     },
+
+    retainObjectUrl(): void {},
+
+    releaseObjectUrl(): void {},
 
     revokeAllObjectUrls(): void {
       // 原生端使用 asset:// 本地文件协议，无浏览器 ObjectURL 需释放

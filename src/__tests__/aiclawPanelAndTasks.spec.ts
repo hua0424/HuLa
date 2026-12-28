@@ -26,122 +26,56 @@ import {
 } from '@/core/types'
 import { createPlatformContainer } from '@/platform'
 import { V2HttpError } from '@/platform/contracts/http'
+import {
+  makeHostSummary,
+  makeRoomSummary as baseMakeRoomSummary,
+  makeRoomView as baseMakeRoomView,
+  makeTaskEntry as baseMakeTaskEntry,
+  makeTimelineItem as baseMakeTimelineItem
+} from '@/__tests__/helpers/v2Fixtures'
 import V2ShellView from '@/views/V2ShellView.vue'
 
-function makeHost(overrides: Partial<HostSummary> = {}): HostSummary {
-  return {
-    hostId: 'h_alpha',
-    displayName: '开发机 Host',
-    enabled: true,
-    online: true,
-    osPlatform: 'win32',
-    osArch: 'x64',
-    frameworks: [],
-    catalogVersion: '1',
-    botCount: 0,
-    ...overrides
-  }
-}
+const makeHost = (overrides: Partial<HostSummary> = {}) => makeHostSummary(overrides)
 
-function makeRoomSummary(overrides: Partial<RoomSummaryDto> = {}): RoomSummaryDto {
-  return {
+const makeRoomSummary = (overrides: Partial<RoomSummaryDto> = {}) =>
+  baseMakeRoomSummary({
     roomId: 'grp_bot',
-    roomType: 'GROUP',
-    peerUserId: null,
     name: 'Bot 群聊',
-    avatarUrl: null,
-    ownerId: 'usr_alice_01',
     updatedAt: '2026-12-13T08:00:00.000Z',
-    memberEpoch: '1',
-    membershipVersion: '1',
     roomLastSeq: '1',
     readSeq: '1',
-    pinned: false,
-    muted: false,
-    remark: null,
-    previewMessage: null,
-    visibleUnreadCount: 0,
     ...overrides
-  }
-}
+  })
 
-function makeRoomView(overrides: Partial<V2RoomView> = {}): V2RoomView {
-  return {
+const makeRoomView = (overrides: Partial<V2RoomView> = {}) =>
+  baseMakeRoomView({
     roomId: 'grp_bot',
-    roomType: 'GROUP',
     name: 'Bot 群聊',
-    avatarUrl: null,
-    peerUserId: null,
-    ownerId: 'usr_alice_01',
-    memberEpoch: '1',
-    membershipVersion: '1',
-    pinned: false,
-    muted: false,
-    roomLastSeq: '10',
-    serverUnreadCount: 0,
-    previewJson: null,
-    updatedAt: '2026-12-13T08:00:00.000Z',
-    readSeq: '10',
-    remark: null,
-    peerUser: null,
     displayName: 'Bot 群聊',
-    displayAvatarUrl: null,
-    previewText: '',
-    unreadCount: 0,
+    updatedAt: '2026-12-13T08:00:00.000Z',
     ...overrides
-  }
-}
+  })
 
-function makeTaskEntry(overrides: Partial<V2BotTaskEntry> = {}): V2BotTaskEntry {
-  return {
-    deliveryId: 'd_1',
-    messageId: 'm_1',
-    targetBotId: 'bot_1',
-    state: 'RUNNING',
-    version: '2',
-    runId: 'run_1',
-    lastHeartbeatAt: '2026-12-13T08:00:00.000Z',
-    awaitingConfirmation: false,
-    replyMessageId: null,
-    failureCode: null,
-    failureSummary: null,
-    handoverDeadline: null,
+const makeTaskEntry = (overrides: Partial<V2BotTaskEntry> = {}) =>
+  baseMakeTaskEntry({
     roomId: 'grp_bot',
-    memberEpoch: '1',
+    lastHeartbeatAt: '2026-12-13T08:00:00.000Z',
     firstSeenAtMs: Date.parse('2026-12-13T08:00:00.000Z'),
     updatedAtMs: Date.parse('2026-12-13T08:00:00.000Z'),
-    localUpdateSeq: 1,
-    refreshing: false,
-    refreshNotice: null,
-    refreshBlocked: false,
-    temporarilyPaused: false,
-    statusUnconfirmed: false,
     ...overrides
-  }
-}
+  })
 
-function makeTimelineItem(overrides: Partial<V2TimelineItem> = {}): V2TimelineItem {
-  return {
-    key: 'msg:m_1',
+const makeTimelineItem = (overrides: Partial<V2TimelineItem> = {}) =>
+  baseMakeTimelineItem({
     roomId: 'grp_bot',
-    messageId: 'm_1',
     clientMessageId: '11111111-2222-4333-8444-555555555555',
-    seq: '1',
-    senderId: 'usr_alice_01',
-    senderType: 'HUMAN',
-    kind: 'TEXT',
     body: { text: '你好' },
     text: '你好',
     mentions: ['bot_1'],
-    inReplyTo: null,
     committedAt: '2026-12-13T08:00:00.000Z',
     createdAtMs: Date.parse('2026-12-13T08:00:00.000Z'),
-    isSelf: true,
-    status: 'SENT',
-    errorCode: null,
     ...overrides
-  }
-}
+  })
 
 describe('v2 #545/#602 BotManagementPanel, Task Status, Group Busy, Manual Refresh & Safe Markdown', () => {
   beforeEach(() => {

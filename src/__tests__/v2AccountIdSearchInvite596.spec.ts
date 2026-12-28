@@ -12,34 +12,20 @@ import { useV2ContactsStore } from '@/core/stores/contacts'
 import { useV2SessionStore } from '@/core/stores/session'
 import type { BotDetail, ContactItemDto, HostSummary, RoomMemberDto, V2RoomView } from '@/core/types'
 import { createPlatformContainer } from '@/platform'
+import { makeRoomView as baseMakeRoomView } from '@/__tests__/helpers/v2Fixtures'
 import type { PublicUser } from '@/platform/contracts/auth'
 
-function makeGroupRoom(overrides: Partial<V2RoomView> = {}): V2RoomView {
-  return {
+const makeGroupRoom = (overrides: Partial<V2RoomView> = {}) =>
+  baseMakeRoomView({
     roomId: 'grp_596',
-    roomType: 'GROUP',
     name: '协作群',
-    avatarUrl: null,
-    peerUserId: null,
-    ownerId: 'u_self_596',
-    memberEpoch: '1',
-    membershipVersion: '1',
-    pinned: false,
-    muted: false,
-    roomLastSeq: '1',
-    serverUnreadCount: 0,
-    previewJson: null,
-    updatedAt: '2026-12-23T08:00:00.000Z',
-    readSeq: '1',
-    remark: null,
-    peerUser: null,
     displayName: '协作群',
-    displayAvatarUrl: null,
-    previewText: '',
-    unreadCount: 0,
+    ownerId: 'u_self_596',
+    roomLastSeq: '1',
+    readSeq: '1',
+    updatedAt: '2026-12-23T08:00:00.000Z',
     ...overrides
-  }
-}
+  })
 
 describe('v2 #596 accountId display/copy, unified contact search, and group quick-invite', () => {
   beforeEach(() => {

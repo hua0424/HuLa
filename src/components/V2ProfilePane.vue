@@ -173,9 +173,9 @@
         </div>
       </div>
 
-      <!-- 2. 我的 AIClaw 状态概览 -->
+      <!-- 2. 我的 Bot 状态概览 -->
       <div ref="sectionBotRef" class="flex flex-col gap-6px">
-        <div class="text-12px font-600 text-v2-muted">我的 AIClaw 状态</div>
+        <div class="text-12px font-600 text-v2-muted">我的 Bot 状态</div>
         <div
           class="flex items-center justify-between gap-10px p-12px rounded-10px bg-v2-ai-bg border border-solid border-v2-ai-border">
           <div class="flex items-center gap-10px min-w-0">
@@ -186,7 +186,7 @@
             <div class="min-w-0">
               <div class="flex items-center gap-6px">
                 <span class="text-13px font-600 text-v2-ink truncate">
-                  {{ firstEnabledBot ? firstEnabledBot.displayName : 'AIClaw 助手' }}
+                  {{ firstEnabledBot ? firstEnabledBot.displayName : 'AI 助手' }}
                 </span>
                 <span
                   class="px-5px py-1px rounded-4px bg-v2-active text-v2-ai-ink font-v2-mono text-10px font-600 leading-none">
@@ -353,7 +353,7 @@ const sectionSecurityRef = ref<HTMLElement | null>(null)
 
 const modalSections = [
   { id: 'profile' as const, label: '账号与名片', icon: Settings },
-  { id: 'bot' as const, label: '我的 AIClaw', icon: Bot },
+  { id: 'bot' as const, label: '我的 Bot', icon: Bot },
   { id: 'layout' as const, label: '界面与连接', icon: Monitor },
   { id: 'security' as const, label: '安全与密码', icon: Lock }
 ]

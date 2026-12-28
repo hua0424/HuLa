@@ -1,8 +1,6 @@
 import { createPinia, defineStore, setActivePinia } from 'pinia'
-import { createPersistedState } from 'pinia-plugin-persistedstate'
 import { createApp, ref } from 'vue'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createV2StoreOptions, V2_STORE_OPTIONS } from '@/core/storeOptions'
 import { createPlatformContainer, resetPlatformForTest } from '@/platform'
 import {
   canRetryAfterCsrfRefresh,
@@ -277,22 +275,17 @@ describe('v2/platform/mockPlatform & container', () => {
     expect(platform.controls.getActiveObjectUrlCount()).toBe(0)
   })
 
-  it('prevents V2 Pinia stores from leaking to localStorage under auto-persistedstate and supports mock/real container', () => {
-    const pinia = createPinia().use(createPersistedState({ auto: true }))
+  it('keeps V2 Pinia stores out of global localStorage and supports mock/real container', () => {
+    const pinia = createPinia()
     createApp({ render: () => null }).use(pinia)
     setActivePinia(pinia)
 
-    const useV2TestStore = defineStore(
-      'v2-test-store',
-      () => {
-        const secret = ref('alice-private')
-        return { secret }
-      },
-      createV2StoreOptions()
-    )
+    const useV2TestStore = defineStore('v2-test-store', () => {
+      const secret = ref('alice-private')
+      return { secret }
+    })
     const store = useV2TestStore(pinia)
     store.secret = 'updated-secret'
-    expect(V2_STORE_OPTIONS.persist).toBe(false)
     expect(localStorage.getItem('v2-test-store')).toBeNull()
 
     const mockContainer = createPlatformContainer({ mode: 'mock', runtimePlatform: 'tauri-android' })

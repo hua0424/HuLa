@@ -14,129 +14,76 @@ import type {
   V2RoomView,
   V2TimelineItem
 } from '@/core/types'
+import {
+  makeRoomSummary as baseMakeRoomSummary,
+  makeRoomView as baseMakeRoomView,
+  makeServerMessage as baseMakeServerMessage,
+  makeTaskEntry as baseMakeTaskEntry,
+  makeTimelineItem as baseMakeTimelineItem
+} from '@/__tests__/helpers/v2Fixtures'
 import { createMockPlatform } from '@/platform/mock/mockPlatform'
 
-function makeRoomSummary(overrides: Partial<RoomSummaryDto> = {}): RoomSummaryDto {
-  return {
+const makeRoomSummary = (overrides: Partial<RoomSummaryDto> = {}) =>
+  baseMakeRoomSummary({
     roomId: 'rm_group_629',
-    roomType: 'GROUP',
-    peerUserId: null,
     name: 'Bot Relay Group',
-    avatarUrl: null,
-    ownerId: 'usr_alice_01',
     updatedAt: '2026-12-27T10:00:00.000Z',
-    memberEpoch: '1',
-    membershipVersion: '1',
-    joinAfterSeq: '0',
     roomLastSeq: '20',
     readSeq: '20',
-    pinned: false,
-    muted: false,
-    remark: null,
-    previewMessage: null,
-    visibleUnreadCount: 0,
     ...overrides
-  }
-}
+  })
 
-function makeRoomView(overrides: Partial<V2RoomView> = {}): V2RoomView {
-  return {
+const makeRoomView = (overrides: Partial<V2RoomView> = {}) =>
+  baseMakeRoomView({
     roomId: 'rm_group_629',
-    roomType: 'GROUP',
     name: 'Bot Relay Group',
-    avatarUrl: null,
-    peerUserId: null,
-    ownerId: 'usr_alice_01',
-    memberEpoch: '1',
-    membershipVersion: '1',
-    joinAfterSeq: '0',
-    pinned: false,
-    muted: false,
-    roomLastSeq: '20',
-    serverUnreadCount: 0,
-    previewJson: null,
-    updatedAt: '2026-12-27T10:00:00.000Z',
-    readSeq: '20',
-    remark: null,
-    peerUser: null,
     displayName: 'Bot Relay Group',
-    displayAvatarUrl: null,
-    previewText: '',
-    unreadCount: 0,
+    updatedAt: '2026-12-27T10:00:00.000Z',
+    roomLastSeq: '20',
+    readSeq: '20',
     ...overrides
-  }
-}
+  })
 
-function makeServerMessage(
+const makeServerMessage = (
   roomId: string,
   seq: number,
   senderId: string,
   text: string,
   overrides: Partial<ServerMessageDto> = {}
-): ServerMessageDto {
-  return {
+) =>
+  baseMakeServerMessage({
     messageId: `msg_${roomId}_${seq}`,
     seq: String(seq),
     senderId,
-    senderType: senderId.startsWith('bot_') ? 'BOT' : 'HUMAN',
-    kind: 'TEXT',
     body: { text },
-    mentions: [],
-    inReplyTo: null,
     committedAt: '2026-12-27T10:00:00.000Z',
     ...overrides
-  }
-}
+  })
 
-function makeTimelineItem(
+const makeTimelineItem = (
   overrides: Partial<V2TimelineItem> & Pick<V2TimelineItem, 'messageId' | 'senderId' | 'senderType'>
-): V2TimelineItem {
-  return {
+) =>
+  baseMakeTimelineItem({
     key: `msg:${overrides.messageId}`,
     roomId: 'rm_group_629',
-    clientMessageId: null,
     seq: '10',
-    kind: 'TEXT',
-    body: { text: overrides.text ?? 'Hello' },
-    text: overrides.text ?? 'Hello',
-    mentions: [],
-    inReplyTo: null,
     committedAt: '2026-12-27T10:00:00.000Z',
-    createdAtMs: Date.parse('2026-12-27T10:00:00.000Z'),
     isSelf: false,
-    status: 'SENT',
-    errorCode: null,
     ...overrides
-  }
-}
+  })
 
-function makeTaskEntry(overrides: Partial<V2BotTaskEntry> = {}): V2BotTaskEntry {
-  return {
+const makeTaskEntry = (overrides: Partial<V2BotTaskEntry> = {}) =>
+  baseMakeTaskEntry({
     deliveryId: 'dlv_629_1',
     messageId: 'msg_bot_a_relay',
     targetBotId: 'bot_b',
-    state: 'RUNNING',
-    version: '2',
     runId: 'run_629_1',
-    lastHeartbeatAt: null,
-    awaitingConfirmation: false,
-    replyMessageId: null,
-    failureCode: null,
-    failureSummary: null,
-    handoverDeadline: null,
     roomId: 'rm_group_629',
-    memberEpoch: '1',
+    lastHeartbeatAt: null,
     firstSeenAtMs: 1_700_000_000_000,
     updatedAtMs: 1_700_000_000_000,
-    localUpdateSeq: 1,
-    refreshing: false,
-    refreshNotice: null,
-    refreshBlocked: false,
-    temporarilyPaused: false,
-    statusUnconfirmed: false,
     ...overrides
-  }
-}
+  })
 
 const BASE_USERS = {
   usr_alice_01: {

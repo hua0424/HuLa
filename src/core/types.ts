@@ -809,6 +809,7 @@ export interface BotHistoryTurnDto {
   createdAt?: string
   state?: string
   inChatWindow?: boolean
+  resultText?: string | null
   text?: string | null
   role?: string | null
   kind?: string | null

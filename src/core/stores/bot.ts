@@ -3,7 +3,6 @@ import { computed, ref } from 'vue'
 import { notifyBotTerminal } from '@/core/botTerminalNotifier'
 import { getV2CoreContext, registerV2EpochResetHandler } from '@/core/context'
 import { parseSeqBigInt } from '@/core/seq'
-import { V2_STORE_OPTIONS } from '@/core/storeOptions'
 import { useV2ChatStore } from '@/core/stores/chat'
 import { useV2ContactsStore } from '@/core/stores/contacts'
 import {
@@ -343,848 +342,890 @@ export function describeBotTaskState(task: V2BotTaskEntry, nowMs: number = Date.
   }
 }
 
-export const useV2BotStore = defineStore(
-  'v2-bot',
-  () => {
-    // === Host 两级管理状态（纯内存态，严禁落盘） ===
-    const hosts = ref<HostSummary[]>([])
-    const hostsLoaded = ref(false)
-    const loadingHosts = ref(false)
-    const hostsError = ref<string | null>(null)
-    const selectedHostId = ref<string | null>(null)
-    const scanningHostIds = ref<Record<string, boolean>>({})
-    const lastIssuedHostSecret = ref<V2IssuedHostSecret | null>(null)
+export const useV2BotStore = defineStore('v2-bot', () => {
+  // === Host 两级管理状态（纯内存态，严禁落盘） ===
+  const hosts = ref<HostSummary[]>([])
+  const hostsLoaded = ref(false)
+  const loadingHosts = ref(false)
+  const hostsError = ref<string | null>(null)
+  const selectedHostId = ref<string | null>(null)
+  const scanningHostIds = ref<Record<string, boolean>>({})
+  const lastIssuedHostSecret = ref<V2IssuedHostSecret | null>(null)
 
-    // === Bot 管理状态（纯内存态，严禁落盘） ===
-    const bots = ref<BotDetail[]>([])
-    const botsLoaded = ref(false)
-    const loadingBots = ref(false)
-    const botsError = ref<string | null>(null)
+  // === Bot 管理状态（纯内存态，严禁落盘） ===
+  const bots = ref<BotDetail[]>([])
+  const botsLoaded = ref(false)
+  const loadingBots = ref(false)
+  const botsError = ref<string | null>(null)
 
-    // === 框架模型目录缓存（key = `${hostId}::${frameworkId}`） ===
-    const modelsCacheByHostFramework = ref<Record<string, V2HostFrameworkModelsEntry>>({})
-    const loadingModelsByKey = ref<Record<string, boolean>>({})
-    const modelsErrorByKey = ref<Record<string, string>>({})
+  // === 框架模型目录缓存（key = `${hostId}::${frameworkId}`） ===
+  const modelsCacheByHostFramework = ref<Record<string, V2HostFrameworkModelsEntry>>({})
+  const loadingModelsByKey = ref<Record<string, boolean>>({})
+  const modelsErrorByKey = ref<Record<string, string>>({})
 
-    // === 主人在线只读执行历史（纯内存态，严禁写入 SQLite / IndexedDB / localStorage） ===
-    const historyBotId = ref<string | null>(null)
-    const historySessions = ref<BotHistorySessionDto[]>([])
-    const historySessionsNextCursor = ref<string | null>(null)
-    const loadingHistorySessions = ref(false)
-    const historySessionsError = ref<V2BotHistoryError | null>(null)
-    const selectedHistoryRoomKey = ref<string | null>(null)
-    const historyTurns = ref<BotHistoryTurnDto[]>([])
-    const historyTurnsNextCursor = ref<string | null>(null)
-    const loadingHistoryTurns = ref(false)
-    const historyTurnsError = ref<V2BotHistoryError | null>(null)
+  // === 主人在线只读执行历史（纯内存态，严禁写入 SQLite / IndexedDB / localStorage） ===
+  const historyBotId = ref<string | null>(null)
+  const historySessions = ref<BotHistorySessionDto[]>([])
+  const historySessionsNextCursor = ref<string | null>(null)
+  const loadingHistorySessions = ref(false)
+  const historySessionsError = ref<V2BotHistoryError | null>(null)
+  const selectedHistoryRoomKey = ref<string | null>(null)
+  const historyTurns = ref<BotHistoryTurnDto[]>([])
+  const historyTurnsNextCursor = ref<string | null>(null)
+  const loadingHistoryTurns = ref(false)
+  const historyTurnsError = ref<V2BotHistoryError | null>(null)
 
-    // === Bot 共享管理状态（纯内存态，严禁落盘，停用 Bot 亦可读可撤权） ===
-    const accessBotId = ref<string | null>(null)
-    const botAccess = ref<BotAccessResponseDto | null>(null)
-    const loadingBotAccess = ref(false)
-    const botAccessError = ref<string | null>(null)
-    const revokingAccessKeys = ref<Record<string, boolean>>({})
+  // === Bot 共享管理状态（纯内存态，严禁落盘，停用 Bot 亦可读可撤权） ===
+  const accessBotId = ref<string | null>(null)
+  const botAccess = ref<BotAccessResponseDto | null>(null)
+  const loadingBotAccess = ref(false)
+  const botAccessError = ref<string | null>(null)
+  const revokingAccessKeys = ref<Record<string, boolean>>({})
 
-    // === 每房间任务状态（触发人私有，按 messageId::targetBotId 索引） ===
-    const tasksByRoom = ref<Record<string, Record<string, V2BotTaskEntry>>>({})
-    // === 每房间公开忙碌态（绝不含 runId / deliveryId） ===
-    const busyByRoom = ref<Record<string, Record<string, V2RoomBusyEntry>>>({})
-    // === 每房间纯内存临时分段进展（按 triggerMessageId::botId 索引，绝不落盘） ===
-    const runProgressByRoom = ref<Record<string, Record<string, V2RunProgressEntry>>>({})
+  // === 每房间任务状态（触发人私有，按 messageId::targetBotId 索引） ===
+  const tasksByRoom = ref<Record<string, Record<string, V2BotTaskEntry>>>({})
+  // === 每房间公开忙碌态（绝不含 runId / deliveryId） ===
+  const busyByRoom = ref<Record<string, Record<string, V2RoomBusyEntry>>>({})
+  // === 每房间纯内存临时分段进展（按 triggerMessageId::botId 索引，绝不落盘） ===
+  const runProgressByRoom = ref<Record<string, Record<string, V2RunProgressEntry>>>({})
 
-    let hostsOpGen = 0
-    let botsOpGen = 0
-    let botAccessGen = 0
-    let historySessionsGen = 0
-    let historyTurnsGen = 0
-    let globalTaskUpdateSeq = 0
-    let statusRequestSeq = 0
-    let progressOrderSeq = 0
-    const modelsReqGenByKey = new Map<string, number>()
+  let hostsOpGen = 0
+  let botsOpGen = 0
+  let botAccessGen = 0
+  let historySessionsGen = 0
+  let historyTurnsGen = 0
+  let globalTaskUpdateSeq = 0
+  let statusRequestSeq = 0
+  let progressOrderSeq = 0
+  const modelsReqGenByKey = new Map<string, number>()
 
-    const roomFenceGenByRoom = new Map<string, number>()
-    const minAcceptedMemberEpochByRoom = new Map<string, bigint>()
-    const doneVersionByRoom = new Map<string, Map<string, bigint>>()
-    const lastAppliedStatusSeqByRoom = new Map<string, Map<string, number>>()
-    const attemptedReplyBackfillByRoom = new Map<string, Set<string>>()
+  const roomFenceGenByRoom = new Map<string, number>()
+  const minAcceptedMemberEpochByRoom = new Map<string, bigint>()
+  const doneVersionByRoom = new Map<string, Map<string, bigint>>()
+  const lastAppliedStatusSeqByRoom = new Map<string, Map<string, number>>()
+  const attemptedReplyBackfillByRoom = new Map<string, Set<string>>()
 
-    // 当前可见房 60s 单飞补查状态
-    let pollingRoomId: string | null = null
-    let pollingTimer: ReturnType<typeof setInterval> | null = null
-    const inFlightPollByRoom = new Map<string, Promise<V2BotTaskEntry[]>>()
+  // 当前可见房 60s 单飞补查状态
+  let pollingRoomId: string | null = null
+  let pollingTimer: ReturnType<typeof setInterval> | null = null
+  const inFlightPollByRoom = new Map<string, Promise<V2BotTaskEntry[]>>()
 
-    // === 派生视图 ===
-    const botsByHostId = computed<Record<string, BotDetail[]>>(() => {
-      const grouped: Record<string, BotDetail[]> = {}
-      for (const bot of bots.value) {
-        const list = grouped[bot.hostId] ?? []
-        list.push(bot)
-        grouped[bot.hostId] = list
-      }
-      return grouped
-    })
-
-    const selectedHost = computed<HostSummary | null>(() => {
-      if (!selectedHostId.value) return null
-      return hosts.value.find((h) => h.hostId === selectedHostId.value) ?? null
-    })
-
-    const selectedHostBots = computed<BotDetail[]>(() => {
-      if (!selectedHostId.value) return []
-      return botsByHostId.value[selectedHostId.value] ?? []
-    })
-
-    const enabledBots = computed<BotDetail[]>(() => bots.value.filter((b) => b.enabled))
-
-    /** 跨全部 Host 聚合当前用户所有已启用 Bot ID（供联系人、统一搜索、群快捷邀请消费） */
-    const ownedBotIds = computed<string[]>(() => enabledBots.value.map((b) => b.botId))
-
-    /** 跨全部 Host 聚合当前用户全部 Bot ID（含已停用 Bot，专供任务停止权限判断） */
-    const allOwnedBotIds = computed<string[]>(() => bots.value.map((b) => b.botId))
-
-    const getRoomFenceGen = (roomId: string): number => roomFenceGenByRoom.get(roomId) ?? 0
-
-    const getCurrentAccountId = (): string | null => {
-      return getV2CoreContext().platform.auth.getSession()?.account.id ?? null
+  // === 派生视图 ===
+  const botsByHostId = computed<Record<string, BotDetail[]>>(() => {
+    const grouped: Record<string, BotDetail[]> = {}
+    for (const bot of bots.value) {
+      const list = grouped[bot.hostId] ?? []
+      list.push(bot)
+      grouped[bot.hostId] = list
     }
+    return grouped
+  })
 
-    const isMemberEpochAccepted = (roomId: string, memberEpoch: string | undefined): boolean => {
-      if (!isValidMemberEpoch(memberEpoch)) return false
-      const incoming = parseSeqBigInt(memberEpoch)
-      const floor = minAcceptedMemberEpochByRoom.get(roomId)
-      if (floor !== undefined && incoming < floor) {
+  const selectedHost = computed<HostSummary | null>(() => {
+    if (!selectedHostId.value) return null
+    return hosts.value.find((h) => h.hostId === selectedHostId.value) ?? null
+  })
+
+  const selectedHostBots = computed<BotDetail[]>(() => {
+    if (!selectedHostId.value) return []
+    return botsByHostId.value[selectedHostId.value] ?? []
+  })
+
+  const enabledBots = computed<BotDetail[]>(() => bots.value.filter((b) => b.enabled))
+
+  /** 跨全部 Host 聚合当前用户所有已启用 Bot ID（供联系人、统一搜索、群快捷邀请消费） */
+  const ownedBotIds = computed<string[]>(() => enabledBots.value.map((b) => b.botId))
+
+  /** 跨全部 Host 聚合当前用户全部 Bot ID（含已停用 Bot，专供任务停止权限判断） */
+  const allOwnedBotIds = computed<string[]>(() => bots.value.map((b) => b.botId))
+
+  const getRoomFenceGen = (roomId: string): number => roomFenceGenByRoom.get(roomId) ?? 0
+
+  const getCurrentAccountId = (): string | null => {
+    return getV2CoreContext().platform.auth.getSession()?.account.id ?? null
+  }
+
+  const isMemberEpochAccepted = (roomId: string, memberEpoch: string | undefined): boolean => {
+    if (!isValidMemberEpoch(memberEpoch)) return false
+    const incoming = parseSeqBigInt(memberEpoch)
+    const floor = minAcceptedMemberEpochByRoom.get(roomId)
+    if (floor !== undefined && incoming < floor) {
+      return false
+    }
+    const chatStore = useV2ChatStore()
+    const currentRoom = chatStore.roomsById[roomId]
+    if (currentRoom && isValidMemberEpoch(currentRoom.memberEpoch)) {
+      if (incoming < parseSeqBigInt(currentRoom.memberEpoch)) {
         return false
       }
-      const chatStore = useV2ChatStore()
-      const currentRoom = chatStore.roomsById[roomId]
-      if (currentRoom && isValidMemberEpoch(currentRoom.memberEpoch)) {
-        if (incoming < parseSeqBigInt(currentRoom.memberEpoch)) {
-          return false
-        }
-      }
-      return true
     }
+    return true
+  }
 
-    const invalidateModelsCacheForHost = (hostId: string) => {
-      const prefix = `${hostId}::`
-      const nextCache = { ...modelsCacheByHostFramework.value }
-      let cacheChanged = false
-      for (const key of Object.keys(nextCache)) {
-        if (key.startsWith(prefix)) {
-          delete nextCache[key]
-          cacheChanged = true
-        }
-      }
-      if (cacheChanged) {
-        modelsCacheByHostFramework.value = nextCache
-      }
-
-      const nextErrors = { ...modelsErrorByKey.value }
-      let errChanged = false
-      for (const key of Object.keys(nextErrors)) {
-        if (key.startsWith(prefix)) {
-          delete nextErrors[key]
-          errChanged = true
-        }
-      }
-      if (errChanged) {
-        modelsErrorByKey.value = nextErrors
-      }
-
-      const nextLoading = { ...loadingModelsByKey.value }
-      let loadingChanged = false
-      for (const key of Object.keys(nextLoading)) {
-        if (key.startsWith(prefix)) {
-          delete nextLoading[key]
-          loadingChanged = true
-        }
-      }
-      if (loadingChanged) {
-        loadingModelsByKey.value = nextLoading
-      }
-
-      for (const key of Array.from(modelsReqGenByKey.keys())) {
-        if (key.startsWith(prefix)) {
-          modelsReqGenByKey.set(key, (modelsReqGenByKey.get(key) ?? 0) + 1)
-        }
+  const invalidateModelsCacheForHost = (hostId: string) => {
+    const prefix = `${hostId}::`
+    const nextCache = { ...modelsCacheByHostFramework.value }
+    let cacheChanged = false
+    for (const key of Object.keys(nextCache)) {
+      if (key.startsWith(prefix)) {
+        delete nextCache[key]
+        cacheChanged = true
       }
     }
+    if (cacheChanged) {
+      modelsCacheByHostFramework.value = nextCache
+    }
 
-    const stopRoomTaskPolling = () => {
-      if (pollingTimer !== null) {
-        clearInterval(pollingTimer)
-        pollingTimer = null
+    const nextErrors = { ...modelsErrorByKey.value }
+    let errChanged = false
+    for (const key of Object.keys(nextErrors)) {
+      if (key.startsWith(prefix)) {
+        delete nextErrors[key]
+        errChanged = true
       }
-      pollingRoomId = null
+    }
+    if (errChanged) {
+      modelsErrorByKey.value = nextErrors
     }
 
-    const clearBotAccess = () => {
-      botAccessGen += 1
-      accessBotId.value = null
-      botAccess.value = null
-      loadingBotAccess.value = false
-      botAccessError.value = null
-      revokingAccessKeys.value = {}
-    }
-
-    const clearHistory = () => {
-      historySessionsGen += 1
-      historyTurnsGen += 1
-      historyBotId.value = null
-      historySessions.value = []
-      historySessionsNextCursor.value = null
-      loadingHistorySessions.value = false
-      historySessionsError.value = null
-      selectedHistoryRoomKey.value = null
-      historyTurns.value = []
-      historyTurnsNextCursor.value = null
-      loadingHistoryTurns.value = false
-      historyTurnsError.value = null
-    }
-
-    const clearRoomState = (
-      roomId: string,
-      options?: { revokedMemberEpoch?: string; nextMemberEpoch?: string }
-    ): void => {
-      roomFenceGenByRoom.set(roomId, (roomFenceGenByRoom.get(roomId) ?? 0) + 1)
-      inFlightPollByRoom.delete(roomId)
-      lastAppliedStatusSeqByRoom.delete(roomId)
-      attemptedReplyBackfillByRoom.delete(roomId)
-      if (pollingRoomId === roomId) {
-        stopRoomTaskPolling()
+    const nextLoading = { ...loadingModelsByKey.value }
+    let loadingChanged = false
+    for (const key of Object.keys(nextLoading)) {
+      if (key.startsWith(prefix)) {
+        delete nextLoading[key]
+        loadingChanged = true
       }
+    }
+    if (loadingChanged) {
+      loadingModelsByKey.value = nextLoading
+    }
 
-      if (options?.nextMemberEpoch && isValidMemberEpoch(options.nextMemberEpoch)) {
-        const nextFloor = parseSeqBigInt(options.nextMemberEpoch)
+    for (const key of Array.from(modelsReqGenByKey.keys())) {
+      if (key.startsWith(prefix)) {
+        modelsReqGenByKey.set(key, (modelsReqGenByKey.get(key) ?? 0) + 1)
+      }
+    }
+  }
+
+  const stopRoomTaskPolling = () => {
+    if (pollingTimer !== null) {
+      clearInterval(pollingTimer)
+      pollingTimer = null
+    }
+    pollingRoomId = null
+  }
+
+  const clearBotAccess = () => {
+    botAccessGen += 1
+    accessBotId.value = null
+    botAccess.value = null
+    loadingBotAccess.value = false
+    botAccessError.value = null
+    revokingAccessKeys.value = {}
+  }
+
+  const clearHistory = () => {
+    historySessionsGen += 1
+    historyTurnsGen += 1
+    historyBotId.value = null
+    historySessions.value = []
+    historySessionsNextCursor.value = null
+    loadingHistorySessions.value = false
+    historySessionsError.value = null
+    selectedHistoryRoomKey.value = null
+    historyTurns.value = []
+    historyTurnsNextCursor.value = null
+    loadingHistoryTurns.value = false
+    historyTurnsError.value = null
+  }
+
+  const clearRoomState = (
+    roomId: string,
+    options?: { revokedMemberEpoch?: string; nextMemberEpoch?: string }
+  ): void => {
+    roomFenceGenByRoom.set(roomId, (roomFenceGenByRoom.get(roomId) ?? 0) + 1)
+    inFlightPollByRoom.delete(roomId)
+    lastAppliedStatusSeqByRoom.delete(roomId)
+    attemptedReplyBackfillByRoom.delete(roomId)
+    if (pollingRoomId === roomId) {
+      stopRoomTaskPolling()
+    }
+
+    if (options?.nextMemberEpoch && isValidMemberEpoch(options.nextMemberEpoch)) {
+      const nextFloor = parseSeqBigInt(options.nextMemberEpoch)
+      const prevFloor = minAcceptedMemberEpochByRoom.get(roomId) ?? 0n
+      if (nextFloor > prevFloor) {
+        minAcceptedMemberEpochByRoom.set(roomId, nextFloor)
+      }
+    } else {
+      let maxRevoked =
+        options?.revokedMemberEpoch && isValidMemberEpoch(options.revokedMemberEpoch)
+          ? parseSeqBigInt(options.revokedMemberEpoch)
+          : 0n
+      for (const entry of Object.values(tasksByRoom.value[roomId] ?? {})) {
+        const ep = parseSeqBigInt(entry.memberEpoch || '0')
+        if (ep > maxRevoked) maxRevoked = ep
+      }
+      for (const entry of Object.values(busyByRoom.value[roomId] ?? {})) {
+        const ep = parseSeqBigInt(entry.memberEpoch || '0')
+        if (ep > maxRevoked) maxRevoked = ep
+      }
+      if (maxRevoked > 0n) {
+        const nextFloor = maxRevoked + 1n
         const prevFloor = minAcceptedMemberEpochByRoom.get(roomId) ?? 0n
         if (nextFloor > prevFloor) {
           minAcceptedMemberEpochByRoom.set(roomId, nextFloor)
         }
-      } else {
-        let maxRevoked =
-          options?.revokedMemberEpoch && isValidMemberEpoch(options.revokedMemberEpoch)
-            ? parseSeqBigInt(options.revokedMemberEpoch)
-            : 0n
-        for (const entry of Object.values(tasksByRoom.value[roomId] ?? {})) {
-          const ep = parseSeqBigInt(entry.memberEpoch || '0')
-          if (ep > maxRevoked) maxRevoked = ep
-        }
-        for (const entry of Object.values(busyByRoom.value[roomId] ?? {})) {
-          const ep = parseSeqBigInt(entry.memberEpoch || '0')
-          if (ep > maxRevoked) maxRevoked = ep
-        }
-        if (maxRevoked > 0n) {
-          const nextFloor = maxRevoked + 1n
-          const prevFloor = minAcceptedMemberEpochByRoom.get(roomId) ?? 0n
-          if (nextFloor > prevFloor) {
-            minAcceptedMemberEpochByRoom.set(roomId, nextFloor)
-          }
-        }
-      }
-
-      if (tasksByRoom.value[roomId]) {
-        const next = { ...tasksByRoom.value }
-        delete next[roomId]
-        tasksByRoom.value = next
-      }
-      if (busyByRoom.value[roomId]) {
-        const next = { ...busyByRoom.value }
-        delete next[roomId]
-        busyByRoom.value = next
-      }
-      if (runProgressByRoom.value[roomId]) {
-        const next = { ...runProgressByRoom.value }
-        delete next[roomId]
-        runProgressByRoom.value = next
-      }
-      doneVersionByRoom.delete(roomId)
-
-      if (selectedHistoryRoomKey.value) {
-        const activeSession = historySessions.value.find(
-          (s) => resolveHistorySessionRoomKey(s) === selectedHistoryRoomKey.value
-        )
-        if (activeSession?.roomId === roomId || selectedHistoryRoomKey.value === roomId) {
-          historyTurnsGen += 1
-          selectedHistoryRoomKey.value = null
-          historyTurns.value = []
-          historyTurnsNextCursor.value = null
-          loadingHistoryTurns.value = false
-          historyTurnsError.value = null
-        }
       }
     }
 
-    const removeBusyEntry = (roomId: string, key: string, doneVersion?: string) => {
-      if (doneVersion) {
-        let roomDone = doneVersionByRoom.get(roomId)
-        if (!roomDone) {
-          roomDone = new Map()
-          doneVersionByRoom.set(roomId, roomDone)
-        }
-        const incomingV = parseSeqBigInt(doneVersion)
-        const existingV = roomDone.get(key)
-        if (existingV === undefined || incomingV > existingV) {
-          roomDone.set(key, incomingV)
-        }
-      }
-      const roomBusy = busyByRoom.value[roomId]
-      if (!roomBusy || !roomBusy[key]) return
-      const nextRoomBusy = { ...roomBusy }
-      delete nextRoomBusy[key]
-      if (Object.keys(nextRoomBusy).length === 0) {
-        const nextAll = { ...busyByRoom.value }
-        delete nextAll[roomId]
-        busyByRoom.value = nextAll
-      } else {
-        busyByRoom.value = {
-          ...busyByRoom.value,
-          [roomId]: nextRoomBusy
-        }
+    if (tasksByRoom.value[roomId]) {
+      const next = { ...tasksByRoom.value }
+      delete next[roomId]
+      tasksByRoom.value = next
+    }
+    if (busyByRoom.value[roomId]) {
+      const next = { ...busyByRoom.value }
+      delete next[roomId]
+      busyByRoom.value = next
+    }
+    if (runProgressByRoom.value[roomId]) {
+      const next = { ...runProgressByRoom.value }
+      delete next[roomId]
+      runProgressByRoom.value = next
+    }
+    doneVersionByRoom.delete(roomId)
+
+    if (selectedHistoryRoomKey.value) {
+      const activeSession = historySessions.value.find(
+        (s) => resolveHistorySessionRoomKey(s) === selectedHistoryRoomKey.value
+      )
+      if (activeSession?.roomId === roomId || selectedHistoryRoomKey.value === roomId) {
+        historyTurnsGen += 1
+        selectedHistoryRoomKey.value = null
+        historyTurns.value = []
+        historyTurnsNextCursor.value = null
+        loadingHistoryTurns.value = false
+        historyTurnsError.value = null
       }
     }
+  }
 
-    const clearRunProgressEntry = (roomId: string, triggerMessageId: string, botId: string): void => {
-      const roomEntries = runProgressByRoom.value[roomId]
-      if (!roomEntries) return
-      const key = makeTaskKey(triggerMessageId, botId)
-      if (!roomEntries[key]) return
-      const nextRoom = { ...roomEntries }
-      delete nextRoom[key]
-      if (Object.keys(nextRoom).length === 0) {
-        const nextAll = { ...runProgressByRoom.value }
-        delete nextAll[roomId]
-        runProgressByRoom.value = nextAll
-      } else {
-        runProgressByRoom.value = {
-          ...runProgressByRoom.value,
-          [roomId]: nextRoom
-        }
+  const removeBusyEntry = (roomId: string, key: string, doneVersion?: string) => {
+    if (doneVersion) {
+      let roomDone = doneVersionByRoom.get(roomId)
+      if (!roomDone) {
+        roomDone = new Map()
+        doneVersionByRoom.set(roomId, roomDone)
+      }
+      const incomingV = parseSeqBigInt(doneVersion)
+      const existingV = roomDone.get(key)
+      if (existingV === undefined || incomingV > existingV) {
+        roomDone.set(key, incomingV)
       }
     }
-
-    const clearAllRunProgress = (): void => {
-      if (Object.keys(runProgressByRoom.value).length > 0) {
-        runProgressByRoom.value = {}
-      }
-    }
-
-    const handleRunProgressFrame = (rawPayload: unknown, epoch: number): void => {
-      const ctx = getV2CoreContext()
-      if (!ctx.platform.sessionEpoch.isCurrent(epoch) || !getCurrentAccountId()) return
-      const payload = parseChatRunProgressPayload(rawPayload)
-      if (!payload) return
-
-      const innerKey = makeTaskKey(payload.triggerMessageId, payload.botId)
-      if (doneVersionByRoom.get(payload.roomId)?.has(innerKey)) {
-        return
-      }
-      const existingTask = tasksByRoom.value[payload.roomId]?.[innerKey]
-      if (existingTask && isProgressTerminalState(existingTask.state)) {
-        return
-      }
-
-      const roomEntries = runProgressByRoom.value[payload.roomId] ?? {}
-      const existing = roomEntries[innerKey]
-      if (existing && payload.chunkSeq <= existing.chunkSeq) {
-        return
-      }
-
-      const nextText = payload.text.length === 0 && existing?.text ? existing.text : payload.text
-      const entry: V2RunProgressEntry = {
-        key: `${payload.roomId}::${innerKey}`,
-        roomId: payload.roomId,
-        triggerMessageId: payload.triggerMessageId,
-        botId: payload.botId,
-        chunkSeq: payload.chunkSeq,
-        text: nextText,
-        phase: payload.phase,
-        firstSeenOrder: existing ? existing.firstSeenOrder : ++progressOrderSeq
-      }
-
-      runProgressByRoom.value = {
-        ...runProgressByRoom.value,
-        [payload.roomId]: {
-          ...roomEntries,
-          [innerKey]: entry
-        }
-      }
-    }
-
-    const removePrivateNonTerminalTask = (roomId: string, key: string) => {
-      const roomTasks = tasksByRoom.value[roomId]
-      const target = roomTasks?.[key]
-      if (target && !isBotTerminalState(target.state)) {
-        const nextRoomTasks = { ...roomTasks }
-        delete nextRoomTasks[key]
-        if (Object.keys(nextRoomTasks).length === 0) {
-          const nextAll = { ...tasksByRoom.value }
-          delete nextAll[roomId]
-          tasksByRoom.value = nextAll
-        } else {
-          tasksByRoom.value = {
-            ...tasksByRoom.value,
-            [roomId]: nextRoomTasks
-          }
-        }
-      }
-      removeBusyEntry(roomId, key)
-      if (target) {
-        clearRunProgressEntry(roomId, target.messageId, target.targetBotId)
-      }
-    }
-
-    const upsertBusyEntry = (
-      roomId: string,
-      memberEpoch: string,
-      messageId: string,
-      targetBotId: string,
-      version: string
-    ) => {
-      const key = makeTaskKey(messageId, targetBotId)
-      const incomingV = parseSeqBigInt(version || '0')
-      const doneV = doneVersionByRoom.get(roomId)?.get(key)
-      if (doneV !== undefined && incomingV <= doneV) {
-        return
-      }
-      const existing = busyByRoom.value[roomId]?.[key]
-      if (existing && compareVersionStrings(version, existing.version) < 0) {
-        return
-      }
-      const entry: V2RoomBusyEntry = {
-        roomId,
-        messageId,
-        targetBotId,
-        state: 'BUSY',
-        version: version || '0',
-        memberEpoch
-      }
+    const roomBusy = busyByRoom.value[roomId]
+    if (!roomBusy || !roomBusy[key]) return
+    const nextRoomBusy = { ...roomBusy }
+    delete nextRoomBusy[key]
+    if (Object.keys(nextRoomBusy).length === 0) {
+      const nextAll = { ...busyByRoom.value }
+      delete nextAll[roomId]
+      busyByRoom.value = nextAll
+    } else {
       busyByRoom.value = {
         ...busyByRoom.value,
-        [roomId]: {
-          ...(busyByRoom.value[roomId] ?? {}),
-          [key]: entry
+        [roomId]: nextRoomBusy
+      }
+    }
+  }
+
+  const clearRunProgressEntry = (roomId: string, triggerMessageId: string, botId: string): void => {
+    const roomEntries = runProgressByRoom.value[roomId]
+    if (!roomEntries) return
+    const key = makeTaskKey(triggerMessageId, botId)
+    if (!roomEntries[key]) return
+    const nextRoom = { ...roomEntries }
+    delete nextRoom[key]
+    if (Object.keys(nextRoom).length === 0) {
+      const nextAll = { ...runProgressByRoom.value }
+      delete nextAll[roomId]
+      runProgressByRoom.value = nextAll
+    } else {
+      runProgressByRoom.value = {
+        ...runProgressByRoom.value,
+        [roomId]: nextRoom
+      }
+    }
+  }
+
+  const clearAllRunProgress = (): void => {
+    if (Object.keys(runProgressByRoom.value).length > 0) {
+      runProgressByRoom.value = {}
+    }
+  }
+
+  const handleRunProgressFrame = (rawPayload: unknown, epoch: number): void => {
+    const ctx = getV2CoreContext()
+    if (!ctx.platform.sessionEpoch.isCurrent(epoch) || !getCurrentAccountId()) return
+    const payload = parseChatRunProgressPayload(rawPayload)
+    if (!payload) return
+
+    const innerKey = makeTaskKey(payload.triggerMessageId, payload.botId)
+    if (doneVersionByRoom.get(payload.roomId)?.has(innerKey)) {
+      return
+    }
+    const existingTask = tasksByRoom.value[payload.roomId]?.[innerKey]
+    if (existingTask && isProgressTerminalState(existingTask.state)) {
+      return
+    }
+
+    const roomEntries = runProgressByRoom.value[payload.roomId] ?? {}
+    const existing = roomEntries[innerKey]
+    if (existing && payload.chunkSeq <= existing.chunkSeq) {
+      return
+    }
+
+    const nextText = payload.text.length === 0 && existing?.text ? existing.text : payload.text
+    const entry: V2RunProgressEntry = {
+      key: `${payload.roomId}::${innerKey}`,
+      roomId: payload.roomId,
+      triggerMessageId: payload.triggerMessageId,
+      botId: payload.botId,
+      chunkSeq: payload.chunkSeq,
+      text: nextText,
+      phase: payload.phase,
+      firstSeenOrder: existing ? existing.firstSeenOrder : ++progressOrderSeq
+    }
+
+    runProgressByRoom.value = {
+      ...runProgressByRoom.value,
+      [payload.roomId]: {
+        ...roomEntries,
+        [innerKey]: entry
+      }
+    }
+  }
+
+  const removePrivateNonTerminalTask = (roomId: string, key: string) => {
+    const roomTasks = tasksByRoom.value[roomId]
+    const target = roomTasks?.[key]
+    if (target && !isBotTerminalState(target.state)) {
+      const nextRoomTasks = { ...roomTasks }
+      delete nextRoomTasks[key]
+      if (Object.keys(nextRoomTasks).length === 0) {
+        const nextAll = { ...tasksByRoom.value }
+        delete nextAll[roomId]
+        tasksByRoom.value = nextAll
+      } else {
+        tasksByRoom.value = {
+          ...tasksByRoom.value,
+          [roomId]: nextRoomTasks
         }
       }
     }
+    removeBusyEntry(roomId, key)
+    if (target) {
+      clearRunProgressEntry(roomId, target.messageId, target.targetBotId)
+    }
+  }
 
-    const mergeTaskEntry = (
-      roomId: string,
-      memberEpoch: string,
-      incoming: BotTaskViewDto,
-      options: { source: 'delivery' | 'ws' | 'status' | 'refresh'; nowMs?: number } = { source: 'status' }
-    ): V2BotTaskEntry | null => {
-      if (!incoming.messageId || !incoming.targetBotId) return null
-      if (!isMemberEpochAccepted(roomId, memberEpoch)) return null
+  const upsertBusyEntry = (
+    roomId: string,
+    memberEpoch: string,
+    messageId: string,
+    targetBotId: string,
+    version: string
+  ) => {
+    const key = makeTaskKey(messageId, targetBotId)
+    const incomingV = parseSeqBigInt(version || '0')
+    const doneV = doneVersionByRoom.get(roomId)?.get(key)
+    if (doneV !== undefined && incomingV <= doneV) {
+      return
+    }
+    const existing = busyByRoom.value[roomId]?.[key]
+    if (existing && compareVersionStrings(version, existing.version) < 0) {
+      return
+    }
+    const entry: V2RoomBusyEntry = {
+      roomId,
+      messageId,
+      targetBotId,
+      state: 'BUSY',
+      version: version || '0',
+      memberEpoch
+    }
+    busyByRoom.value = {
+      ...busyByRoom.value,
+      [roomId]: {
+        ...(busyByRoom.value[roomId] ?? {}),
+        [key]: entry
+      }
+    }
+  }
 
-      const nowMs = options.nowMs ?? Date.now()
-      const key = makeTaskKey(incoming.messageId, incoming.targetBotId)
-      const roomTasks = tasksByRoom.value[roomId] ?? {}
-      const existing = roomTasks[key]
-      const normalizedIncomingHb = normalizeHeartbeatTimestamp(incoming.lastHeartbeatAt)
-      const hasExplicitAwaiting = typeof incoming.awaitingConfirmation === 'boolean'
+  const mergeTaskEntry = (
+    roomId: string,
+    memberEpoch: string,
+    incoming: BotTaskViewDto,
+    options: { source: 'delivery' | 'ws' | 'status' | 'refresh'; nowMs?: number } = { source: 'status' }
+  ): V2BotTaskEntry | null => {
+    if (!incoming.messageId || !incoming.targetBotId) return null
+    if (!isMemberEpochAccepted(roomId, memberEpoch)) return null
 
-      let nextEntry: V2BotTaskEntry
-      if (!existing) {
+    const nowMs = options.nowMs ?? Date.now()
+    const key = makeTaskKey(incoming.messageId, incoming.targetBotId)
+    const roomTasks = tasksByRoom.value[roomId] ?? {}
+    const existing = roomTasks[key]
+    const normalizedIncomingHb = normalizeHeartbeatTimestamp(incoming.lastHeartbeatAt)
+    const hasExplicitAwaiting = typeof incoming.awaitingConfirmation === 'boolean'
+
+    let nextEntry: V2BotTaskEntry
+    if (!existing) {
+      nextEntry = {
+        ...incoming,
+        lastHeartbeatAt: normalizedIncomingHb,
+        awaitingConfirmation: hasExplicitAwaiting ? incoming.awaitingConfirmation : undefined,
+        roomId,
+        memberEpoch,
+        firstSeenAtMs: nowMs,
+        updatedAtMs: nowMs,
+        localUpdateSeq: ++globalTaskUpdateSeq,
+        refreshing: false,
+        refreshNotice: null,
+        refreshBlocked: false,
+        temporarilyPaused: false,
+        statusUnconfirmed: false
+      }
+    } else {
+      const existingTerminal = isBotTerminalState(existing.state)
+      const incomingTerminal = isBotTerminalState(incoming.state)
+
+      // 规则 1：终态绝不回退为非终态
+      if (existingTerminal && !incomingTerminal) {
+        return existing
+      }
+
+      // 规则 2：终态已落地时不改写状态，仅在同状态时补齐元数据
+      if (existingTerminal && incomingTerminal) {
+        if (incoming.state !== existing.state) {
+          return existing
+        }
         nextEntry = {
-          ...incoming,
-          lastHeartbeatAt: normalizedIncomingHb,
-          awaitingConfirmation: hasExplicitAwaiting ? incoming.awaitingConfirmation : undefined,
-          roomId,
-          memberEpoch,
-          firstSeenAtMs: nowMs,
+          ...existing,
+          version: compareVersionStrings(incoming.version, existing.version) > 0 ? incoming.version : existing.version,
+          runId: existing.runId ?? incoming.runId ?? null,
+          replyMessageId: existing.replyMessageId ?? incoming.replyMessageId ?? null,
+          failureCode: existing.failureCode ?? incoming.failureCode ?? null,
+          failureSummary: existing.failureSummary ?? incoming.failureSummary ?? null,
           updatedAtMs: nowMs,
           localUpdateSeq: ++globalTaskUpdateSeq,
           refreshing: false,
-          refreshNotice: null,
-          refreshBlocked: false,
+          temporarilyPaused: false,
+          statusUnconfirmed: false
+        }
+      } else if (!existingTerminal && incomingTerminal) {
+        // 规则 3：非终态推进到终态，单调收敛
+        nextEntry = {
+          ...existing,
+          ...incoming,
+          lastHeartbeatAt: normalizedIncomingHb ?? existing.lastHeartbeatAt ?? null,
+          awaitingConfirmation: false,
+          roomId,
+          memberEpoch,
+          runId: incoming.runId ?? existing.runId ?? null,
+          firstSeenAtMs: existing.firstSeenAtMs,
+          updatedAtMs: nowMs,
+          localUpdateSeq: ++globalTaskUpdateSeq,
+          refreshing: false,
+          refreshBlocked: incoming.state === 'REJECTED_PERMISSION' ? true : existing.refreshBlocked,
           temporarilyPaused: false,
           statusUnconfirmed: false
         }
       } else {
-        const existingTerminal = isBotTerminalState(existing.state)
-        const incomingTerminal = isBotTerminalState(incoming.state)
-
-        // 规则 1：终态绝不回退为非终态
-        if (existingTerminal && !incomingTerminal) {
+        // 规则 4：双非终态
+        const verCmp = compareVersionStrings(incoming.version, existing.version)
+        if (verCmp < 0) {
           return existing
         }
+        const shouldAdvanceState =
+          verCmp > 0 ||
+          nonTerminalStateRank(incoming.state) >= nonTerminalStateRank(existing.state) ||
+          incoming.state === 'UNKNOWN_AFTER_RESTART'
+        const nextState = shouldAdvanceState ? incoming.state : existing.state
 
-        // 规则 2：终态已落地时不改写状态，仅在同状态时补齐元数据
-        if (existingTerminal && incomingTerminal) {
-          if (incoming.state !== existing.state) {
-            return existing
-          }
-          nextEntry = {
-            ...existing,
-            version:
-              compareVersionStrings(incoming.version, existing.version) > 0 ? incoming.version : existing.version,
-            runId: existing.runId ?? incoming.runId ?? null,
-            replyMessageId: existing.replyMessageId ?? incoming.replyMessageId ?? null,
-            failureCode: existing.failureCode ?? incoming.failureCode ?? null,
-            failureSummary: existing.failureSummary ?? incoming.failureSummary ?? null,
-            updatedAtMs: nowMs,
-            localUpdateSeq: ++globalTaskUpdateSeq,
-            refreshing: false,
-            temporarilyPaused: false,
-            statusUnconfirmed: false
-          }
-        } else if (!existingTerminal && incomingTerminal) {
-          // 规则 3：非终态推进到终态，单调收敛
-          nextEntry = {
-            ...existing,
-            ...incoming,
-            lastHeartbeatAt: normalizedIncomingHb ?? existing.lastHeartbeatAt ?? null,
-            awaitingConfirmation: false,
-            roomId,
-            memberEpoch,
-            runId: incoming.runId ?? existing.runId ?? null,
-            firstSeenAtMs: existing.firstSeenAtMs,
-            updatedAtMs: nowMs,
-            localUpdateSeq: ++globalTaskUpdateSeq,
-            refreshing: false,
-            refreshBlocked: incoming.state === 'REJECTED_PERMISSION' ? true : existing.refreshBlocked,
-            temporarilyPaused: false,
-            statusUnconfirmed: false
-          }
-        } else {
-          // 规则 4：双非终态
-          const verCmp = compareVersionStrings(incoming.version, existing.version)
-          if (verCmp < 0) {
-            return existing
-          }
-          const shouldAdvanceState =
-            verCmp > 0 ||
-            nonTerminalStateRank(incoming.state) >= nonTerminalStateRank(existing.state) ||
-            incoming.state === 'UNKNOWN_AFTER_RESTART'
-          const nextState = shouldAdvanceState ? incoming.state : existing.state
-
-          let nextHeartbeat = existing.lastHeartbeatAt ?? null
-          if (normalizedIncomingHb !== null) {
-            const existingHbMs = existing.lastHeartbeatAt ? Date.parse(existing.lastHeartbeatAt) : Number.NaN
-            const incomingHbMs = Date.parse(normalizedIncomingHb)
-            if (!Number.isFinite(existingHbMs) || incomingHbMs >= existingHbMs) {
-              nextHeartbeat = normalizedIncomingHb
-            }
-          }
-
-          let nextAwaiting = existing.awaitingConfirmation
-          if (options.source !== 'refresh' && hasExplicitAwaiting) {
-            nextAwaiting = incoming.awaitingConfirmation
-          }
-
-          nextEntry = {
-            ...existing,
-            ...incoming,
-            state: nextState,
-            version: verCmp >= 0 ? incoming.version : existing.version,
-            runId: incoming.runId ?? existing.runId ?? null,
-            lastHeartbeatAt: nextHeartbeat,
-            awaitingConfirmation: nextAwaiting,
-            roomId,
-            memberEpoch,
-            firstSeenAtMs: existing.firstSeenAtMs,
-            updatedAtMs: nowMs,
-            localUpdateSeq: ++globalTaskUpdateSeq,
-            refreshing: existing.refreshing,
-            refreshNotice: options.source === 'status' || options.source === 'ws' ? null : existing.refreshNotice,
-            refreshBlocked: options.source === 'status' || options.source === 'ws' ? false : existing.refreshBlocked,
-            temporarilyPaused:
-              options.source === 'status' || options.source === 'ws' ? false : existing.temporarilyPaused,
-            statusUnconfirmed:
-              options.source === 'status' || options.source === 'ws' ? false : existing.statusUnconfirmed
+        let nextHeartbeat = existing.lastHeartbeatAt ?? null
+        if (normalizedIncomingHb !== null) {
+          const existingHbMs = existing.lastHeartbeatAt ? Date.parse(existing.lastHeartbeatAt) : Number.NaN
+          const incomingHbMs = Date.parse(normalizedIncomingHb)
+          if (!Number.isFinite(existingHbMs) || incomingHbMs >= existingHbMs) {
+            nextHeartbeat = normalizedIncomingHb
           }
         }
-      }
 
-      tasksByRoom.value = {
-        ...tasksByRoom.value,
-        [roomId]: {
-          ...roomTasks,
-          [key]: nextEntry
+        let nextAwaiting = existing.awaitingConfirmation
+        if (options.source !== 'refresh' && hasExplicitAwaiting) {
+          nextAwaiting = incoming.awaitingConfirmation
         }
-      }
 
-      if (isProgressTerminalState(nextEntry.state)) {
-        removeBusyEntry(roomId, key, nextEntry.version || '1')
-        clearRunProgressEntry(roomId, nextEntry.messageId, nextEntry.targetBotId)
-      } else if (isBotRunningState(nextEntry.state) && !nextEntry.temporarilyPaused) {
-        upsertBusyEntry(roomId, memberEpoch, nextEntry.messageId, nextEntry.targetBotId, nextEntry.version)
-      }
-
-      return nextEntry
-    }
-
-    // === Host 管理 ===
-
-    const selectHost = (hostId: string | null) => {
-      selectedHostId.value = hostId
-    }
-
-    const loadHosts = async (expectedEpoch?: number): Promise<HostSummary[]> => {
-      const ctx = getV2CoreContext()
-      const epoch = expectedEpoch ?? ctx.platform.sessionEpoch.current
-      if (!ctx.platform.sessionEpoch.isCurrent(epoch)) return []
-
-      const gen = ++hostsOpGen
-      loadingHosts.value = true
-      hostsError.value = null
-      try {
-        const resp = await ctx.api.listHosts(epoch)
-        ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Bot.loadHosts')
-        if (gen !== hostsOpGen) return hosts.value
-        const items = Array.isArray(resp.data.items)
-          ? resp.data.items.map((item) => ({
-              ...item,
-              frameworks: Array.isArray(item.frameworks) ? item.frameworks.map((fw) => ({ ...fw })) : []
-            }))
-          : []
-        hosts.value = items
-        hostsLoaded.value = true
-        if (!selectedHostId.value || !items.some((h) => h.hostId === selectedHostId.value)) {
-          selectedHostId.value = items[0]?.hostId ?? null
-        }
-        return hosts.value
-      } catch (error) {
-        if (error instanceof SessionEpochStaleError || !ctx.platform.sessionEpoch.isCurrent(epoch)) {
-          return []
-        }
-        if (gen === hostsOpGen) {
-          hostsError.value = formatHostRpcError(error)
-        }
-        throw error
-      } finally {
-        if (gen === hostsOpGen && ctx.platform.sessionEpoch.isCurrent(epoch)) {
-          loadingHosts.value = false
+        nextEntry = {
+          ...existing,
+          ...incoming,
+          state: nextState,
+          version: verCmp >= 0 ? incoming.version : existing.version,
+          runId: incoming.runId ?? existing.runId ?? null,
+          lastHeartbeatAt: nextHeartbeat,
+          awaitingConfirmation: nextAwaiting,
+          roomId,
+          memberEpoch,
+          firstSeenAtMs: existing.firstSeenAtMs,
+          updatedAtMs: nowMs,
+          localUpdateSeq: ++globalTaskUpdateSeq,
+          refreshing: existing.refreshing,
+          refreshNotice: options.source === 'status' || options.source === 'ws' ? null : existing.refreshNotice,
+          refreshBlocked: options.source === 'status' || options.source === 'ws' ? false : existing.refreshBlocked,
+          temporarilyPaused:
+            options.source === 'status' || options.source === 'ws' ? false : existing.temporarilyPaused,
+          statusUnconfirmed: options.source === 'status' || options.source === 'ws' ? false : existing.statusUnconfirmed
         }
       }
     }
 
-    const createHost = async (input: { displayName: string }): Promise<HostCreateResponseDto> => {
-      const ctx = getV2CoreContext()
-      const epoch = ctx.platform.sessionEpoch.current
-      const resp = await ctx.api.createHost(input, epoch)
-      ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Bot.createHost')
-      const created: HostSummary = {
-        ...resp.data.host,
-        frameworks: Array.isArray(resp.data.host.frameworks) ? resp.data.host.frameworks.map((fw) => ({ ...fw })) : []
-      }
-      hosts.value = [...hosts.value.filter((h) => h.hostId !== created.hostId), created]
-      selectedHostId.value = created.hostId
-      if (resp.data.hostSecret) {
-        lastIssuedHostSecret.value = {
-          hostId: created.hostId,
-          displayName: created.displayName,
-          secretVersion: created.secretVersion,
-          hostSecret: resp.data.hostSecret
-        }
-      }
-      return resp.data
-    }
-
-    const updateHost = async (
-      hostId: string,
-      patch: { displayName?: string; enabled?: boolean }
-    ): Promise<HostSummary> => {
-      const ctx = getV2CoreContext()
-      const epoch = ctx.platform.sessionEpoch.current
-      const resp = await ctx.api.updateHost(hostId, patch, epoch)
-      ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Bot.updateHost')
-      const updated: HostSummary = {
-        ...resp.data.host,
-        frameworks: Array.isArray(resp.data.host.frameworks) ? resp.data.host.frameworks.map((fw) => ({ ...fw })) : []
-      }
-      hosts.value = hosts.value.some((h) => h.hostId === updated.hostId)
-        ? hosts.value.map((h) => (h.hostId === updated.hostId ? updated : h))
-        : [...hosts.value, updated]
-      return updated
-    }
-
-    const deleteHost = async (hostId: string): Promise<void> => {
-      const ctx = getV2CoreContext()
-      const epoch = ctx.platform.sessionEpoch.current
-      await ctx.api.deleteHost(hostId, epoch)
-      ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Bot.deleteHost')
-
-      const removedBotIds = new Set(bots.value.filter((b) => b.hostId === hostId).map((b) => b.botId))
-      hosts.value = hosts.value.filter((h) => h.hostId !== hostId)
-      bots.value = bots.value.filter((b) => b.hostId !== hostId)
-      invalidateModelsCacheForHost(hostId)
-
-      if (lastIssuedHostSecret.value?.hostId === hostId) {
-        lastIssuedHostSecret.value = null
-      }
-      if (historyBotId.value && removedBotIds.has(historyBotId.value)) {
-        clearHistory()
-      }
-      if (accessBotId.value && removedBotIds.has(accessBotId.value)) {
-        clearBotAccess()
-      }
-      if (selectedHostId.value === hostId) {
-        selectedHostId.value = hosts.value[0]?.hostId ?? null
+    tasksByRoom.value = {
+      ...tasksByRoom.value,
+      [roomId]: {
+        ...roomTasks,
+        [key]: nextEntry
       }
     }
 
-    const rotateHostSecret = async (hostId: string): Promise<HostRotateSecretResponseDto> => {
-      const ctx = getV2CoreContext()
-      const epoch = ctx.platform.sessionEpoch.current
-      const resp = await ctx.api.rotateHostSecret(hostId, epoch)
-      ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Bot.rotateHostSecret')
-      const target = hosts.value.find((h) => h.hostId === hostId)
-      hosts.value = hosts.value.map((h) => (h.hostId === hostId ? { ...h, secretVersion: resp.data.secretVersion } : h))
+    if (isProgressTerminalState(nextEntry.state)) {
+      removeBusyEntry(roomId, key, nextEntry.version || '1')
+      clearRunProgressEntry(roomId, nextEntry.messageId, nextEntry.targetBotId)
+    } else if (isBotRunningState(nextEntry.state) && !nextEntry.temporarilyPaused) {
+      upsertBusyEntry(roomId, memberEpoch, nextEntry.messageId, nextEntry.targetBotId, nextEntry.version)
+    }
+
+    return nextEntry
+  }
+
+  // === Host 管理 ===
+
+  const selectHost = (hostId: string | null) => {
+    selectedHostId.value = hostId
+  }
+
+  const loadHosts = async (expectedEpoch?: number): Promise<HostSummary[]> => {
+    const ctx = getV2CoreContext()
+    const epoch = expectedEpoch ?? ctx.platform.sessionEpoch.current
+    if (!ctx.platform.sessionEpoch.isCurrent(epoch)) return []
+
+    const gen = ++hostsOpGen
+    loadingHosts.value = true
+    hostsError.value = null
+    try {
+      const resp = await ctx.api.listHosts(epoch)
+      ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Bot.loadHosts')
+      if (gen !== hostsOpGen) return hosts.value
+      const items = Array.isArray(resp.data.items)
+        ? resp.data.items.map((item) => ({
+            ...item,
+            frameworks: Array.isArray(item.frameworks) ? item.frameworks.map((fw) => ({ ...fw })) : []
+          }))
+        : []
+      hosts.value = items
+      hostsLoaded.value = true
+      if (!selectedHostId.value || !items.some((h) => h.hostId === selectedHostId.value)) {
+        selectedHostId.value = items[0]?.hostId ?? null
+      }
+      return hosts.value
+    } catch (error) {
+      if (error instanceof SessionEpochStaleError || !ctx.platform.sessionEpoch.isCurrent(epoch)) {
+        return []
+      }
+      if (gen === hostsOpGen) {
+        hostsError.value = formatHostRpcError(error)
+      }
+      throw error
+    } finally {
+      if (gen === hostsOpGen && ctx.platform.sessionEpoch.isCurrent(epoch)) {
+        loadingHosts.value = false
+      }
+    }
+  }
+
+  const createHost = async (input: { displayName: string }): Promise<HostCreateResponseDto> => {
+    const ctx = getV2CoreContext()
+    const epoch = ctx.platform.sessionEpoch.current
+    const resp = await ctx.api.createHost(input, epoch)
+    ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Bot.createHost')
+    const created: HostSummary = {
+      ...resp.data.host,
+      frameworks: Array.isArray(resp.data.host.frameworks) ? resp.data.host.frameworks.map((fw) => ({ ...fw })) : []
+    }
+    hosts.value = [...hosts.value.filter((h) => h.hostId !== created.hostId), created]
+    selectedHostId.value = created.hostId
+    if (resp.data.hostSecret) {
       lastIssuedHostSecret.value = {
-        hostId: resp.data.hostId,
-        displayName: target?.displayName ?? resp.data.hostId,
-        secretVersion: resp.data.secretVersion,
+        hostId: created.hostId,
+        displayName: created.displayName,
+        secretVersion: created.secretVersion,
         hostSecret: resp.data.hostSecret
       }
-      return resp.data
     }
+    return resp.data
+  }
 
-    const scanHost = async (hostId: string): Promise<HostScanResponseDto> => {
-      const ctx = getV2CoreContext()
-      const epoch = ctx.platform.sessionEpoch.current
-      scanningHostIds.value = { ...scanningHostIds.value, [hostId]: true }
-      try {
-        const resp = await ctx.api.scanHost(hostId, epoch)
-        ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Bot.scanHost')
-        const scanned = resp.data
-        hosts.value = hosts.value.map((h) =>
-          h.hostId === hostId
-            ? {
-                ...h,
-                osPlatform: scanned.osPlatform,
-                osArch: scanned.osArch,
-                frameworks: Array.isArray(scanned.frameworks) ? scanned.frameworks.map((fw) => ({ ...fw })) : [],
-                catalogVersion: scanned.catalogVersion
-              }
-            : h
-        )
-        // 与服务端清空 models_cache_json 对齐：扫描成功后失效该 Host 的全部本地模型缓存
-        invalidateModelsCacheForHost(hostId)
-        return scanned
-      } finally {
-        if (ctx.platform.sessionEpoch.isCurrent(epoch)) {
-          const next = { ...scanningHostIds.value }
-          delete next[hostId]
-          scanningHostIds.value = next
-        }
-      }
+  const updateHost = async (
+    hostId: string,
+    patch: { displayName?: string; enabled?: boolean }
+  ): Promise<HostSummary> => {
+    const ctx = getV2CoreContext()
+    const epoch = ctx.platform.sessionEpoch.current
+    const resp = await ctx.api.updateHost(hostId, patch, epoch)
+    ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Bot.updateHost')
+    const updated: HostSummary = {
+      ...resp.data.host,
+      frameworks: Array.isArray(resp.data.host.frameworks) ? resp.data.host.frameworks.map((fw) => ({ ...fw })) : []
     }
+    hosts.value = hosts.value.some((h) => h.hostId === updated.hostId)
+      ? hosts.value.map((h) => (h.hostId === updated.hostId ? updated : h))
+      : [...hosts.value, updated]
+    return updated
+  }
 
-    const loadFrameworkModels = async (
-      hostId: string,
-      frameworkId: string,
-      options: { refresh?: boolean } = {}
-    ): Promise<V2HostFrameworkModelsEntry | null> => {
-      const ctx = getV2CoreContext()
-      const epoch = ctx.platform.sessionEpoch.current
-      if (!ctx.platform.sessionEpoch.isCurrent(epoch)) return null
+  const deleteHost = async (hostId: string): Promise<void> => {
+    const ctx = getV2CoreContext()
+    const epoch = ctx.platform.sessionEpoch.current
+    await ctx.api.deleteHost(hostId, epoch)
+    ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Bot.deleteHost')
 
-      const key = makeHostFrameworkKey(hostId, frameworkId)
-      if (!options.refresh && modelsCacheByHostFramework.value[key]) {
-        return modelsCacheByHostFramework.value[key]
-      }
+    const removedBotIds = new Set(bots.value.filter((b) => b.hostId === hostId).map((b) => b.botId))
+    hosts.value = hosts.value.filter((h) => h.hostId !== hostId)
+    bots.value = bots.value.filter((b) => b.hostId !== hostId)
+    invalidateModelsCacheForHost(hostId)
 
-      const gen = (modelsReqGenByKey.get(key) ?? 0) + 1
-      modelsReqGenByKey.set(key, gen)
-      loadingModelsByKey.value = { ...loadingModelsByKey.value, [key]: true }
-      if (modelsErrorByKey.value[key]) {
-        const nextErr = { ...modelsErrorByKey.value }
-        delete nextErr[key]
-        modelsErrorByKey.value = nextErr
-      }
-
-      try {
-        const resp = await ctx.api.listFrameworkModels(
-          hostId,
-          frameworkId,
-          { refresh: Boolean(options.refresh) },
-          epoch
-        )
-        ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Bot.loadFrameworkModels')
-        if (modelsReqGenByKey.get(key) !== gen) {
-          return modelsCacheByHostFramework.value[key] ?? null
-        }
-        const entry: V2HostFrameworkModelsEntry = {
-          hostId: resp.data.hostId,
-          frameworkId: resp.data.frameworkId,
-          models: Array.isArray(resp.data.models) ? resp.data.models.map((m) => ({ ...m })) : [],
-          cached: Boolean(resp.data.cached),
-          fetchedAt: resp.data.fetchedAt ?? null
-        }
-        modelsCacheByHostFramework.value = {
-          ...modelsCacheByHostFramework.value,
-          [key]: entry
-        }
-        return entry
-      } catch (error) {
-        if (error instanceof SessionEpochStaleError || !ctx.platform.sessionEpoch.isCurrent(epoch)) {
-          return null
-        }
-        if (modelsReqGenByKey.get(key) === gen) {
-          modelsErrorByKey.value = {
-            ...modelsErrorByKey.value,
-            [key]: formatHostRpcError(error)
-          }
-        }
-        throw error
-      } finally {
-        if (modelsReqGenByKey.get(key) === gen && ctx.platform.sessionEpoch.isCurrent(epoch)) {
-          const nextLoading = { ...loadingModelsByKey.value }
-          delete nextLoading[key]
-          loadingModelsByKey.value = nextLoading
-        }
-      }
-    }
-
-    const clearIssuedHostSecret = () => {
+    if (lastIssuedHostSecret.value?.hostId === hostId) {
       lastIssuedHostSecret.value = null
     }
+    if (historyBotId.value && removedBotIds.has(historyBotId.value)) {
+      clearHistory()
+    }
+    if (accessBotId.value && removedBotIds.has(accessBotId.value)) {
+      clearBotAccess()
+    }
+    if (selectedHostId.value === hostId) {
+      selectedHostId.value = hosts.value[0]?.hostId ?? null
+    }
+  }
 
-    // === Bot 管理 ===
+  const rotateHostSecret = async (hostId: string): Promise<HostRotateSecretResponseDto> => {
+    const ctx = getV2CoreContext()
+    const epoch = ctx.platform.sessionEpoch.current
+    const resp = await ctx.api.rotateHostSecret(hostId, epoch)
+    ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Bot.rotateHostSecret')
+    const target = hosts.value.find((h) => h.hostId === hostId)
+    hosts.value = hosts.value.map((h) => (h.hostId === hostId ? { ...h, secretVersion: resp.data.secretVersion } : h))
+    lastIssuedHostSecret.value = {
+      hostId: resp.data.hostId,
+      displayName: target?.displayName ?? resp.data.hostId,
+      secretVersion: resp.data.secretVersion,
+      hostSecret: resp.data.hostSecret
+    }
+    return resp.data
+  }
 
-    const loadBots = async (options: { hostId?: string; expectedEpoch?: number } = {}): Promise<BotDetail[]> => {
-      const ctx = getV2CoreContext()
-      const epoch = options.expectedEpoch ?? ctx.platform.sessionEpoch.current
-      if (!ctx.platform.sessionEpoch.isCurrent(epoch)) return []
-
-      const gen = ++botsOpGen
-      loadingBots.value = true
-      botsError.value = null
-      try {
-        const resp = await ctx.api.listBots(options.hostId ? { hostId: options.hostId } : {}, epoch)
-        ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Bot.loadBots')
-        if (gen !== botsOpGen) return bots.value
-        const items = Array.isArray(resp.data.items) ? resp.data.items.map((item) => ({ ...item })) : []
-        if (options.hostId) {
-          bots.value = [...bots.value.filter((b) => b.hostId !== options.hostId), ...items]
-        } else {
-          bots.value = items
-          botsLoaded.value = true
-        }
-        return bots.value
-      } catch (error) {
-        if (error instanceof SessionEpochStaleError || !ctx.platform.sessionEpoch.isCurrent(epoch)) {
-          return []
-        }
-        if (gen === botsOpGen) {
-          botsError.value = formatHostRpcError(error)
-        }
-        throw error
-      } finally {
-        if (gen === botsOpGen && ctx.platform.sessionEpoch.isCurrent(epoch)) {
-          loadingBots.value = false
-        }
+  const scanHost = async (hostId: string): Promise<HostScanResponseDto> => {
+    const ctx = getV2CoreContext()
+    const epoch = ctx.platform.sessionEpoch.current
+    scanningHostIds.value = { ...scanningHostIds.value, [hostId]: true }
+    try {
+      const resp = await ctx.api.scanHost(hostId, epoch)
+      ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Bot.scanHost')
+      const scanned = resp.data
+      hosts.value = hosts.value.map((h) =>
+        h.hostId === hostId
+          ? {
+              ...h,
+              osPlatform: scanned.osPlatform,
+              osArch: scanned.osArch,
+              frameworks: Array.isArray(scanned.frameworks) ? scanned.frameworks.map((fw) => ({ ...fw })) : [],
+              catalogVersion: scanned.catalogVersion
+            }
+          : h
+      )
+      // 与服务端清空 models_cache_json 对齐：扫描成功后失效该 Host 的全部本地模型缓存
+      invalidateModelsCacheForHost(hostId)
+      return scanned
+    } finally {
+      if (ctx.platform.sessionEpoch.isCurrent(epoch)) {
+        const next = { ...scanningHostIds.value }
+        delete next[hostId]
+        scanningHostIds.value = next
       }
     }
+  }
 
-    const loadHostsAndBots = async (expectedEpoch?: number): Promise<void> => {
-      await Promise.all([loadHosts(expectedEpoch), loadBots({ expectedEpoch })])
+  const loadFrameworkModels = async (
+    hostId: string,
+    frameworkId: string,
+    options: { refresh?: boolean } = {}
+  ): Promise<V2HostFrameworkModelsEntry | null> => {
+    const ctx = getV2CoreContext()
+    const epoch = ctx.platform.sessionEpoch.current
+    if (!ctx.platform.sessionEpoch.isCurrent(epoch)) return null
+
+    const key = makeHostFrameworkKey(hostId, frameworkId)
+    if (!options.refresh && modelsCacheByHostFramework.value[key]) {
+      return modelsCacheByHostFramework.value[key]
     }
 
-    const createBot = async (input: {
-      hostId: string
-      displayName: string
+    const gen = (modelsReqGenByKey.get(key) ?? 0) + 1
+    modelsReqGenByKey.set(key, gen)
+    loadingModelsByKey.value = { ...loadingModelsByKey.value, [key]: true }
+    if (modelsErrorByKey.value[key]) {
+      const nextErr = { ...modelsErrorByKey.value }
+      delete nextErr[key]
+      modelsErrorByKey.value = nextErr
+    }
+
+    try {
+      const resp = await ctx.api.listFrameworkModels(hostId, frameworkId, { refresh: Boolean(options.refresh) }, epoch)
+      ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Bot.loadFrameworkModels')
+      if (modelsReqGenByKey.get(key) !== gen) {
+        return modelsCacheByHostFramework.value[key] ?? null
+      }
+      const entry: V2HostFrameworkModelsEntry = {
+        hostId: resp.data.hostId,
+        frameworkId: resp.data.frameworkId,
+        models: Array.isArray(resp.data.models) ? resp.data.models.map((m) => ({ ...m })) : [],
+        cached: Boolean(resp.data.cached),
+        fetchedAt: resp.data.fetchedAt ?? null
+      }
+      modelsCacheByHostFramework.value = {
+        ...modelsCacheByHostFramework.value,
+        [key]: entry
+      }
+      return entry
+    } catch (error) {
+      if (error instanceof SessionEpochStaleError || !ctx.platform.sessionEpoch.isCurrent(epoch)) {
+        return null
+      }
+      if (modelsReqGenByKey.get(key) === gen) {
+        modelsErrorByKey.value = {
+          ...modelsErrorByKey.value,
+          [key]: formatHostRpcError(error)
+        }
+      }
+      throw error
+    } finally {
+      if (modelsReqGenByKey.get(key) === gen && ctx.platform.sessionEpoch.isCurrent(epoch)) {
+        const nextLoading = { ...loadingModelsByKey.value }
+        delete nextLoading[key]
+        loadingModelsByKey.value = nextLoading
+      }
+    }
+  }
+
+  const clearIssuedHostSecret = () => {
+    lastIssuedHostSecret.value = null
+  }
+
+  // === Bot 管理 ===
+
+  const loadBots = async (options: { hostId?: string; expectedEpoch?: number } = {}): Promise<BotDetail[]> => {
+    const ctx = getV2CoreContext()
+    const epoch = options.expectedEpoch ?? ctx.platform.sessionEpoch.current
+    if (!ctx.platform.sessionEpoch.isCurrent(epoch)) return []
+
+    const gen = ++botsOpGen
+    loadingBots.value = true
+    botsError.value = null
+    try {
+      const resp = await ctx.api.listBots(options.hostId ? { hostId: options.hostId } : {}, epoch)
+      ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Bot.loadBots')
+      if (gen !== botsOpGen) return bots.value
+      const items = Array.isArray(resp.data.items) ? resp.data.items.map((item) => ({ ...item })) : []
+      if (options.hostId) {
+        bots.value = [...bots.value.filter((b) => b.hostId !== options.hostId), ...items]
+      } else {
+        bots.value = items
+        botsLoaded.value = true
+      }
+      return bots.value
+    } catch (error) {
+      if (error instanceof SessionEpochStaleError || !ctx.platform.sessionEpoch.isCurrent(epoch)) {
+        return []
+      }
+      if (gen === botsOpGen) {
+        botsError.value = formatHostRpcError(error)
+      }
+      throw error
+    } finally {
+      if (gen === botsOpGen && ctx.platform.sessionEpoch.isCurrent(epoch)) {
+        loadingBots.value = false
+      }
+    }
+  }
+
+  const loadHostsAndBots = async (expectedEpoch?: number): Promise<void> => {
+    await Promise.all([loadHosts(expectedEpoch), loadBots({ expectedEpoch })])
+  }
+
+  const createBot = async (input: {
+    hostId: string
+    displayName: string
+    avatarUrl?: string | null
+    avatarFile?: PickedFile | null
+    description?: string | null
+    persona?: string | null
+    sharePolicy?: BotSharePolicy
+    frameworkId?: string | null
+    modelId?: string | null
+    reasoningEffort?: string | null
+    enabled?: boolean
+  }): Promise<BotCreateResponseDto> => {
+    const ctx = getV2CoreContext()
+    const epoch = ctx.platform.sessionEpoch.current
+    let avatarUrl = input.avatarUrl ?? undefined
+    if (input.avatarFile) {
+      const uploaded = await ctx.platform.file.uploadAvatar({
+        file: input.avatarFile,
+        sessionEpoch: epoch
+      })
+      ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Bot.createBot.afterAvatar')
+      avatarUrl = uploaded.avatarUrl
+    }
+    const resp = await ctx.api.createBot(
+      {
+        hostId: input.hostId,
+        displayName: input.displayName,
+        avatarUrl,
+        description: input.description,
+        persona: input.persona,
+        sharePolicy: input.sharePolicy,
+        frameworkId: input.frameworkId,
+        modelId: input.modelId,
+        reasoningEffort: input.reasoningEffort,
+        enabled: input.enabled
+      },
+      epoch
+    )
+    ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Bot.createBot')
+    const created: BotDetail = { ...resp.data.bot }
+    bots.value = [...bots.value.filter((b) => b.botId !== created.botId), created].sort((a, b) =>
+      a.botId.localeCompare(b.botId)
+    )
+    hosts.value = hosts.value.map((h) =>
+      h.hostId === created.hostId ? { ...h, botCount: (botsByHostId.value[h.hostId] ?? []).length } : h
+    )
+    return resp.data
+  }
+
+  const updateBot = async (
+    botId: string,
+    patch: {
+      displayName?: string
       avatarUrl?: string | null
       avatarFile?: PickedFile | null
       description?: string | null
@@ -1194,941 +1235,947 @@ export const useV2BotStore = defineStore(
       modelId?: string | null
       reasoningEffort?: string | null
       enabled?: boolean
-    }): Promise<BotCreateResponseDto> => {
-      const ctx = getV2CoreContext()
-      const epoch = ctx.platform.sessionEpoch.current
-      let avatarUrl = input.avatarUrl ?? undefined
-      if (input.avatarFile) {
-        const uploaded = await ctx.platform.file.uploadAvatar({
-          file: input.avatarFile,
-          sessionEpoch: epoch
-        })
-        ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Bot.createBot.afterAvatar')
-        avatarUrl = uploaded.avatarUrl
-      }
-      const resp = await ctx.api.createBot(
+    }
+  ): Promise<BotDetail> => {
+    const ctx = getV2CoreContext()
+    const epoch = ctx.platform.sessionEpoch.current
+    let avatarUrl = patch.avatarUrl
+    if (patch.avatarFile) {
+      const uploaded = await ctx.platform.file.uploadAvatar({
+        file: patch.avatarFile,
+        sessionEpoch: epoch
+      })
+      ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Bot.updateBot.afterAvatar')
+      avatarUrl = uploaded.avatarUrl
+    }
+    const resp = await ctx.api.updateBot(
+      botId,
+      {
+        displayName: patch.displayName,
+        avatarUrl,
+        description: patch.description,
+        persona: patch.persona,
+        sharePolicy: patch.sharePolicy,
+        frameworkId: patch.frameworkId,
+        modelId: patch.modelId,
+        reasoningEffort: patch.reasoningEffort,
+        enabled: patch.enabled
+      },
+      epoch
+    )
+    ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Bot.updateBot')
+    const updated: BotDetail = { ...resp.data.bot }
+    bots.value = bots.value.some((b) => b.botId === updated.botId)
+      ? bots.value.map((b) => (b.botId === updated.botId ? updated : b))
+      : [...bots.value, updated]
+    // 同步内存态公开资料（严禁写入 persona）
+    const contactsStore = useV2ContactsStore()
+    const cachedUser = contactsStore.usersById[updated.botId]
+    if (cachedUser) {
+      contactsStore.cacheUsers([
         {
-          hostId: input.hostId,
-          displayName: input.displayName,
-          avatarUrl,
-          description: input.description,
-          persona: input.persona,
-          sharePolicy: input.sharePolicy,
-          frameworkId: input.frameworkId,
-          modelId: input.modelId,
-          reasoningEffort: input.reasoningEffort,
-          enabled: input.enabled
-        },
-        epoch
-      )
-      ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Bot.createBot')
-      const created: BotDetail = { ...resp.data.bot }
-      bots.value = [...bots.value.filter((b) => b.botId !== created.botId), created].sort((a, b) =>
-        a.botId.localeCompare(b.botId)
-      )
+          ...cachedUser,
+          displayName: updated.displayName,
+          avatarUrl: updated.avatarUrl,
+          ...(updated.description !== undefined ? { description: updated.description } : {})
+        }
+      ])
+    }
+    if (!updated.enabled && historyBotId.value === botId) {
+      clearHistory()
+    }
+    return updated
+  }
+
+  const updateBotSharePolicy = async (botId: string, sharePolicy: BotSharePolicy): Promise<BotDetail> => {
+    return await updateBot(botId, { sharePolicy })
+  }
+
+  const loadBotAccess = async (botId: string): Promise<BotAccessResponseDto | null> => {
+    const ctx = getV2CoreContext()
+    const epoch = ctx.platform.sessionEpoch.current
+    if (!ctx.platform.sessionEpoch.isCurrent(epoch)) return null
+
+    const gen = ++botAccessGen
+    const switched = accessBotId.value !== botId
+    accessBotId.value = botId
+    if (switched) {
+      botAccess.value = null
+    }
+    loadingBotAccess.value = true
+    botAccessError.value = null
+    try {
+      const resp = await ctx.api.getBotAccess(botId, epoch)
+      ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Bot.loadBotAccess')
+      if (gen !== botAccessGen || accessBotId.value !== botId) {
+        return botAccess.value
+      }
+      const normalized: BotAccessResponseDto = {
+        friends: Array.isArray(resp.data.friends) ? resp.data.friends.map((f) => ({ ...f, user: { ...f.user } })) : [],
+        groups: Array.isArray(resp.data.groups) ? resp.data.groups.map((g) => ({ ...g })) : []
+      }
+      botAccess.value = normalized
+      return normalized
+    } catch (error) {
+      if (error instanceof SessionEpochStaleError || !ctx.platform.sessionEpoch.isCurrent(epoch)) {
+        return null
+      }
+      if (gen === botAccessGen && accessBotId.value === botId) {
+        botAccessError.value = formatHostRpcError(error)
+      }
+      throw error
+    } finally {
+      if (gen === botAccessGen && ctx.platform.sessionEpoch.isCurrent(epoch)) {
+        loadingBotAccess.value = false
+      }
+    }
+  }
+
+  const removeBotFromGroup = async (botId: string, roomId: string): Promise<void> => {
+    const ctx = getV2CoreContext()
+    const epoch = ctx.platform.sessionEpoch.current
+    const key = `group:${botId}:${roomId}`
+    if (revokingAccessKeys.value[key]) return
+    revokingAccessKeys.value = { ...revokingAccessKeys.value, [key]: true }
+    try {
+      await ctx.api.removeBotFromGroup(botId, roomId, epoch)
+      ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Bot.removeBotFromGroup')
+      if (accessBotId.value === botId && botAccess.value) {
+        botAccess.value = {
+          ...botAccess.value,
+          groups: botAccess.value.groups.filter((g) => g.roomId !== roomId)
+        }
+      }
+    } finally {
+      if (ctx.platform.sessionEpoch.isCurrent(epoch)) {
+        const next = { ...revokingAccessKeys.value }
+        delete next[key]
+        revokingAccessKeys.value = next
+      }
+    }
+  }
+
+  const removeBotFriend = async (botId: string, userId: string): Promise<void> => {
+    const ctx = getV2CoreContext()
+    const epoch = ctx.platform.sessionEpoch.current
+    const key = `friend:${botId}:${userId}`
+    if (revokingAccessKeys.value[key]) return
+    revokingAccessKeys.value = { ...revokingAccessKeys.value, [key]: true }
+    try {
+      await ctx.api.removeBotFriend(botId, userId, epoch)
+      ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Bot.removeBotFriend')
+      if (accessBotId.value === botId && botAccess.value) {
+        botAccess.value = {
+          ...botAccess.value,
+          friends: botAccess.value.friends.filter((f) => f.user.id !== userId)
+        }
+      }
+    } finally {
+      if (ctx.platform.sessionEpoch.isCurrent(epoch)) {
+        const next = { ...revokingAccessKeys.value }
+        delete next[key]
+        revokingAccessKeys.value = next
+      }
+    }
+  }
+
+  const toggleBotEnabled = async (botId: string, enabled: boolean): Promise<BotDetail> => {
+    return await updateBot(botId, { enabled })
+  }
+
+  const deleteBot = async (botId: string): Promise<void> => {
+    const ctx = getV2CoreContext()
+    const epoch = ctx.platform.sessionEpoch.current
+    const existing = bots.value.find((b) => b.botId === botId)
+    await ctx.api.deleteBot(botId, epoch)
+    ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Bot.deleteBot')
+    bots.value = bots.value.filter((b) => b.botId !== botId)
+    if (existing) {
       hosts.value = hosts.value.map((h) =>
-        h.hostId === created.hostId ? { ...h, botCount: (botsByHostId.value[h.hostId] ?? []).length } : h
+        h.hostId === existing.hostId ? { ...h, botCount: Math.max(0, (botsByHostId.value[h.hostId] ?? []).length) } : h
       )
-      return resp.data
     }
+    if (historyBotId.value === botId) {
+      clearHistory()
+    }
+    if (accessBotId.value === botId) {
+      clearBotAccess()
+    }
+  }
 
-    const updateBot = async (
-      botId: string,
-      patch: {
-        displayName?: string
-        avatarUrl?: string | null
-        avatarFile?: PickedFile | null
-        description?: string | null
-        persona?: string | null
-        sharePolicy?: BotSharePolicy
-        frameworkId?: string | null
-        modelId?: string | null
-        reasoningEffort?: string | null
-        enabled?: boolean
-      }
-    ): Promise<BotDetail> => {
-      const ctx = getV2CoreContext()
-      const epoch = ctx.platform.sessionEpoch.current
-      let avatarUrl = patch.avatarUrl
-      if (patch.avatarFile) {
-        const uploaded = await ctx.platform.file.uploadAvatar({
-          file: patch.avatarFile,
-          sessionEpoch: epoch
-        })
-        ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Bot.updateBot.afterAvatar')
-        avatarUrl = uploaded.avatarUrl
-      }
-      const resp = await ctx.api.updateBot(
+  // === 主人在线只读执行历史（严格纯内存） ===
+
+  const loadHistorySessions = async (
+    botId: string,
+    options: { cursor?: string; limit?: number; reset?: boolean } = {}
+  ): Promise<BotHistorySessionDto[]> => {
+    const ctx = getV2CoreContext()
+    const epoch = ctx.platform.sessionEpoch.current
+    if (!ctx.platform.sessionEpoch.isCurrent(epoch)) return []
+
+    const isReset = options.reset || historyBotId.value !== botId || !options.cursor
+    const gen = ++historySessionsGen
+    if (isReset) {
+      historyBotId.value = botId
+      historySessions.value = []
+      historySessionsNextCursor.value = null
+      selectedHistoryRoomKey.value = null
+      historyTurns.value = []
+      historyTurnsNextCursor.value = null
+      historyTurnsError.value = null
+    }
+    loadingHistorySessions.value = true
+    historySessionsError.value = null
+
+    try {
+      const resp = await ctx.api.listBotHistorySessions(
         botId,
-        {
-          displayName: patch.displayName,
-          avatarUrl,
-          description: patch.description,
-          persona: patch.persona,
-          sharePolicy: patch.sharePolicy,
-          frameworkId: patch.frameworkId,
-          modelId: patch.modelId,
-          reasoningEffort: patch.reasoningEffort,
-          enabled: patch.enabled
-        },
+        { cursor: isReset ? undefined : options.cursor, limit: options.limit ?? 20 },
         epoch
       )
-      ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Bot.updateBot')
-      const updated: BotDetail = { ...resp.data.bot }
-      bots.value = bots.value.some((b) => b.botId === updated.botId)
-        ? bots.value.map((b) => (b.botId === updated.botId ? updated : b))
-        : [...bots.value, updated]
-      // 同步内存态公开资料（严禁写入 persona）
-      const contactsStore = useV2ContactsStore()
-      const cachedUser = contactsStore.usersById[updated.botId]
-      if (cachedUser) {
-        contactsStore.cacheUsers([
-          {
-            ...cachedUser,
-            displayName: updated.displayName,
-            avatarUrl: updated.avatarUrl,
-            ...(updated.description !== undefined ? { description: updated.description } : {})
-          }
-        ])
-      }
-      if (!updated.enabled && historyBotId.value === botId) {
-        clearHistory()
-      }
-      return updated
-    }
-
-    const updateBotSharePolicy = async (botId: string, sharePolicy: BotSharePolicy): Promise<BotDetail> => {
-      return await updateBot(botId, { sharePolicy })
-    }
-
-    const loadBotAccess = async (botId: string): Promise<BotAccessResponseDto | null> => {
-      const ctx = getV2CoreContext()
-      const epoch = ctx.platform.sessionEpoch.current
-      if (!ctx.platform.sessionEpoch.isCurrent(epoch)) return null
-
-      const gen = ++botAccessGen
-      const switched = accessBotId.value !== botId
-      accessBotId.value = botId
-      if (switched) {
-        botAccess.value = null
-      }
-      loadingBotAccess.value = true
-      botAccessError.value = null
-      try {
-        const resp = await ctx.api.getBotAccess(botId, epoch)
-        ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Bot.loadBotAccess')
-        if (gen !== botAccessGen || accessBotId.value !== botId) {
-          return botAccess.value
-        }
-        const normalized: BotAccessResponseDto = {
-          friends: Array.isArray(resp.data.friends)
-            ? resp.data.friends.map((f) => ({ ...f, user: { ...f.user } }))
-            : [],
-          groups: Array.isArray(resp.data.groups) ? resp.data.groups.map((g) => ({ ...g })) : []
-        }
-        botAccess.value = normalized
-        return normalized
-      } catch (error) {
-        if (error instanceof SessionEpochStaleError || !ctx.platform.sessionEpoch.isCurrent(epoch)) {
-          return null
-        }
-        if (gen === botAccessGen && accessBotId.value === botId) {
-          botAccessError.value = formatHostRpcError(error)
-        }
-        throw error
-      } finally {
-        if (gen === botAccessGen && ctx.platform.sessionEpoch.isCurrent(epoch)) {
-          loadingBotAccess.value = false
-        }
-      }
-    }
-
-    const removeBotFromGroup = async (botId: string, roomId: string): Promise<void> => {
-      const ctx = getV2CoreContext()
-      const epoch = ctx.platform.sessionEpoch.current
-      const key = `group:${botId}:${roomId}`
-      if (revokingAccessKeys.value[key]) return
-      revokingAccessKeys.value = { ...revokingAccessKeys.value, [key]: true }
-      try {
-        await ctx.api.removeBotFromGroup(botId, roomId, epoch)
-        ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Bot.removeBotFromGroup')
-        if (accessBotId.value === botId && botAccess.value) {
-          botAccess.value = {
-            ...botAccess.value,
-            groups: botAccess.value.groups.filter((g) => g.roomId !== roomId)
-          }
-        }
-      } finally {
-        if (ctx.platform.sessionEpoch.isCurrent(epoch)) {
-          const next = { ...revokingAccessKeys.value }
-          delete next[key]
-          revokingAccessKeys.value = next
-        }
-      }
-    }
-
-    const removeBotFriend = async (botId: string, userId: string): Promise<void> => {
-      const ctx = getV2CoreContext()
-      const epoch = ctx.platform.sessionEpoch.current
-      const key = `friend:${botId}:${userId}`
-      if (revokingAccessKeys.value[key]) return
-      revokingAccessKeys.value = { ...revokingAccessKeys.value, [key]: true }
-      try {
-        await ctx.api.removeBotFriend(botId, userId, epoch)
-        ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Bot.removeBotFriend')
-        if (accessBotId.value === botId && botAccess.value) {
-          botAccess.value = {
-            ...botAccess.value,
-            friends: botAccess.value.friends.filter((f) => f.user.id !== userId)
-          }
-        }
-      } finally {
-        if (ctx.platform.sessionEpoch.isCurrent(epoch)) {
-          const next = { ...revokingAccessKeys.value }
-          delete next[key]
-          revokingAccessKeys.value = next
-        }
-      }
-    }
-
-    const toggleBotEnabled = async (botId: string, enabled: boolean): Promise<BotDetail> => {
-      return await updateBot(botId, { enabled })
-    }
-
-    const deleteBot = async (botId: string): Promise<void> => {
-      const ctx = getV2CoreContext()
-      const epoch = ctx.platform.sessionEpoch.current
-      const existing = bots.value.find((b) => b.botId === botId)
-      await ctx.api.deleteBot(botId, epoch)
-      ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Bot.deleteBot')
-      bots.value = bots.value.filter((b) => b.botId !== botId)
-      if (existing) {
-        hosts.value = hosts.value.map((h) =>
-          h.hostId === existing.hostId
-            ? { ...h, botCount: Math.max(0, (botsByHostId.value[h.hostId] ?? []).length) }
-            : h
-        )
-      }
-      if (historyBotId.value === botId) {
-        clearHistory()
-      }
-      if (accessBotId.value === botId) {
-        clearBotAccess()
-      }
-    }
-
-    // === 主人在线只读执行历史（严格纯内存） ===
-
-    const loadHistorySessions = async (
-      botId: string,
-      options: { cursor?: string; limit?: number; reset?: boolean } = {}
-    ): Promise<BotHistorySessionDto[]> => {
-      const ctx = getV2CoreContext()
-      const epoch = ctx.platform.sessionEpoch.current
-      if (!ctx.platform.sessionEpoch.isCurrent(epoch)) return []
-
-      const isReset = options.reset || historyBotId.value !== botId || !options.cursor
-      const gen = ++historySessionsGen
-      if (isReset) {
-        historyBotId.value = botId
-        historySessions.value = []
-        historySessionsNextCursor.value = null
-        selectedHistoryRoomKey.value = null
-        historyTurns.value = []
-        historyTurnsNextCursor.value = null
-        historyTurnsError.value = null
-      }
-      loadingHistorySessions.value = true
-      historySessionsError.value = null
-
-      try {
-        const resp = await ctx.api.listBotHistorySessions(
-          botId,
-          { cursor: isReset ? undefined : options.cursor, limit: options.limit ?? 20 },
-          epoch
-        )
-        ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Bot.loadHistorySessions')
-        if (gen !== historySessionsGen || historyBotId.value !== botId) {
-          return historySessions.value
-        }
-        const incoming = Array.isArray(resp.data.items) ? resp.data.items : []
-        const base = isReset ? [] : historySessions.value
-        const byKey = new Map<string, BotHistorySessionDto>()
-        for (const item of base) {
-          const rk = resolveHistorySessionRoomKey(item)
-          if (rk) byKey.set(rk, item)
-        }
-        for (const item of incoming) {
-          const rk = resolveHistorySessionRoomKey(item)
-          if (rk) byKey.set(rk, item)
-        }
-        historySessions.value = Array.from(byKey.values())
-        historySessionsNextCursor.value = resp.data.nextCursor ?? null
+      ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Bot.loadHistorySessions')
+      if (gen !== historySessionsGen || historyBotId.value !== botId) {
         return historySessions.value
-      } catch (error) {
-        if (error instanceof SessionEpochStaleError || !ctx.platform.sessionEpoch.isCurrent(epoch)) {
-          return []
+      }
+      const incoming = Array.isArray(resp.data.items) ? resp.data.items : []
+      const base = isReset ? [] : historySessions.value
+      const byKey = new Map<string, BotHistorySessionDto>()
+      for (const item of base) {
+        const rk = resolveHistorySessionRoomKey(item)
+        if (rk) byKey.set(rk, item)
+      }
+      for (const item of incoming) {
+        const rk = resolveHistorySessionRoomKey(item)
+        if (rk) byKey.set(rk, item)
+      }
+      historySessions.value = Array.from(byKey.values())
+      historySessionsNextCursor.value = resp.data.nextCursor ?? null
+      return historySessions.value
+    } catch (error) {
+      if (error instanceof SessionEpochStaleError || !ctx.platform.sessionEpoch.isCurrent(epoch)) {
+        return []
+      }
+      if (gen === historySessionsGen && historyBotId.value === botId) {
+        const classified = classifyBotHistoryError(error)
+        historySessionsError.value = classified
+        if (classified.status === 403 || classified.status === 404) {
+          historySessions.value = []
+          historySessionsNextCursor.value = null
         }
-        if (gen === historySessionsGen && historyBotId.value === botId) {
-          const classified = classifyBotHistoryError(error)
-          historySessionsError.value = classified
-          if (classified.status === 403 || classified.status === 404) {
-            historySessions.value = []
-            historySessionsNextCursor.value = null
-          }
-        }
-        throw error
-      } finally {
-        if (gen === historySessionsGen && ctx.platform.sessionEpoch.isCurrent(epoch)) {
-          loadingHistorySessions.value = false
-        }
+      }
+      throw error
+    } finally {
+      if (gen === historySessionsGen && ctx.platform.sessionEpoch.isCurrent(epoch)) {
+        loadingHistorySessions.value = false
       }
     }
+  }
 
-    const loadHistoryTurns = async (
-      botId: string,
-      roomKey: string,
-      options: { cursor?: string; limit?: number; reset?: boolean } = {}
-    ): Promise<BotHistoryTurnDto[]> => {
-      const ctx = getV2CoreContext()
-      const epoch = ctx.platform.sessionEpoch.current
-      if (!ctx.platform.sessionEpoch.isCurrent(epoch)) return []
+  const loadHistoryTurns = async (
+    botId: string,
+    roomKey: string,
+    options: { cursor?: string; limit?: number; reset?: boolean } = {}
+  ): Promise<BotHistoryTurnDto[]> => {
+    const ctx = getV2CoreContext()
+    const epoch = ctx.platform.sessionEpoch.current
+    if (!ctx.platform.sessionEpoch.isCurrent(epoch)) return []
 
-      const isReset =
-        options.reset || historyBotId.value !== botId || selectedHistoryRoomKey.value !== roomKey || !options.cursor
-      const gen = ++historyTurnsGen
-      historyBotId.value = botId
-      selectedHistoryRoomKey.value = roomKey
-      if (isReset) {
-        historyTurns.value = []
-        historyTurnsNextCursor.value = null
-      }
-      loadingHistoryTurns.value = true
-      historyTurnsError.value = null
+    const isReset =
+      options.reset || historyBotId.value !== botId || selectedHistoryRoomKey.value !== roomKey || !options.cursor
+    const gen = ++historyTurnsGen
+    historyBotId.value = botId
+    selectedHistoryRoomKey.value = roomKey
+    if (isReset) {
+      historyTurns.value = []
+      historyTurnsNextCursor.value = null
+    }
+    loadingHistoryTurns.value = true
+    historyTurnsError.value = null
 
-      try {
-        const resp = await ctx.api.listBotHistoryTurns(
-          botId,
-          { roomKey, cursor: isReset ? undefined : options.cursor, limit: options.limit ?? 30 },
-          epoch
-        )
-        ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Bot.loadHistoryTurns')
-        if (gen !== historyTurnsGen || historyBotId.value !== botId || selectedHistoryRoomKey.value !== roomKey) {
-          return historyTurns.value
-        }
-        const incoming = Array.isArray(resp.data.items) ? resp.data.items : []
-        historyTurns.value = isReset ? incoming : [...historyTurns.value, ...incoming]
-        historyTurnsNextCursor.value = resp.data.nextCursor ?? null
+    try {
+      const resp = await ctx.api.listBotHistoryTurns(
+        botId,
+        { roomKey, cursor: isReset ? undefined : options.cursor, limit: options.limit ?? 30 },
+        epoch
+      )
+      ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Bot.loadHistoryTurns')
+      if (gen !== historyTurnsGen || historyBotId.value !== botId || selectedHistoryRoomKey.value !== roomKey) {
         return historyTurns.value
-      } catch (error) {
-        if (error instanceof SessionEpochStaleError || !ctx.platform.sessionEpoch.isCurrent(epoch)) {
-          return []
+      }
+      const incoming = Array.isArray(resp.data.items) ? resp.data.items : []
+      historyTurns.value = isReset ? incoming : [...historyTurns.value, ...incoming]
+      historyTurnsNextCursor.value = resp.data.nextCursor ?? null
+      return historyTurns.value
+    } catch (error) {
+      if (error instanceof SessionEpochStaleError || !ctx.platform.sessionEpoch.isCurrent(epoch)) {
+        return []
+      }
+      if (gen === historyTurnsGen && historyBotId.value === botId && selectedHistoryRoomKey.value === roomKey) {
+        const classified = classifyBotHistoryError(error)
+        historyTurnsError.value = classified
+        if (classified.status === 403 || classified.status === 404) {
+          historyTurns.value = []
+          historyTurnsNextCursor.value = null
         }
-        if (gen === historyTurnsGen && historyBotId.value === botId && selectedHistoryRoomKey.value === roomKey) {
-          const classified = classifyBotHistoryError(error)
-          historyTurnsError.value = classified
-          if (classified.status === 403 || classified.status === 404) {
-            historyTurns.value = []
-            historyTurnsNextCursor.value = null
-          }
-        }
-        throw error
-      } finally {
-        if (gen === historyTurnsGen && ctx.platform.sessionEpoch.isCurrent(epoch)) {
-          loadingHistoryTurns.value = false
-        }
+      }
+      throw error
+    } finally {
+      if (gen === historyTurnsGen && ctx.platform.sessionEpoch.isCurrent(epoch)) {
+        loadingHistoryTurns.value = false
+      }
+    }
+  }
+
+  // === 任务状态、群忙碌、权威 status 分批补查与手动刷新 ===
+
+  const ingestMessageDeliveries = (
+    roomId: string,
+    memberEpoch: string,
+    messageId: string,
+    deliveries: BotTaskViewDto[],
+    expectedEpoch?: number
+  ): void => {
+    const ctx = getV2CoreContext()
+    const epoch = expectedEpoch ?? ctx.platform.sessionEpoch.current
+    if (!ctx.platform.sessionEpoch.isCurrent(epoch) || !getCurrentAccountId()) return
+    if (!isMemberEpochAccepted(roomId, memberEpoch)) return
+
+    for (const item of deliveries) {
+      if (!item || typeof item !== 'object') continue
+      mergeTaskEntry(
+        roomId,
+        memberEpoch,
+        {
+          ...item,
+          messageId: item.messageId || messageId
+        },
+        { source: 'delivery' }
+      )
+    }
+  }
+
+  const hydrateRoomActiveRuns = (
+    roomId: string,
+    memberEpoch: string,
+    activeRuns: ActiveRunSummaryDto[],
+    expectedEpoch?: number
+  ): void => {
+    const ctx = getV2CoreContext()
+    const epoch = expectedEpoch ?? ctx.platform.sessionEpoch.current
+    if (!ctx.platform.sessionEpoch.isCurrent(epoch) || !getCurrentAccountId()) return
+    if (!isMemberEpochAccepted(roomId, memberEpoch)) return
+
+    const roomDone = doneVersionByRoom.get(roomId)
+    const existingRoomBusy = busyByRoom.value[roomId] ?? {}
+    const nextRoomBusy: Record<string, V2RoomBusyEntry> = {}
+
+    for (const run of activeRuns) {
+      if (!run?.messageId || !run?.targetBotId) continue
+      if (run.state !== 'BUSY') continue
+      const key = makeTaskKey(run.messageId, run.targetBotId)
+      const existingTask = tasksByRoom.value[roomId]?.[key]
+      if (existingTask && isBotTerminalState(existingTask.state)) {
+        continue
+      }
+      if (roomDone?.has(key) && !existingRoomBusy[key]) {
+        continue
+      }
+      const prevVersion = existingRoomBusy[key]?.version ?? '0'
+      nextRoomBusy[key] = {
+        roomId,
+        messageId: run.messageId,
+        targetBotId: run.targetBotId,
+        state: 'BUSY',
+        version: prevVersion,
+        memberEpoch
       }
     }
 
-    // === 任务状态、群忙碌、权威 status 分批补查与手动刷新 ===
-
-    const ingestMessageDeliveries = (
-      roomId: string,
-      memberEpoch: string,
-      messageId: string,
-      deliveries: BotTaskViewDto[],
-      expectedEpoch?: number
-    ): void => {
-      const ctx = getV2CoreContext()
-      const epoch = expectedEpoch ?? ctx.platform.sessionEpoch.current
-      if (!ctx.platform.sessionEpoch.isCurrent(epoch) || !getCurrentAccountId()) return
-      if (!isMemberEpochAccepted(roomId, memberEpoch)) return
-
-      for (const item of deliveries) {
-        if (!item || typeof item !== 'object') continue
-        mergeTaskEntry(
-          roomId,
-          memberEpoch,
-          {
-            ...item,
-            messageId: item.messageId || messageId
-          },
-          { source: 'delivery' }
-        )
+    if (Object.keys(nextRoomBusy).length === 0) {
+      if (busyByRoom.value[roomId]) {
+        const nextAll = { ...busyByRoom.value }
+        delete nextAll[roomId]
+        busyByRoom.value = nextAll
+      }
+    } else {
+      busyByRoom.value = {
+        ...busyByRoom.value,
+        [roomId]: nextRoomBusy
       }
     }
+  }
 
-    const hydrateRoomActiveRuns = (
-      roomId: string,
-      memberEpoch: string,
-      activeRuns: ActiveRunSummaryDto[],
-      expectedEpoch?: number
-    ): void => {
-      const ctx = getV2CoreContext()
-      const epoch = expectedEpoch ?? ctx.platform.sessionEpoch.current
-      if (!ctx.platform.sessionEpoch.isCurrent(epoch) || !getCurrentAccountId()) return
-      if (!isMemberEpochAccepted(roomId, memberEpoch)) return
-
-      const roomDone = doneVersionByRoom.get(roomId)
-      const existingRoomBusy = busyByRoom.value[roomId] ?? {}
-      const nextRoomBusy: Record<string, V2RoomBusyEntry> = {}
-
-      for (const run of activeRuns) {
-        if (!run?.messageId || !run?.targetBotId) continue
-        if (run.state !== 'BUSY') continue
-        const key = makeTaskKey(run.messageId, run.targetBotId)
-        const existingTask = tasksByRoom.value[roomId]?.[key]
-        if (existingTask && isBotTerminalState(existingTask.state)) {
-          continue
-        }
-        if (roomDone?.has(key) && !existingRoomBusy[key]) {
-          continue
-        }
-        const prevVersion = existingRoomBusy[key]?.version ?? '0'
-        nextRoomBusy[key] = {
-          roomId,
-          messageId: run.messageId,
-          targetBotId: run.targetBotId,
-          state: 'BUSY',
-          version: prevVersion,
-          memberEpoch
-        }
-      }
-
-      if (Object.keys(nextRoomBusy).length === 0) {
-        if (busyByRoom.value[roomId]) {
-          const nextAll = { ...busyByRoom.value }
-          delete nextAll[roomId]
-          busyByRoom.value = nextAll
-        }
-      } else {
-        busyByRoom.value = {
-          ...busyByRoom.value,
-          [roomId]: nextRoomBusy
+  const patchTaskUi = (roomId: string, key: string | null, patch: Partial<V2BotTaskEntry>) => {
+    if (!key) return
+    const roomTasks = tasksByRoom.value[roomId]
+    if (!roomTasks?.[key]) return
+    tasksByRoom.value = {
+      ...tasksByRoom.value,
+      [roomId]: {
+        ...roomTasks,
+        [key]: {
+          ...roomTasks[key],
+          ...patch
         }
       }
     }
+  }
 
-    const patchTaskUi = (roomId: string, key: string | null, patch: Partial<V2BotTaskEntry>) => {
-      if (!key) return
-      const roomTasks = tasksByRoom.value[roomId]
-      if (!roomTasks?.[key]) return
-      tasksByRoom.value = {
-        ...tasksByRoom.value,
-        [roomId]: {
-          ...roomTasks,
-          [key]: {
-            ...roomTasks[key],
-            ...patch
-          }
-        }
-      }
+  const ensureCompletedReplyLoaded = async (params: {
+    roomId: string
+    taskKey: string
+    memberEpoch: string
+    replyMessageId: string
+    epoch: number
+    accountId: string
+    capturedFence: number
+    mode: 'auto' | 'manual'
+  }): Promise<void> => {
+    const replyId = params.replyMessageId.trim()
+    if (!replyId) return
+
+    const ctx = getV2CoreContext()
+    const chatStore = useV2ChatStore()
+    const isScopeValid = (): boolean =>
+      ctx.platform.sessionEpoch.isCurrent(params.epoch) &&
+      getCurrentAccountId() === params.accountId &&
+      getRoomFenceGen(params.roomId) === params.capturedFence &&
+      chatStore.roomsById[params.roomId]?.memberEpoch === params.memberEpoch &&
+      isMemberEpochAccepted(params.roomId, params.memberEpoch) &&
+      (params.mode !== 'auto' || chatStore.activeRoomId === params.roomId)
+
+    if (!isScopeValid()) return
+
+    const hasReplyLocally = (): boolean =>
+      (chatStore.messagesByRoom[params.roomId] ?? []).some((m) => m.messageId === replyId)
+
+    if (hasReplyLocally()) return
+
+    const attemptKey = `${params.memberEpoch}::${replyId}`
+    let roomAttempts = attemptedReplyBackfillByRoom.get(params.roomId)
+    if (params.mode === 'auto' && roomAttempts?.has(attemptKey)) {
+      return
     }
+    if (!roomAttempts) {
+      roomAttempts = new Set<string>()
+      attemptedReplyBackfillByRoom.set(params.roomId, roomAttempts)
+    }
+    roomAttempts.add(attemptKey)
 
-    const ensureCompletedReplyLoaded = async (params: {
-      roomId: string
-      taskKey: string
-      memberEpoch: string
-      replyMessageId: string
-      epoch: number
-      accountId: string
-      capturedFence: number
-      mode: 'auto' | 'manual'
-    }): Promise<void> => {
-      const replyId = params.replyMessageId.trim()
-      if (!replyId) return
-
-      const ctx = getV2CoreContext()
-      const chatStore = useV2ChatStore()
-      const isScopeValid = (): boolean =>
-        ctx.platform.sessionEpoch.isCurrent(params.epoch) &&
-        getCurrentAccountId() === params.accountId &&
-        getRoomFenceGen(params.roomId) === params.capturedFence &&
-        chatStore.roomsById[params.roomId]?.memberEpoch === params.memberEpoch &&
-        isMemberEpochAccepted(params.roomId, params.memberEpoch) &&
-        (params.mode !== 'auto' || chatStore.activeRoomId === params.roomId)
-
-      if (!isScopeValid()) return
-
-      const hasReplyLocally = (): boolean =>
-        (chatStore.messagesByRoom[params.roomId] ?? []).some((m) => m.messageId === replyId)
-
-      if (hasReplyLocally()) return
-
-      const attemptKey = `${params.memberEpoch}::${replyId}`
-      let roomAttempts = attemptedReplyBackfillByRoom.get(params.roomId)
-      if (params.mode === 'auto' && roomAttempts?.has(attemptKey)) {
+    let loadFailed = false
+    try {
+      await chatStore.loadRoomMessagesPage(params.roomId, { limit: 50, expectedEpoch: params.epoch })
+    } catch (error) {
+      if (
+        error instanceof SessionEpochStaleError ||
+        !ctx.platform.sessionEpoch.isCurrent(params.epoch) ||
+        isRoomForbiddenError(error)
+      ) {
         return
       }
-      if (!roomAttempts) {
-        roomAttempts = new Set<string>()
-        attemptedReplyBackfillByRoom.set(params.roomId, roomAttempts)
-      }
-      roomAttempts.add(attemptKey)
+      loadFailed = true
+    }
 
-      let loadFailed = false
-      try {
-        await chatStore.loadRoomMessagesPage(params.roomId, { limit: 50, expectedEpoch: params.epoch })
-      } catch (error) {
-        if (
-          error instanceof SessionEpochStaleError ||
-          !ctx.platform.sessionEpoch.isCurrent(params.epoch) ||
-          isRoomForbiddenError(error)
-        ) {
-          return
-        }
-        loadFailed = true
-      }
+    if (!isScopeValid()) return
 
-      if (!isScopeValid()) return
-
-      if (hasReplyLocally()) {
-        const currentTask = tasksByRoom.value[params.roomId]?.[params.taskKey]
-        if (currentTask?.refreshNotice || params.mode === 'manual') {
-          patchTaskUi(params.roomId, params.taskKey, {
-            ...(currentTask?.refreshNotice ? { refreshNotice: null } : {}),
-            ...(params.mode === 'manual' ? { refreshing: false } : {})
-          })
-        }
-        return
-      }
-
-      if (loadFailed) {
+    if (hasReplyLocally()) {
+      const currentTask = tasksByRoom.value[params.roomId]?.[params.taskKey]
+      if (currentTask?.refreshNotice || params.mode === 'manual') {
         patchTaskUi(params.roomId, params.taskKey, {
-          ...(params.mode === 'manual' ? { refreshing: false } : {}),
-          refreshNotice: '拉取回复历史失败，请重新进入会话或重试刷新'
+          ...(currentTask?.refreshNotice ? { refreshNotice: null } : {}),
+          ...(params.mode === 'manual' ? { refreshing: false } : {})
         })
-        return
       }
+      return
+    }
 
+    if (loadFailed) {
       patchTaskUi(params.roomId, params.taskKey, {
         ...(params.mode === 'manual' ? { refreshing: false } : {}),
-        refreshNotice: '该回复已发布，请从本机历史或主人执行历史查看'
+        refreshNotice: '拉取回复历史失败，请重新进入会话或重试刷新'
       })
+      return
     }
 
-    const handleTaskUpdatedFrame = (payload: ChatTaskUpdatedFramePayload, epoch: number): void => {
-      const ctx = getV2CoreContext()
-      const accountId = getCurrentAccountId()
-      if (!ctx.platform.sessionEpoch.isCurrent(epoch) || !accountId) return
-      if (!payload?.roomId || !payload?.task?.targetBotId) return
-      const chatStore = useV2ChatStore()
-      const currentRoom = chatStore.roomsById[payload.roomId]
-      const frameEpoch = payload.memberEpoch || currentRoom?.memberEpoch
-      if (!isMemberEpochAccepted(payload.roomId, frameEpoch)) return
+    patchTaskUi(params.roomId, params.taskKey, {
+      ...(params.mode === 'manual' ? { refreshing: false } : {}),
+      refreshNotice: '该回复已发布，请从本机历史或主人执行历史查看'
+    })
+  }
 
-      if (
-        currentRoom &&
-        isValidMemberEpoch(payload.memberEpoch) &&
-        isValidMemberEpoch(currentRoom.memberEpoch) &&
-        parseSeqBigInt(payload.memberEpoch) > parseSeqBigInt(currentRoom.memberEpoch)
-      ) {
-        clearRoomState(payload.roomId, { nextMemberEpoch: payload.memberEpoch })
-      }
+  const handleTaskUpdatedFrame = (payload: ChatTaskUpdatedFramePayload, epoch: number): void => {
+    const ctx = getV2CoreContext()
+    const accountId = getCurrentAccountId()
+    if (!ctx.platform.sessionEpoch.isCurrent(epoch) || !accountId) return
+    if (!payload?.roomId || !payload?.task?.targetBotId) return
+    const chatStore = useV2ChatStore()
+    const currentRoom = chatStore.roomsById[payload.roomId]
+    const frameEpoch = payload.memberEpoch || currentRoom?.memberEpoch
+    if (!isMemberEpochAccepted(payload.roomId, frameEpoch)) return
 
-      const taskMessageId = payload.task.messageId || payload.messageId
-      const taskKey = makeTaskKey(taskMessageId, payload.task.targetBotId)
-      const prevState = tasksByRoom.value[payload.roomId]?.[taskKey]?.state
-      const capturedFence = getRoomFenceGen(payload.roomId)
-      const merged = mergeTaskEntry(
-        payload.roomId,
-        frameEpoch!,
-        {
-          ...payload.task,
-          messageId: taskMessageId
-        },
-        { source: 'ws' }
-      )
-      if (prevState !== 'FAILED' && merged?.state === 'FAILED' && !chatStore.roomsById[payload.roomId]?.muted) {
-        const room = chatStore.roomsById[payload.roomId]
-        const contactsStore = useV2ContactsStore()
-        let botName: string | null = null
-        if (room?.roomType === 'GROUP') {
-          const member = (chatStore.membersByRoom[payload.roomId] ?? []).find((m) => m.userId === merged.targetBotId)
-          if (member) {
-            botName = resolveRoomDisplayName(member.nicknameInRoom, member.user.displayName)
-          }
+    if (
+      currentRoom &&
+      isValidMemberEpoch(payload.memberEpoch) &&
+      isValidMemberEpoch(currentRoom.memberEpoch) &&
+      parseSeqBigInt(payload.memberEpoch) > parseSeqBigInt(currentRoom.memberEpoch)
+    ) {
+      clearRoomState(payload.roomId, { nextMemberEpoch: payload.memberEpoch })
+    }
+
+    const taskMessageId = payload.task.messageId || payload.messageId
+    const taskKey = makeTaskKey(taskMessageId, payload.task.targetBotId)
+    const prevState = tasksByRoom.value[payload.roomId]?.[taskKey]?.state
+    const capturedFence = getRoomFenceGen(payload.roomId)
+    const merged = mergeTaskEntry(
+      payload.roomId,
+      frameEpoch!,
+      {
+        ...payload.task,
+        messageId: taskMessageId
+      },
+      { source: 'ws' }
+    )
+    if (prevState !== 'FAILED' && merged?.state === 'FAILED' && !chatStore.roomsById[payload.roomId]?.muted) {
+      const room = chatStore.roomsById[payload.roomId]
+      const contactsStore = useV2ContactsStore()
+      let botName: string | null = null
+      if (room?.roomType === 'GROUP') {
+        const member = (chatStore.membersByRoom[payload.roomId] ?? []).find((m) => m.userId === merged.targetBotId)
+        if (member) {
+          botName = resolveRoomDisplayName(member.nicknameInRoom, member.user.displayName)
         }
-        if (!botName) {
-          const user = contactsStore.usersById[merged.targetBotId]
-          botName =
-            user?.displayName ||
-            user?.username ||
-            bots.value.find((b) => b.botId === merged.targetBotId)?.displayName ||
-            (room?.roomType === 'DIRECT' ? room.name : '') ||
-            merged.targetBotId
-        }
-        const title = room?.roomType === 'GROUP' ? `${room.name || room.roomId} · ${botName}` : botName
-        const summary = merged.failureSummary?.trim()
-        const body = summary ? `任务执行失败：${summary}` : '任务执行失败'
-        notifyBotTerminal({
-          roomId: payload.roomId,
-          title,
-          body
-        })
       }
-      if (merged?.state === 'COMPLETED' && merged.replyMessageId) {
+      if (!botName) {
+        const user = contactsStore.usersById[merged.targetBotId]
+        botName =
+          user?.displayName ||
+          user?.username ||
+          bots.value.find((b) => b.botId === merged.targetBotId)?.displayName ||
+          (room?.roomType === 'DIRECT' ? room.name : '') ||
+          merged.targetBotId
+      }
+      const title = room?.roomType === 'GROUP' ? `${room.name || room.roomId} · ${botName}` : botName
+      const summary = merged.failureSummary?.trim()
+      const body = summary ? `任务执行失败：${summary}` : '任务执行失败'
+      notifyBotTerminal({
+        roomId: payload.roomId,
+        title,
+        body
+      })
+    }
+    if (merged?.state === 'COMPLETED' && merged.replyMessageId) {
+      void ensureCompletedReplyLoaded({
+        roomId: payload.roomId,
+        taskKey: makeTaskKey(merged.messageId, merged.targetBotId),
+        memberEpoch: frameEpoch!,
+        replyMessageId: merged.replyMessageId,
+        epoch,
+        accountId,
+        capturedFence,
+        mode: 'auto'
+      })
+    }
+  }
+
+  const handleRunStatusFrame = (payload: ChatRunStatusFramePayload, epoch: number): void => {
+    const ctx = getV2CoreContext()
+    if (!ctx.platform.sessionEpoch.isCurrent(epoch) || !getCurrentAccountId()) return
+    if (!payload?.roomId || !payload?.messageId || !payload?.targetBotId) return
+    const chatStore = useV2ChatStore()
+    const currentRoom = chatStore.roomsById[payload.roomId]
+    const frameEpoch = payload.memberEpoch || currentRoom?.memberEpoch
+    if (!isMemberEpochAccepted(payload.roomId, frameEpoch)) return
+
+    if (
+      currentRoom &&
+      isValidMemberEpoch(payload.memberEpoch) &&
+      isValidMemberEpoch(currentRoom.memberEpoch) &&
+      parseSeqBigInt(payload.memberEpoch) > parseSeqBigInt(currentRoom.memberEpoch)
+    ) {
+      clearRoomState(payload.roomId, { nextMemberEpoch: payload.memberEpoch })
+    }
+
+    const key = makeTaskKey(payload.messageId, payload.targetBotId)
+    if (payload.state === 'DONE') {
+      removeBusyEntry(payload.roomId, key, payload.version || '1')
+      clearRunProgressEntry(payload.roomId, payload.messageId, payload.targetBotId)
+      return
+    }
+    if (payload.state === 'BUSY') {
+      const existingTask = tasksByRoom.value[payload.roomId]?.[key]
+      if (existingTask && isBotTerminalState(existingTask.state)) {
+        return
+      }
+      upsertBusyEntry(payload.roomId, frameEpoch!, payload.messageId, payload.targetBotId, payload.version || '0')
+    }
+  }
+
+  const syncStatusBatch = async (
+    roomId: string,
+    batchIds: string[],
+    scope: {
+      epoch: number
+      accountId: string
+      memberEpoch: string
+      capturedFence: number
+    }
+  ): Promise<{ entries: V2BotTaskEntry[]; validResponse: boolean }> => {
+    const ctx = getV2CoreContext()
+    const chatStore = useV2ChatStore()
+    const batchIdSet = new Set(batchIds)
+    const myReqSeq = ++statusRequestSeq
+
+    const preExistingNonTerminal = new Map<string, number>()
+    const roomTasksBefore = tasksByRoom.value[roomId] ?? {}
+    for (const [key, entry] of Object.entries(roomTasksBefore)) {
+      if (batchIdSet.has(entry.messageId) && !isBotTerminalState(entry.state)) {
+        preExistingNonTerminal.set(key, entry.localUpdateSeq)
+      }
+    }
+
+    const resp = await ctx.api.queryRoomBotTaskStatuses(roomId, batchIds, scope.epoch)
+    ctx.platform.sessionEpoch.assertCurrent(scope.epoch, 'v2Bot.syncRoomTaskStatuses')
+
+    if (
+      getCurrentAccountId() !== scope.accountId ||
+      getRoomFenceGen(roomId) !== scope.capturedFence ||
+      chatStore.roomsById[roomId]?.memberEpoch !== scope.memberEpoch ||
+      !isMemberEpochAccepted(roomId, scope.memberEpoch)
+    ) {
+      return { entries: [], validResponse: false }
+    }
+
+    if (
+      resp.status !== 200 ||
+      !resp.data ||
+      !Array.isArray(resp.data.items) ||
+      !resp.data.items.every(isValidServerTaskItem)
+    ) {
+      return { entries: [], validResponse: false }
+    }
+
+    let roomSeqMap = lastAppliedStatusSeqByRoom.get(roomId)
+    if (!roomSeqMap) {
+      roomSeqMap = new Map()
+      lastAppliedStatusSeqByRoom.set(roomId, roomSeqMap)
+    }
+    const freshBatchIds = new Set<string>()
+    for (const msgId of batchIds) {
+      const prevSeq = roomSeqMap.get(msgId) ?? 0
+      if (myReqSeq >= prevSeq) {
+        roomSeqMap.set(msgId, myReqSeq)
+        freshBatchIds.add(msgId)
+      }
+    }
+    if (freshBatchIds.size === 0) {
+      return { entries: [], validResponse: true }
+    }
+
+    const returnedKeys = new Set<string>()
+    const merged: V2BotTaskEntry[] = []
+    for (const item of resp.data.items) {
+      if (!freshBatchIds.has(item.messageId)) continue
+      const key = makeTaskKey(item.messageId, item.targetBotId)
+      returnedKeys.add(key)
+      const entry = mergeTaskEntry(roomId, scope.memberEpoch, item, { source: 'status' })
+      if (entry) {
+        merged.push(entry)
+      }
+    }
+
+    for (const [key, snapshotSeq] of preExistingNonTerminal.entries()) {
+      if (returnedKeys.has(key)) continue
+      const current = tasksByRoom.value[roomId]?.[key]
+      if (!current || !freshBatchIds.has(current.messageId) || isBotTerminalState(current.state)) continue
+      if (current.localUpdateSeq !== snapshotSeq) continue
+      removePrivateNonTerminalTask(roomId, key)
+    }
+
+    for (const entry of merged) {
+      if (entry.state === 'COMPLETED' && entry.replyMessageId) {
         void ensureCompletedReplyLoaded({
-          roomId: payload.roomId,
-          taskKey: makeTaskKey(merged.messageId, merged.targetBotId),
-          memberEpoch: frameEpoch!,
-          replyMessageId: merged.replyMessageId,
-          epoch,
-          accountId,
-          capturedFence,
+          roomId,
+          taskKey: makeTaskKey(entry.messageId, entry.targetBotId),
+          memberEpoch: scope.memberEpoch,
+          replyMessageId: entry.replyMessageId,
+          epoch: scope.epoch,
+          accountId: scope.accountId,
+          capturedFence: scope.capturedFence,
           mode: 'auto'
         })
       }
     }
 
-    const handleRunStatusFrame = (payload: ChatRunStatusFramePayload, epoch: number): void => {
-      const ctx = getV2CoreContext()
-      if (!ctx.platform.sessionEpoch.isCurrent(epoch) || !getCurrentAccountId()) return
-      if (!payload?.roomId || !payload?.messageId || !payload?.targetBotId) return
-      const chatStore = useV2ChatStore()
-      const currentRoom = chatStore.roomsById[payload.roomId]
-      const frameEpoch = payload.memberEpoch || currentRoom?.memberEpoch
-      if (!isMemberEpochAccepted(payload.roomId, frameEpoch)) return
+    return { entries: merged, validResponse: true }
+  }
 
-      if (
-        currentRoom &&
-        isValidMemberEpoch(payload.memberEpoch) &&
-        isValidMemberEpoch(currentRoom.memberEpoch) &&
-        parseSeqBigInt(payload.memberEpoch) > parseSeqBigInt(currentRoom.memberEpoch)
-      ) {
-        clearRoomState(payload.roomId, { nextMemberEpoch: payload.memberEpoch })
-      }
+  const syncRoomTaskStatuses = async (
+    roomId: string,
+    messageIds: string[],
+    expectedEpoch?: number
+  ): Promise<V2BotTaskEntry[]> => {
+    const ctx = getV2CoreContext()
+    const epoch = expectedEpoch ?? ctx.platform.sessionEpoch.current
+    const accountId = getCurrentAccountId()
+    if (!ctx.platform.sessionEpoch.isCurrent(epoch) || !accountId) return []
 
-      const key = makeTaskKey(payload.messageId, payload.targetBotId)
-      if (payload.state === 'DONE') {
-        removeBusyEntry(payload.roomId, key, payload.version || '1')
-        clearRunProgressEntry(payload.roomId, payload.messageId, payload.targetBotId)
-        return
-      }
-      if (payload.state === 'BUSY') {
-        const existingTask = tasksByRoom.value[payload.roomId]?.[key]
-        if (existingTask && isBotTerminalState(existingTask.state)) {
-          return
+    const chatStore = useV2ChatStore()
+    const room = chatStore.roomsById[roomId]
+    if (!room || !isValidMemberEpoch(room.memberEpoch)) return []
+    const memberEpoch = room.memberEpoch
+    if (!isMemberEpochAccepted(roomId, memberEpoch)) return []
+
+    const uniqueIds = Array.from(new Set(messageIds.map((id) => id.trim()).filter(Boolean)))
+    if (uniqueIds.length === 0) return []
+
+    const capturedFence = getRoomFenceGen(roomId)
+    const allMerged: V2BotTaskEntry[] = []
+
+    try {
+      for (let offset = 0; offset < uniqueIds.length; offset += BOT_STATUS_BATCH_LIMIT) {
+        if (
+          !ctx.platform.sessionEpoch.isCurrent(epoch) ||
+          getCurrentAccountId() !== accountId ||
+          getRoomFenceGen(roomId) !== capturedFence ||
+          chatStore.roomsById[roomId]?.memberEpoch !== memberEpoch
+        ) {
+          break
         }
-        upsertBusyEntry(payload.roomId, frameEpoch!, payload.messageId, payload.targetBotId, payload.version || '0')
+        const batch = uniqueIds.slice(offset, offset + BOT_STATUS_BATCH_LIMIT)
+        const { entries } = await syncStatusBatch(roomId, batch, {
+          epoch,
+          accountId,
+          memberEpoch,
+          capturedFence
+        })
+        allMerged.push(...entries)
       }
+      return allMerged
+    } catch (error) {
+      if (error instanceof SessionEpochStaleError || !ctx.platform.sessionEpoch.isCurrent(epoch)) {
+        return []
+      }
+      if (isRoomForbiddenError(error) && getRoomFenceGen(roomId) === capturedFence) {
+        await chatStore.evictRoomLocalState(roomId, epoch)
+        return []
+      }
+      throw error
+    }
+  }
+
+  const calibrateRoomPendingTasks = async (roomId: string, expectedEpoch?: number): Promise<V2BotTaskEntry[]> => {
+    const ctx = getV2CoreContext()
+    const epoch = expectedEpoch ?? ctx.platform.sessionEpoch.current
+    if (!ctx.platform.sessionEpoch.isCurrent(epoch) || !getCurrentAccountId()) return []
+
+    const roomTasks = tasksByRoom.value[roomId]
+    if (!roomTasks) return []
+    const pendingMessageIds = Array.from(
+      new Set(
+        Object.values(roomTasks)
+          .filter((t) => !isBotTerminalState(t.state))
+          .map((t) => t.messageId)
+      )
+    )
+    if (pendingMessageIds.length === 0) return []
+
+    const existing = inFlightPollByRoom.get(roomId)
+    if (existing) {
+      return await existing
     }
 
-    const syncStatusBatch = async (
-      roomId: string,
-      batchIds: string[],
-      scope: {
-        epoch: number
-        accountId: string
-        memberEpoch: string
-        capturedFence: number
+    const run = syncRoomTaskStatuses(roomId, pendingMessageIds, epoch).finally(() => {
+      if (inFlightPollByRoom.get(roomId) === run) {
+        inFlightPollByRoom.delete(roomId)
       }
-    ): Promise<{ entries: V2BotTaskEntry[]; validResponse: boolean }> => {
-      const ctx = getV2CoreContext()
-      const chatStore = useV2ChatStore()
-      const batchIdSet = new Set(batchIds)
-      const myReqSeq = ++statusRequestSeq
+    })
+    inFlightPollByRoom.set(roomId, run)
+    return await run
+  }
 
-      const preExistingNonTerminal = new Map<string, number>()
-      const roomTasksBefore = tasksByRoom.value[roomId] ?? {}
-      for (const [key, entry] of Object.entries(roomTasksBefore)) {
-        if (batchIdSet.has(entry.messageId) && !isBotTerminalState(entry.state)) {
-          preExistingNonTerminal.set(key, entry.localUpdateSeq)
-        }
-      }
+  const startRoomTaskPolling = (roomId: string | null) => {
+    if (!roomId) {
+      stopRoomTaskPolling()
+      return
+    }
+    if (pollingRoomId === roomId && pollingTimer !== null) {
+      return
+    }
+    stopRoomTaskPolling()
+    pollingRoomId = roomId
+    pollingTimer = setInterval(() => {
+      if (pollingRoomId !== roomId) return
+      void calibrateRoomPendingTasks(roomId).catch(() => {})
+    }, BOT_STATUS_POLL_INTERVAL_MS)
+  }
 
-      const resp = await ctx.api.queryRoomBotTaskStatuses(roomId, batchIds, scope.epoch)
-      ctx.platform.sessionEpoch.assertCurrent(scope.epoch, 'v2Bot.syncRoomTaskStatuses')
+  const calibrateActiveRoomTasks = async (expectedEpoch?: number): Promise<void> => {
+    const chatStore = useV2ChatStore()
+    const activeId = chatStore.activeRoomId
+    if (!activeId) return
+    await calibrateRoomPendingTasks(activeId, expectedEpoch).catch(() => {})
+  }
 
-      if (
-        getCurrentAccountId() !== scope.accountId ||
-        getRoomFenceGen(roomId) !== scope.capturedFence ||
-        chatStore.roomsById[roomId]?.memberEpoch !== scope.memberEpoch ||
-        !isMemberEpochAccepted(roomId, scope.memberEpoch)
-      ) {
-        return { entries: [], validResponse: false }
-      }
+  const refreshTaskRun = async (
+    roomId: string,
+    runId: string,
+    meta?: { messageId?: string; targetBotId?: string }
+  ): Promise<BotRunRefreshResponseDto | null> => {
+    const ctx = getV2CoreContext()
+    const epoch = ctx.platform.sessionEpoch.current
+    const accountId = getCurrentAccountId()
+    if (!ctx.platform.sessionEpoch.isCurrent(epoch) || !accountId) return null
 
-      if (
-        resp.status !== 200 ||
-        !resp.data ||
-        !Array.isArray(resp.data.items) ||
-        !resp.data.items.every(isValidServerTaskItem)
-      ) {
-        return { entries: [], validResponse: false }
-      }
+    const chatStore = useV2ChatStore()
+    const room = chatStore.roomsById[roomId]
+    if (!room || !isValidMemberEpoch(room.memberEpoch)) return null
+    const memberEpoch = room.memberEpoch
+    if (!isMemberEpochAccepted(roomId, memberEpoch)) return null
 
-      let roomSeqMap = lastAppliedStatusSeqByRoom.get(roomId)
-      if (!roomSeqMap) {
-        roomSeqMap = new Map()
-        lastAppliedStatusSeqByRoom.set(roomId, roomSeqMap)
+    const capturedFence = getRoomFenceGen(roomId)
+    const findTaskKey = (): string | null => {
+      const roomTasks = tasksByRoom.value[roomId] ?? {}
+      if (meta?.messageId && meta?.targetBotId) {
+        const directKey = makeTaskKey(meta.messageId, meta.targetBotId)
+        if (roomTasks[directKey]) return directKey
       }
-      const freshBatchIds = new Set<string>()
-      for (const msgId of batchIds) {
-        const prevSeq = roomSeqMap.get(msgId) ?? 0
-        if (myReqSeq >= prevSeq) {
-          roomSeqMap.set(msgId, myReqSeq)
-          freshBatchIds.add(msgId)
-        }
+      for (const [key, entry] of Object.entries(roomTasks)) {
+        if (entry.runId === runId) return key
       }
-      if (freshBatchIds.size === 0) {
-        return { entries: [], validResponse: true }
-      }
+      return null
+    }
 
-      const returnedKeys = new Set<string>()
-      const merged: V2BotTaskEntry[] = []
-      for (const item of resp.data.items) {
-        if (!freshBatchIds.has(item.messageId)) continue
-        const key = makeTaskKey(item.messageId, item.targetBotId)
-        returnedKeys.add(key)
-        const entry = mergeTaskEntry(roomId, scope.memberEpoch, item, { source: 'status' })
-        if (entry) {
-          merged.push(entry)
-        }
-      }
+    const isScopeStillValid = (): boolean =>
+      ctx.platform.sessionEpoch.isCurrent(epoch) &&
+      getCurrentAccountId() === accountId &&
+      getRoomFenceGen(roomId) === capturedFence &&
+      chatStore.roomsById[roomId]?.memberEpoch === memberEpoch &&
+      isMemberEpochAccepted(roomId, memberEpoch)
 
-      for (const [key, snapshotSeq] of preExistingNonTerminal.entries()) {
-        if (returnedKeys.has(key)) continue
-        const current = tasksByRoom.value[roomId]?.[key]
-        if (!current || !freshBatchIds.has(current.messageId) || isBotTerminalState(current.state)) continue
-        if (current.localUpdateSeq !== snapshotSeq) continue
-        removePrivateNonTerminalTask(roomId, key)
+    const initialKey = findTaskKey()
+    const initialTask = initialKey ? tasksByRoom.value[roomId]?.[initialKey] : undefined
+    patchTaskUi(roomId, initialKey, { refreshing: true, refreshNotice: null })
+
+    try {
+      const resp = await ctx.api.refreshRoomBotRun(roomId, runId, epoch)
+      ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Bot.refreshTaskRun')
+      if (!isScopeStillValid()) {
+        return null
       }
 
-      for (const entry of merged) {
-        if (entry.state === 'COMPLETED' && entry.replyMessageId) {
-          void ensureCompletedReplyLoaded({
+      const outcome = resp.data
+      const resolvedKey = findTaskKey()
+      const existing = resolvedKey ? tasksByRoom.value[roomId]?.[resolvedKey] : undefined
+      const targetMessageId = outcome.inReplyTo || existing?.messageId || meta?.messageId || null
+
+      let mergedAfterRefresh: V2BotTaskEntry | null = null
+      if (existing) {
+        const merged = mergeTaskEntry(
+          roomId,
+          memberEpoch,
+          {
+            deliveryId: existing.deliveryId,
+            messageId: outcome.inReplyTo || existing.messageId,
+            targetBotId: existing.targetBotId,
+            state: outcome.state,
+            version: existing.version,
+            runId: outcome.runId || existing.runId,
+            lastHeartbeatAt: existing.lastHeartbeatAt ?? null,
+            awaitingConfirmation:
+              outcome.terminal || isBotTerminalState(outcome.state) ? false : existing.awaitingConfirmation,
+            replyMessageId: outcome.replyMessageId ?? existing.replyMessageId ?? null,
+            failureCode: outcome.failureCode ?? existing.failureCode ?? null,
+            failureSummary: outcome.failureSummary ?? existing.failureSummary ?? null
+          },
+          { source: 'refresh' }
+        )
+        mergedAfterRefresh = merged
+
+        if (resolvedKey && merged?.state === 'COMPLETED' && merged.replyMessageId) {
+          await ensureCompletedReplyLoaded({
             roomId,
-            taskKey: makeTaskKey(entry.messageId, entry.targetBotId),
-            memberEpoch: scope.memberEpoch,
-            replyMessageId: entry.replyMessageId,
-            epoch: scope.epoch,
-            accountId: scope.accountId,
-            capturedFence: scope.capturedFence,
-            mode: 'auto'
+            taskKey: resolvedKey,
+            memberEpoch,
+            replyMessageId: merged.replyMessageId,
+            epoch,
+            accountId,
+            capturedFence,
+            mode: 'manual'
           })
+          if (!isScopeStillValid()) {
+            return null
+          }
         }
       }
 
-      return { entries: merged, validResponse: true }
-    }
+      patchTaskUi(roomId, resolvedKey, { refreshing: false })
 
-    const syncRoomTaskStatuses = async (
-      roomId: string,
-      messageIds: string[],
-      expectedEpoch?: number
-    ): Promise<V2BotTaskEntry[]> => {
-      const ctx = getV2CoreContext()
-      const epoch = expectedEpoch ?? ctx.platform.sessionEpoch.current
-      const accountId = getCurrentAccountId()
-      if (!ctx.platform.sessionEpoch.isCurrent(epoch) || !accountId) return []
-
-      const chatStore = useV2ChatStore()
-      const room = chatStore.roomsById[roomId]
-      if (!room || !isValidMemberEpoch(room.memberEpoch)) return []
-      const memberEpoch = room.memberEpoch
-      if (!isMemberEpochAccepted(roomId, memberEpoch)) return []
-
-      const uniqueIds = Array.from(new Set(messageIds.map((id) => id.trim()).filter(Boolean)))
-      if (uniqueIds.length === 0) return []
-
-      const capturedFence = getRoomFenceGen(roomId)
-      const allMerged: V2BotTaskEntry[] = []
-
-      try {
-        for (let offset = 0; offset < uniqueIds.length; offset += BOT_STATUS_BATCH_LIMIT) {
-          if (
-            !ctx.platform.sessionEpoch.isCurrent(epoch) ||
-            getCurrentAccountId() !== accountId ||
-            getRoomFenceGen(roomId) !== capturedFence ||
-            chatStore.roomsById[roomId]?.memberEpoch !== memberEpoch
-          ) {
-            break
-          }
-          const batch = uniqueIds.slice(offset, offset + BOT_STATUS_BATCH_LIMIT)
-          const { entries } = await syncStatusBatch(roomId, batch, {
+      const stillNonTerminal =
+        !outcome.terminal &&
+        !isBotTerminalState(outcome.state) &&
+        (!mergedAfterRefresh || !isBotTerminalState(mergedAfterRefresh.state))
+      if (stillNonTerminal && targetMessageId && isScopeStillValid()) {
+        try {
+          const { validResponse } = await syncStatusBatch(roomId, [targetMessageId], {
             epoch,
             accountId,
             memberEpoch,
             capturedFence
           })
-          allMerged.push(...entries)
+          if (!validResponse && isScopeStillValid()) {
+            patchTaskUi(roomId, findTaskKey(), {
+              statusUnconfirmed: true,
+              refreshNotice: '状态暂无法确认，可重试刷新'
+            })
+          }
+        } catch (followErr) {
+          if (followErr instanceof SessionEpochStaleError || !isScopeStillValid()) {
+            return outcome
+          }
+          if (isRoomForbiddenError(followErr)) {
+            await chatStore.evictRoomLocalState(roomId, epoch)
+            return null
+          }
+          patchTaskUi(roomId, findTaskKey(), {
+            statusUnconfirmed: true,
+            refreshNotice: '状态暂无法确认，可重试刷新'
+          })
         }
-        return allMerged
-      } catch (error) {
-        if (error instanceof SessionEpochStaleError || !ctx.platform.sessionEpoch.isCurrent(epoch)) {
-          return []
-        }
-        if (isRoomForbiddenError(error) && getRoomFenceGen(roomId) === capturedFence) {
-          await chatStore.evictRoomLocalState(roomId, epoch)
-          return []
-        }
-        throw error
-      }
-    }
-
-    const calibrateRoomPendingTasks = async (roomId: string, expectedEpoch?: number): Promise<V2BotTaskEntry[]> => {
-      const ctx = getV2CoreContext()
-      const epoch = expectedEpoch ?? ctx.platform.sessionEpoch.current
-      if (!ctx.platform.sessionEpoch.isCurrent(epoch) || !getCurrentAccountId()) return []
-
-      const roomTasks = tasksByRoom.value[roomId]
-      if (!roomTasks) return []
-      const pendingMessageIds = Array.from(
-        new Set(
-          Object.values(roomTasks)
-            .filter((t) => !isBotTerminalState(t.state))
-            .map((t) => t.messageId)
-        )
-      )
-      if (pendingMessageIds.length === 0) return []
-
-      const existing = inFlightPollByRoom.get(roomId)
-      if (existing) {
-        return await existing
       }
 
-      const run = syncRoomTaskStatuses(roomId, pendingMessageIds, epoch).finally(() => {
-        if (inFlightPollByRoom.get(roomId) === run) {
-          inFlightPollByRoom.delete(roomId)
-        }
-      })
-      inFlightPollByRoom.set(roomId, run)
-      return await run
-    }
-
-    const startRoomTaskPolling = (roomId: string | null) => {
-      if (!roomId) {
-        stopRoomTaskPolling()
-        return
+      return outcome
+    } catch (error) {
+      if (error instanceof SessionEpochStaleError || !ctx.platform.sessionEpoch.isCurrent(epoch)) {
+        return null
       }
-      if (pollingRoomId === roomId && pollingTimer !== null) {
-        return
+      if (!isScopeStillValid()) {
+        return null
       }
-      stopRoomTaskPolling()
-      pollingRoomId = roomId
-      pollingTimer = setInterval(() => {
-        if (pollingRoomId !== roomId) return
-        void calibrateRoomPendingTasks(roomId).catch(() => {})
-      }, BOT_STATUS_POLL_INTERVAL_MS)
-    }
-
-    const calibrateActiveRoomTasks = async (expectedEpoch?: number): Promise<void> => {
-      const chatStore = useV2ChatStore()
-      const activeId = chatStore.activeRoomId
-      if (!activeId) return
-      await calibrateRoomPendingTasks(activeId, expectedEpoch).catch(() => {})
-    }
-
-    const refreshTaskRun = async (
-      roomId: string,
-      runId: string,
-      meta?: { messageId?: string; targetBotId?: string }
-    ): Promise<BotRunRefreshResponseDto | null> => {
-      const ctx = getV2CoreContext()
-      const epoch = ctx.platform.sessionEpoch.current
-      const accountId = getCurrentAccountId()
-      if (!ctx.platform.sessionEpoch.isCurrent(epoch) || !accountId) return null
-
-      const chatStore = useV2ChatStore()
-      const room = chatStore.roomsById[roomId]
-      if (!room || !isValidMemberEpoch(room.memberEpoch)) return null
-      const memberEpoch = room.memberEpoch
-      if (!isMemberEpochAccepted(roomId, memberEpoch)) return null
-
-      const capturedFence = getRoomFenceGen(roomId)
-      const findTaskKey = (): string | null => {
-        const roomTasks = tasksByRoom.value[roomId] ?? {}
-        if (meta?.messageId && meta?.targetBotId) {
-          const directKey = makeTaskKey(meta.messageId, meta.targetBotId)
-          if (roomTasks[directKey]) return directKey
-        }
-        for (const [key, entry] of Object.entries(roomTasks)) {
-          if (entry.runId === runId) return key
-        }
+      if (isRoomForbiddenError(error)) {
+        await chatStore.evictRoomLocalState(roomId, epoch)
         return null
       }
 
-      const isScopeStillValid = (): boolean =>
-        ctx.platform.sessionEpoch.isCurrent(epoch) &&
-        getCurrentAccountId() === accountId &&
-        getRoomFenceGen(roomId) === capturedFence &&
-        chatStore.roomsById[roomId]?.memberEpoch === memberEpoch &&
-        isMemberEpochAccepted(roomId, memberEpoch)
-
-      const initialKey = findTaskKey()
-      const initialTask = initialKey ? tasksByRoom.value[roomId]?.[initialKey] : undefined
-      patchTaskUi(roomId, initialKey, { refreshing: true, refreshNotice: null })
-
-      try {
-        const resp = await ctx.api.refreshRoomBotRun(roomId, runId, epoch)
-        ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Bot.refreshTaskRun')
-        if (!isScopeStillValid()) {
-          return null
+      const resolvedKey = findTaskKey()
+      const isRunNotFound = error instanceof V2HttpError && error.status === 404 && error.code === 'RUN_NOT_FOUND'
+      if (isRunNotFound) {
+        const targetKey =
+          resolvedKey ?? (meta?.messageId && meta?.targetBotId ? makeTaskKey(meta.messageId, meta.targetBotId) : null)
+        if (targetKey) {
+          removeBusyEntry(roomId, targetKey)
         }
+        patchTaskUi(roomId, resolvedKey, {
+          refreshing: false,
+          temporarilyPaused: true,
+          refreshNotice: null
+        })
 
-        const outcome = resp.data
-        const resolvedKey = findTaskKey()
-        const existing = resolvedKey ? tasksByRoom.value[roomId]?.[resolvedKey] : undefined
-        const targetMessageId = outcome.inReplyTo || existing?.messageId || meta?.messageId || null
-
-        let mergedAfterRefresh: V2BotTaskEntry | null = null
-        if (existing) {
-          const merged = mergeTaskEntry(
-            roomId,
-            memberEpoch,
-            {
-              deliveryId: existing.deliveryId,
-              messageId: outcome.inReplyTo || existing.messageId,
-              targetBotId: existing.targetBotId,
-              state: outcome.state,
-              version: existing.version,
-              runId: outcome.runId || existing.runId,
-              lastHeartbeatAt: existing.lastHeartbeatAt ?? null,
-              awaitingConfirmation:
-                outcome.terminal || isBotTerminalState(outcome.state) ? false : existing.awaitingConfirmation,
-              replyMessageId: outcome.replyMessageId ?? existing.replyMessageId ?? null,
-              failureCode: outcome.failureCode ?? existing.failureCode ?? null,
-              failureSummary: outcome.failureSummary ?? existing.failureSummary ?? null
-            },
-            { source: 'refresh' }
-          )
-          mergedAfterRefresh = merged
-
-          if (resolvedKey && merged?.state === 'COMPLETED' && merged.replyMessageId) {
-            await ensureCompletedReplyLoaded({
-              roomId,
-              taskKey: resolvedKey,
-              memberEpoch,
-              replyMessageId: merged.replyMessageId,
-              epoch,
-              accountId,
-              capturedFence,
-              mode: 'manual'
-            })
-            if (!isScopeStillValid()) {
-              return null
-            }
-          }
-        }
-
-        patchTaskUi(roomId, resolvedKey, { refreshing: false })
-
-        const stillNonTerminal =
-          !outcome.terminal &&
-          !isBotTerminalState(outcome.state) &&
-          (!mergedAfterRefresh || !isBotTerminalState(mergedAfterRefresh.state))
-        if (stillNonTerminal && targetMessageId && isScopeStillValid()) {
+        const targetMessageId =
+          (resolvedKey ? tasksByRoom.value[roomId]?.[resolvedKey]?.messageId : null) ??
+          initialTask?.messageId ??
+          meta?.messageId ??
+          null
+        if (targetMessageId) {
           try {
             const { validResponse } = await syncStatusBatch(roomId, [targetMessageId], {
               epoch,
@@ -2138,303 +2185,234 @@ export const useV2BotStore = defineStore(
             })
             if (!validResponse && isScopeStillValid()) {
               patchTaskUi(roomId, findTaskKey(), {
+                temporarilyPaused: false,
                 statusUnconfirmed: true,
                 refreshNotice: '状态暂无法确认，可重试刷新'
               })
             }
           } catch (followErr) {
             if (followErr instanceof SessionEpochStaleError || !isScopeStillValid()) {
-              return outcome
+              return null
             }
             if (isRoomForbiddenError(followErr)) {
               await chatStore.evictRoomLocalState(roomId, epoch)
               return null
             }
             patchTaskUi(roomId, findTaskKey(), {
-              statusUnconfirmed: true,
-              refreshNotice: '状态暂无法确认，可重试刷新'
-            })
-          }
-        }
-
-        return outcome
-      } catch (error) {
-        if (error instanceof SessionEpochStaleError || !ctx.platform.sessionEpoch.isCurrent(epoch)) {
-          return null
-        }
-        if (!isScopeStillValid()) {
-          return null
-        }
-        if (isRoomForbiddenError(error)) {
-          await chatStore.evictRoomLocalState(roomId, epoch)
-          return null
-        }
-
-        const resolvedKey = findTaskKey()
-        const isRunNotFound = error instanceof V2HttpError && error.status === 404 && error.code === 'RUN_NOT_FOUND'
-        if (isRunNotFound) {
-          const targetKey =
-            resolvedKey ?? (meta?.messageId && meta?.targetBotId ? makeTaskKey(meta.messageId, meta.targetBotId) : null)
-          if (targetKey) {
-            removeBusyEntry(roomId, targetKey)
-          }
-          patchTaskUi(roomId, resolvedKey, {
-            refreshing: false,
-            temporarilyPaused: true,
-            refreshNotice: null
-          })
-
-          const targetMessageId =
-            (resolvedKey ? tasksByRoom.value[roomId]?.[resolvedKey]?.messageId : null) ??
-            initialTask?.messageId ??
-            meta?.messageId ??
-            null
-          if (targetMessageId) {
-            try {
-              const { validResponse } = await syncStatusBatch(roomId, [targetMessageId], {
-                epoch,
-                accountId,
-                memberEpoch,
-                capturedFence
-              })
-              if (!validResponse && isScopeStillValid()) {
-                patchTaskUi(roomId, findTaskKey(), {
-                  temporarilyPaused: false,
-                  statusUnconfirmed: true,
-                  refreshNotice: '状态暂无法确认，可重试刷新'
-                })
-              }
-            } catch (followErr) {
-              if (followErr instanceof SessionEpochStaleError || !isScopeStillValid()) {
-                return null
-              }
-              if (isRoomForbiddenError(followErr)) {
-                await chatStore.evictRoomLocalState(roomId, epoch)
-                return null
-              }
-              patchTaskUi(roomId, findTaskKey(), {
-                temporarilyPaused: false,
-                statusUnconfirmed: true,
-                refreshNotice: '状态暂无法确认，可重试刷新'
-              })
-            }
-          } else {
-            patchTaskUi(roomId, resolvedKey, {
               temporarilyPaused: false,
               statusUnconfirmed: true,
               refreshNotice: '状态暂无法确认，可重试刷新'
             })
           }
-          throw error
+        } else {
+          patchTaskUi(roomId, resolvedKey, {
+            temporarilyPaused: false,
+            statusUnconfirmed: true,
+            refreshNotice: '状态暂无法确认，可重试刷新'
+          })
         }
-
-        const isOther404 = error instanceof V2HttpError && error.status === 404
-        patchTaskUi(roomId, resolvedKey, {
-          refreshing: false,
-          ...(isOther404 ? { statusUnconfirmed: true } : {}),
-          refreshNotice: isOther404 ? '状态暂无法确认，可重试刷新' : formatBotRefreshError(error)
-        })
         throw error
       }
+
+      const isOther404 = error instanceof V2HttpError && error.status === 404
+      patchTaskUi(roomId, resolvedKey, {
+        refreshing: false,
+        ...(isOther404 ? { statusUnconfirmed: true } : {}),
+        refreshNotice: isOther404 ? '状态暂无法确认，可重试刷新' : formatBotRefreshError(error)
+      })
+      throw error
     }
+  }
 
-    const cancelBotTask = async (
-      roomId: string,
-      messageId: string,
-      botId: string
-    ): Promise<CancelBotTaskResponseDto> => {
-      const ctx = getV2CoreContext()
-      const epoch = ctx.platform.sessionEpoch.current
-      const capturedFence = getRoomFenceGen(roomId)
-      const resp = await ctx.api.cancelRoomBotTask(roomId, messageId, botId, epoch)
-      ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Bot.cancelBotTask')
-      if (getRoomFenceGen(roomId) !== capturedFence) {
-        return resp.data
-      }
-
-      const key = makeTaskKey(messageId, botId)
-      const doneVersion = String(resp.data.stateVersion || '1')
-      clearRunProgressEntry(roomId, messageId, botId)
-      removeBusyEntry(roomId, key, doneVersion)
-
-      const existing = tasksByRoom.value[roomId]?.[key]
-      if (existing) {
-        const nextState = resp.data.state || 'CANCELLED'
-        const nextVersion =
-          resp.data.stateVersion !== undefined && resp.data.stateVersion !== null
-            ? String(resp.data.stateVersion)
-            : existing.version
-        mergeTaskEntry(
-          roomId,
-          existing.memberEpoch,
-          {
-            ...existing,
-            state: nextState,
-            version: nextVersion
-          },
-          { source: 'status' }
-        )
-      }
-
+  const cancelBotTask = async (roomId: string, messageId: string, botId: string): Promise<CancelBotTaskResponseDto> => {
+    const ctx = getV2CoreContext()
+    const epoch = ctx.platform.sessionEpoch.current
+    const capturedFence = getRoomFenceGen(roomId)
+    const resp = await ctx.api.cancelRoomBotTask(roomId, messageId, botId, epoch)
+    ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Bot.cancelBotTask')
+    if (getRoomFenceGen(roomId) !== capturedFence) {
       return resp.data
     }
 
-    const getTasksByMessageForRoom = (roomId: string | null): Record<string, V2BotTaskEntry[]> => {
-      if (!roomId) return {}
-      const roomTasks = tasksByRoom.value[roomId]
-      if (!roomTasks) return {}
-      const grouped: Record<string, V2BotTaskEntry[]> = {}
-      for (const task of Object.values(roomTasks)) {
-        const list = grouped[task.messageId] ?? []
-        list.push(task)
-        grouped[task.messageId] = list
-      }
-      for (const list of Object.values(grouped)) {
-        list.sort((a, b) => a.targetBotId.localeCompare(b.targetBotId))
-      }
-      return grouped
-    }
+    const key = makeTaskKey(messageId, botId)
+    const doneVersion = String(resp.data.stateVersion || '1')
+    clearRunProgressEntry(roomId, messageId, botId)
+    removeBusyEntry(roomId, key, doneVersion)
 
-    const getBusyRunsForRoom = (roomId: string | null): V2RoomBusyEntry[] => {
-      if (!roomId) return []
-      const roomBusy = busyByRoom.value[roomId]
-      if (!roomBusy) return []
-      return Object.values(roomBusy).sort((a, b) => a.targetBotId.localeCompare(b.targetBotId))
-    }
-
-    const getRunProgressForRoom = (roomId: string | null): V2RunProgressEntry[] => {
-      if (!roomId) return []
-      const roomEntries = runProgressByRoom.value[roomId]
-      if (!roomEntries) return []
-      return Object.values(roomEntries).sort(
-        (a, b) => a.firstSeenOrder - b.firstSeenOrder || a.key.localeCompare(b.key)
+    const existing = tasksByRoom.value[roomId]?.[key]
+    if (existing) {
+      const nextState = resp.data.state || 'CANCELLED'
+      const nextVersion =
+        resp.data.stateVersion !== undefined && resp.data.stateVersion !== null
+          ? String(resp.data.stateVersion)
+          : existing.version
+      mergeTaskEntry(
+        roomId,
+        existing.memberEpoch,
+        {
+          ...existing,
+          state: nextState,
+          version: nextVersion
+        },
+        { source: 'status' }
       )
     }
 
-    const reset = () => {
-      stopRoomTaskPolling()
-      hostsOpGen += 1
-      botsOpGen += 1
-      historySessionsGen += 1
-      historyTurnsGen += 1
-      statusRequestSeq += 1
-      progressOrderSeq = 0
-      modelsReqGenByKey.clear()
-      roomFenceGenByRoom.clear()
-      minAcceptedMemberEpochByRoom.clear()
-      doneVersionByRoom.clear()
-      lastAppliedStatusSeqByRoom.clear()
-      attemptedReplyBackfillByRoom.clear()
-      inFlightPollByRoom.clear()
+    return resp.data
+  }
 
-      hosts.value = []
-      hostsLoaded.value = false
-      loadingHosts.value = false
-      hostsError.value = null
-      selectedHostId.value = null
-      scanningHostIds.value = {}
-      lastIssuedHostSecret.value = null
-
-      bots.value = []
-      botsLoaded.value = false
-      loadingBots.value = false
-      botsError.value = null
-
-      modelsCacheByHostFramework.value = {}
-      loadingModelsByKey.value = {}
-      modelsErrorByKey.value = {}
-
-      clearHistory()
-      clearBotAccess()
-
-      tasksByRoom.value = {}
-      busyByRoom.value = {}
-      runProgressByRoom.value = {}
+  const getTasksByMessageForRoom = (roomId: string | null): Record<string, V2BotTaskEntry[]> => {
+    if (!roomId) return {}
+    const roomTasks = tasksByRoom.value[roomId]
+    if (!roomTasks) return {}
+    const grouped: Record<string, V2BotTaskEntry[]> = {}
+    for (const task of Object.values(roomTasks)) {
+      const list = grouped[task.messageId] ?? []
+      list.push(task)
+      grouped[task.messageId] = list
     }
-
-    registerV2EpochResetHandler(reset)
-
-    return {
-      hosts,
-      hostsLoaded,
-      loadingHosts,
-      hostsError,
-      selectedHostId,
-      selectedHost,
-      scanningHostIds,
-      lastIssuedHostSecret,
-      bots,
-      botsLoaded,
-      loadingBots,
-      botsError,
-      botsByHostId,
-      selectedHostBots,
-      enabledBots,
-      ownedBotIds,
-      allOwnedBotIds,
-      modelsCacheByHostFramework,
-      loadingModelsByKey,
-      modelsErrorByKey,
-      historyBotId,
-      historySessions,
-      historySessionsNextCursor,
-      loadingHistorySessions,
-      historySessionsError,
-      selectedHistoryRoomKey,
-      historyTurns,
-      historyTurnsNextCursor,
-      loadingHistoryTurns,
-      historyTurnsError,
-      accessBotId,
-      botAccess,
-      loadingBotAccess,
-      botAccessError,
-      revokingAccessKeys,
-      tasksByRoom,
-      busyByRoom,
-      runProgressByRoom,
-      selectHost,
-      loadHosts,
-      createHost,
-      updateHost,
-      deleteHost,
-      rotateHostSecret,
-      scanHost,
-      loadFrameworkModels,
-      clearIssuedHostSecret,
-      loadBots,
-      loadHostsAndBots,
-      createBot,
-      updateBot,
-      updateBotSharePolicy,
-      loadBotAccess,
-      removeBotFromGroup,
-      removeBotFriend,
-      clearBotAccess,
-      toggleBotEnabled,
-      deleteBot,
-      loadHistorySessions,
-      loadHistoryTurns,
-      clearHistory,
-      clearRoomState,
-      ingestMessageDeliveries,
-      hydrateRoomActiveRuns,
-      handleTaskUpdatedFrame,
-      handleRunStatusFrame,
-      handleRunProgressFrame,
-      clearAllRunProgress,
-      syncRoomTaskStatuses,
-      calibrateRoomPendingTasks,
-      calibrateActiveRoomTasks,
-      startRoomTaskPolling,
-      stopRoomTaskPolling,
-      refreshTaskRun,
-      cancelBotTask,
-      getTasksByMessageForRoom,
-      getBusyRunsForRoom,
-      getRunProgressForRoom,
-      reset
+    for (const list of Object.values(grouped)) {
+      list.sort((a, b) => a.targetBotId.localeCompare(b.targetBotId))
     }
-  },
-  V2_STORE_OPTIONS
-)
+    return grouped
+  }
+
+  const getBusyRunsForRoom = (roomId: string | null): V2RoomBusyEntry[] => {
+    if (!roomId) return []
+    const roomBusy = busyByRoom.value[roomId]
+    if (!roomBusy) return []
+    return Object.values(roomBusy).sort((a, b) => a.targetBotId.localeCompare(b.targetBotId))
+  }
+
+  const getRunProgressForRoom = (roomId: string | null): V2RunProgressEntry[] => {
+    if (!roomId) return []
+    const roomEntries = runProgressByRoom.value[roomId]
+    if (!roomEntries) return []
+    return Object.values(roomEntries).sort((a, b) => a.firstSeenOrder - b.firstSeenOrder || a.key.localeCompare(b.key))
+  }
+
+  const reset = () => {
+    stopRoomTaskPolling()
+    hostsOpGen += 1
+    botsOpGen += 1
+    historySessionsGen += 1
+    historyTurnsGen += 1
+    statusRequestSeq += 1
+    progressOrderSeq = 0
+    modelsReqGenByKey.clear()
+    roomFenceGenByRoom.clear()
+    minAcceptedMemberEpochByRoom.clear()
+    doneVersionByRoom.clear()
+    lastAppliedStatusSeqByRoom.clear()
+    attemptedReplyBackfillByRoom.clear()
+    inFlightPollByRoom.clear()
+
+    hosts.value = []
+    hostsLoaded.value = false
+    loadingHosts.value = false
+    hostsError.value = null
+    selectedHostId.value = null
+    scanningHostIds.value = {}
+    lastIssuedHostSecret.value = null
+
+    bots.value = []
+    botsLoaded.value = false
+    loadingBots.value = false
+    botsError.value = null
+
+    modelsCacheByHostFramework.value = {}
+    loadingModelsByKey.value = {}
+    modelsErrorByKey.value = {}
+
+    clearHistory()
+    clearBotAccess()
+
+    tasksByRoom.value = {}
+    busyByRoom.value = {}
+    runProgressByRoom.value = {}
+  }
+
+  registerV2EpochResetHandler(reset)
+
+  return {
+    hosts,
+    hostsLoaded,
+    loadingHosts,
+    hostsError,
+    selectedHostId,
+    selectedHost,
+    scanningHostIds,
+    lastIssuedHostSecret,
+    bots,
+    botsLoaded,
+    loadingBots,
+    botsError,
+    botsByHostId,
+    selectedHostBots,
+    enabledBots,
+    ownedBotIds,
+    allOwnedBotIds,
+    modelsCacheByHostFramework,
+    loadingModelsByKey,
+    modelsErrorByKey,
+    historyBotId,
+    historySessions,
+    historySessionsNextCursor,
+    loadingHistorySessions,
+    historySessionsError,
+    selectedHistoryRoomKey,
+    historyTurns,
+    historyTurnsNextCursor,
+    loadingHistoryTurns,
+    historyTurnsError,
+    accessBotId,
+    botAccess,
+    loadingBotAccess,
+    botAccessError,
+    revokingAccessKeys,
+    tasksByRoom,
+    busyByRoom,
+    runProgressByRoom,
+    selectHost,
+    loadHosts,
+    createHost,
+    updateHost,
+    deleteHost,
+    rotateHostSecret,
+    scanHost,
+    loadFrameworkModels,
+    clearIssuedHostSecret,
+    loadBots,
+    loadHostsAndBots,
+    createBot,
+    updateBot,
+    updateBotSharePolicy,
+    loadBotAccess,
+    removeBotFromGroup,
+    removeBotFriend,
+    clearBotAccess,
+    toggleBotEnabled,
+    deleteBot,
+    loadHistorySessions,
+    loadHistoryTurns,
+    clearHistory,
+    clearRoomState,
+    ingestMessageDeliveries,
+    hydrateRoomActiveRuns,
+    handleTaskUpdatedFrame,
+    handleRunStatusFrame,
+    handleRunProgressFrame,
+    clearAllRunProgress,
+    syncRoomTaskStatuses,
+    calibrateRoomPendingTasks,
+    calibrateActiveRoomTasks,
+    startRoomTaskPolling,
+    stopRoomTaskPolling,
+    refreshTaskRun,
+    cancelBotTask,
+    getTasksByMessageForRoom,
+    getBusyRunsForRoom,
+    getRunProgressForRoom,
+    reset
+  }
+})

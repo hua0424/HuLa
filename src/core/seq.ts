@@ -131,6 +131,38 @@ export function generateClientMessageId(): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
 }
 
+function isSameLocalMessageRecord(a: LocalMessageRecord, b: LocalMessageRecord): boolean {
+  return (
+    a === b ||
+    (a.roomId === b.roomId &&
+      a.messageId === b.messageId &&
+      a.seq === b.seq &&
+      a.senderId === b.senderId &&
+      a.senderType === b.senderType &&
+      a.kind === b.kind &&
+      a.bodyJson === b.bodyJson &&
+      a.mentionsJson === b.mentionsJson &&
+      a.inReplyTo === b.inReplyTo &&
+      a.clientMessageId === b.clientMessageId &&
+      a.committedAt === b.committedAt)
+  )
+}
+
+function isSameLocalOutboxRecord(a: LocalOutboxRecord, b: LocalOutboxRecord): boolean {
+  return (
+    a === b ||
+    (a.roomId === b.roomId &&
+      a.clientMessageId === b.clientMessageId &&
+      a.kind === b.kind &&
+      a.bodyJson === b.bodyJson &&
+      a.mentionsJson === b.mentionsJson &&
+      a.inReplyTo === b.inReplyTo &&
+      a.createdAt === b.createdAt &&
+      a.status === b.status &&
+      a.errorCode === b.errorCode)
+  )
+}
+
 /**
  * 统一消息归并与去重核心：
  * - 严格以 `(roomId, messageId)` 去重
@@ -149,12 +181,15 @@ export function mergeRoomMessages(
     const key = `${item.roomId}::${item.messageId}`
     const prev = byKey.get(key)
     if (prev) {
-      byKey.set(key, {
+      const merged: LocalMessageRecord = {
         ...prev,
         ...item,
         // 若此前已记录原发送人的 clientMessageId，后续缺少该字段的同步不擦除
         clientMessageId: item.clientMessageId ?? prev.clientMessageId
-      })
+      }
+      if (!isSameLocalMessageRecord(prev, merged)) {
+        byKey.set(key, merged)
+      }
     } else {
       byKey.set(key, item)
     }
@@ -206,6 +241,37 @@ function safeParseJson<T>(raw: string | null, fallback: T): T {
   }
 }
 
+interface CachedCommittedTimelineEntry {
+  record: LocalMessageRecord
+  currentUserId: string
+  item: V2TimelineItem
+}
+
+interface CachedOutboxTimelineEntry {
+  record: LocalOutboxRecord
+  currentUserId: string
+  item: V2TimelineItem
+}
+
+export interface RoomTimelineRoomCache {
+  committedById: Map<string, CachedCommittedTimelineEntry>
+  outboxByKey: Map<string, CachedOutboxTimelineEntry>
+}
+
+export type RoomTimelineCache = Map<string, RoomTimelineRoomCache>
+
+export function createRoomTimelineCache(): RoomTimelineCache {
+  return new Map()
+}
+
+export function clearRoomTimelineCache(cache: RoomTimelineCache, roomId?: string): void {
+  if (roomId) {
+    cache.delete(roomId)
+    return
+  }
+  cache.clear()
+}
+
 export function buildRoomTimeline(
   messages: LocalMessageRecord[],
   outbox: LocalOutboxRecord[],
@@ -214,6 +280,8 @@ export function buildRoomTimeline(
     blockedUserIds?: ReadonlySet<string> | readonly string[]
     hiddenMessageIds?: ReadonlySet<string> | readonly string[]
     joinAfterSeq?: string | null
+    roomId?: string
+    cache?: RoomTimelineCache
   }
 ): V2TimelineItem[] {
   const visibleBoundaryMessages = filterMessagesAfterJoinBoundary(messages, options?.joinAfterSeq)
@@ -222,14 +290,26 @@ export function buildRoomTimeline(
   const hiddenSet = toStringSet(options?.hiddenMessageIds)
   const items: V2TimelineItem[] = []
 
+  const cacheKey = options?.roomId ?? visibleBoundaryMessages[0]?.roomId ?? remaining[0]?.roomId
+  const prevRoomCache = options?.cache && cacheKey ? options.cache.get(cacheKey) : undefined
+  const nextCommittedById = options?.cache && cacheKey ? new Map<string, CachedCommittedTimelineEntry>() : undefined
+  const nextOutboxByKey = options?.cache && cacheKey ? new Map<string, CachedOutboxTimelineEntry>() : undefined
+
   for (const msg of visibleBoundaryMessages) {
     if (blockedSet.has(msg.senderId) || hiddenSet.has(msg.messageId)) {
       continue
     }
+    const cached = prevRoomCache?.committedById.get(msg.messageId)
+    if (cached && cached.currentUserId === currentUserId && isSameLocalMessageRecord(cached.record, msg)) {
+      items.push(cached.item)
+      nextCommittedById?.set(msg.messageId, cached)
+      continue
+    }
+
     const body = safeParseJson<ServerMessageBody>(msg.bodyJson, { text: '' })
     const mentions = safeParseJson<string[]>(msg.mentionsJson, [])
     const committedMs = Date.parse(msg.committedAt)
-    items.push({
+    const builtItem: V2TimelineItem = {
       key: msg.clientMessageId ? `client:${msg.clientMessageId.toLowerCase()}` : `msg:${msg.messageId}`,
       roomId: msg.roomId,
       messageId: msg.messageId,
@@ -247,14 +327,28 @@ export function buildRoomTimeline(
       isSelf: msg.senderId === currentUserId,
       status: 'SENT',
       errorCode: null
+    }
+    items.push(builtItem)
+    nextCommittedById?.set(msg.messageId, {
+      record: msg,
+      currentUserId,
+      item: builtItem
     })
   }
 
   for (const pending of remaining) {
+    const outboxKey = pending.clientMessageId.toLowerCase()
+    const cached = prevRoomCache?.outboxByKey.get(outboxKey)
+    if (cached && cached.currentUserId === currentUserId && isSameLocalOutboxRecord(cached.record, pending)) {
+      items.push(cached.item)
+      nextOutboxByKey?.set(outboxKey, cached)
+      continue
+    }
+
     const body = safeParseJson<OutgoingMessageBody>(pending.bodyJson, { text: '' })
     const mentions = safeParseJson<string[]>(pending.mentionsJson, [])
-    items.push({
-      key: `client:${pending.clientMessageId.toLowerCase()}`,
+    const builtItem: V2TimelineItem = {
+      key: `client:${outboxKey}`,
       roomId: pending.roomId,
       messageId: null,
       clientMessageId: pending.clientMessageId,
@@ -271,6 +365,19 @@ export function buildRoomTimeline(
       isSelf: true,
       status: pending.status,
       errorCode: pending.errorCode
+    }
+    items.push(builtItem)
+    nextOutboxByKey?.set(outboxKey, {
+      record: pending,
+      currentUserId,
+      item: builtItem
+    })
+  }
+
+  if (options?.cache && cacheKey && nextCommittedById && nextOutboxByKey) {
+    options.cache.set(cacheKey, {
+      committedById: nextCommittedById,
+      outboxByKey: nextOutboxByKey
     })
   }
 

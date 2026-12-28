@@ -1,20 +1,16 @@
 import { DEFAULT_V2_API_PATH, resolveV2ApiUrl } from '@/config/deployment'
 import {
-  canRetryAfterCsrfRefresh,
   type HttpPort,
   type HttpRequestOptions,
   type HttpResponse,
   SessionEpochStaleError,
   V2HttpError
 } from '@/platform/contracts/http'
-import { generateRequestId, parseV2ErrorBody } from '@/platform/native/tauriInvoke'
 import type { SessionEpochController } from '@/platform/sessionEpoch'
+import { generateRequestId, parseV2ErrorBody } from '@/platform/shared/httpUtils'
+import { type CsrfSessionSnapshot, recoverCsrfAndRetry } from '@/platform/web/csrfRecovery'
 
-export interface CsrfSessionSnapshot {
-  accountId: string
-  sessionId: string
-  csrfToken: string | null
-}
+export type { CsrfSessionSnapshot }
 
 export interface CreateWebHttpPortOptions {
   /** H5 固定默认根相对 `/api/v2`，不受子路径或 hash 影响 */
@@ -212,69 +208,18 @@ export function createWebHttpPort(options: CreateWebHttpPortOptions): HttpPort {
 
           // PR #549：仅 403 CSRF_INVALID 触发单次 GET /api/v2/auth/session 校准与条件重试
           if (isWrite && error.status === 403 && error.code === 'CSRF_INVALID') {
-            if (!options.sessionEpoch.isCurrent(capturedEpoch)) {
-              throw new SessionEpochStaleError(capturedEpoch, options.sessionEpoch.current, 'webHttp.csrfStaleBefore')
-            }
-            if (!originalSnapshot) {
-              await options.onCsrfRecoveryMismatch?.('expired', capturedEpoch)
-              throw error
-            }
-
-            const refreshSignal = options.sessionEpoch.createScopedSignal(capturedEpoch, reqOptions.signal)
-            let refreshed: CsrfSessionSnapshot | null = null
-            try {
-              refreshed = await options.refreshCsrfSession(capturedEpoch, refreshSignal)
-            } catch (refreshErr) {
-              // 首要守卫：校准在途期间已切号/登出，绝不改动新会话 csrfToken 或触发新会话失效
-              if (!options.sessionEpoch.isCurrent(capturedEpoch) || refreshErr instanceof SessionEpochStaleError) {
-                throw new SessionEpochStaleError(
-                  capturedEpoch,
-                  options.sessionEpoch.current,
-                  'webHttp.csrfRefreshStale'
-                )
-              }
-              // 仅 401 走会话失效；5xx / 网络断开 / 超时等瞬时错误绝不清空当前有效会话或误登出
-              if (refreshErr instanceof V2HttpError && refreshErr.status === 401) {
-                notifyUnauthorizedOnce(refreshErr, capturedEpoch)
-                await options.onCsrfRecoveryMismatch?.('expired', capturedEpoch)
-                throw refreshErr
-              }
-              throw refreshErr
-            }
-
-            // 校准返回后再次守卫 epoch：若已切号直接丢弃，绝不触发新会话失效或重放
-            if (!options.sessionEpoch.isCurrent(capturedEpoch)) {
-              throw new SessionEpochStaleError(capturedEpoch, options.sessionEpoch.current, 'webHttp.csrfAfterRefresh')
-            }
-
-            const allowed = canRetryAfterCsrfRefresh({
-              originalAccountId: originalSnapshot.accountId,
-              originalSessionId: originalSnapshot.sessionId,
+            return await recoverCsrfAndRetry<HttpResponse<T>>({
+              error,
               capturedEpoch,
-              currentEpoch: options.sessionEpoch.current,
-              refreshedAccountId: refreshed?.accountId,
-              refreshedSessionId: refreshed?.sessionId,
-              refreshedCsrfToken: refreshed?.csrfToken
+              sessionEpoch: options.sessionEpoch,
+              originalSnapshot,
+              signal: reqOptions.signal,
+              refreshCsrfSession: options.refreshCsrfSession,
+              onCsrfRecoveryMismatch: options.onCsrfRecoveryMismatch,
+              onUnauthorized: notifyUnauthorizedOnce,
+              retryWithToken: (csrfToken) => executeFetch<T>(reqOptions, capturedEpoch, csrfToken),
+              contextPrefix: 'webHttp'
             })
-
-            if (!allowed || !refreshed?.csrfToken) {
-              await options.onCsrfRecoveryMismatch?.(refreshed ? 'mismatch' : 'expired', capturedEpoch)
-              throw error
-            }
-
-            // 仅允许单次重试，不再递归套娃
-            try {
-              return await executeFetch<T>(reqOptions, capturedEpoch, refreshed.csrfToken)
-            } catch (retryErr) {
-              if (
-                retryErr instanceof V2HttpError &&
-                retryErr.status === 401 &&
-                options.sessionEpoch.isCurrent(capturedEpoch)
-              ) {
-                notifyUnauthorizedOnce(retryErr, capturedEpoch)
-              }
-              throw retryErr
-            }
           }
         }
 

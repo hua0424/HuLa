@@ -13,6 +13,7 @@ export function createWebWindowPort(options: CreateWebWindowPortOptions = {}): W
   return {
     async openHomeAndCloseLogin(): Promise<void> {},
     async openLoginAndCloseHome(): Promise<void> {},
+    async showCurrentWindow(): Promise<void> {},
     async openExternalUrl(rawUrl: string): Promise<boolean> {
       const safeUrl = sanitizeExternalUrl(rawUrl)
       if (!safeUrl) return false

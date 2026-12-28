@@ -31,16 +31,17 @@ import {
 import { createPlatformContainer } from '@/platform'
 import type { PublicUser } from '@/platform/contracts/auth'
 import { V2HttpError } from '@/platform/contracts/http'
+import {
+  makeBotDetail as baseMakeBotDetail,
+  makeHostSummary as baseMakeHostSummary,
+  makeRoomView as baseMakeRoomView
+} from '@/__tests__/helpers/v2Fixtures'
 import V2ShellView from '@/views/V2ShellView.vue'
 
-function makeHost(overrides: Partial<HostSummary> = {}): HostSummary {
-  return {
+const makeHost = (overrides: Partial<HostSummary> = {}) =>
+  baseMakeHostSummary({
     hostId: 'h_share_1',
     displayName: '我的宿主机',
-    enabled: true,
-    online: true,
-    osPlatform: 'win32',
-    osArch: 'x64',
     frameworks: [
       {
         id: 'claude-code',
@@ -51,49 +52,35 @@ function makeHost(overrides: Partial<HostSummary> = {}): HostSummary {
         supportsEffort: true
       }
     ],
-    catalogVersion: '1',
     botCount: 1,
     ...overrides
-  }
-}
+  })
 
-function makeBot(overrides: Partial<BotDetail> = {}): BotDetail {
-  return {
+const makeBot = (overrides: Partial<BotDetail> = {}) =>
+  baseMakeBotDetail({
     botId: 'bot_share_1',
     hostId: 'h_share_1',
     displayName: '共享助手',
-    avatarUrl: null,
     description: null,
     persona: '私密人设：严禁对外展示的内部指令',
     sharePolicy: 'PRIVATE',
-    enabled: true,
     frameworkId: 'claude-code',
     modelId: 'claude-sonnet-4',
     reasoningEffort: 'medium',
-    contextGeneration: '1',
-    configVersion: '1',
     ...overrides
-  }
-}
+  })
 
-function makeRoomView(overrides: Partial<V2RoomView> = {}): V2RoomView {
-  return {
+const makeRoomView = (overrides: Partial<V2RoomView> = {}) =>
+  baseMakeRoomView({
     roomId: 'room_dm_bot',
     roomType: 'DIRECT',
     name: '',
-    avatarUrl: null,
+    displayName: '共享助手',
     peerUserId: 'bot_share_1',
     ownerId: null,
-    memberEpoch: '1',
-    membershipVersion: '1',
-    pinned: false,
-    muted: false,
     roomLastSeq: '2',
-    serverUnreadCount: 0,
-    previewJson: null,
-    updatedAt: '2026-12-25T06:00:00.000Z',
     readSeq: '2',
-    remark: null,
+    updatedAt: '2026-12-25T06:00:00.000Z',
     peerUser: {
       id: 'bot_share_1',
       username: 'bot_share_1',
@@ -102,13 +89,8 @@ function makeRoomView(overrides: Partial<V2RoomView> = {}): V2RoomView {
       accountType: 'BOT',
       description: null
     },
-    displayName: '共享助手',
-    displayAvatarUrl: null,
-    previewText: '',
-    unreadCount: 0,
     ...overrides
-  }
-}
+  })
 
 describe('v2 #618 Bot Share Security Baseline & Public Account Description', () => {
   beforeEach(() => {
