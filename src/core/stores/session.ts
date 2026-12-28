@@ -5,7 +5,8 @@ import { resolveAvatarDisplayUrl } from '@/core/api'
 import { resetBotTerminalNotifier } from '@/core/botTerminalNotifier'
 import { bindV2CoreContext, getV2CoreContext, runV2EpochResetHandlersSync } from '@/core/context'
 import type { M1EvidenceRecorder } from '@/core/m1Evidence'
-import { useV2BotStore } from '@/core/stores/bot'
+import { useV2BotAdminStore } from '@/core/stores/botAdmin'
+import { useV2BotRuntimeStore } from '@/core/stores/botRuntime'
 import { useV2ChatStore } from '@/core/stores/chat'
 import { useV2ContactsStore } from '@/core/stores/contacts'
 import type {
@@ -56,7 +57,8 @@ export const useV2SessionStore = defineStore('v2-session', () => {
     resetBotTerminalNotifier()
     useV2ChatStore().reset()
     useV2ContactsStore().reset()
-    useV2BotStore().reset()
+    useV2BotRuntimeStore().reset()
+    useV2BotAdminStore().reset()
     runV2EpochResetHandlersSync()
   }
 
@@ -123,11 +125,11 @@ export const useV2SessionStore = defineStore('v2-session', () => {
       hadReadyInCurrentEpoch = true
       needsResyncOnNextReady = false
       if (shouldResync) {
-        useV2BotStore().clearAllRunProgress()
+        useV2BotRuntimeStore().clearAllRunProgress()
         void Promise.allSettled([
           useV2ChatStore().resyncAfterReconnect(epoch),
           useV2ContactsStore().refreshNotifications(epoch),
-          useV2BotStore().calibrateActiveRoomTasks(epoch)
+          useV2BotRuntimeStore().calibrateActiveRoomTasks(epoch)
         ])
       }
       return
@@ -172,7 +174,7 @@ export const useV2SessionStore = defineStore('v2-session', () => {
     if (frame.type === 'chat.task.updated') {
       const payload = frame.payload as ChatTaskUpdatedFramePayload
       if (payload?.roomId && payload?.task?.targetBotId) {
-        useV2BotStore().handleTaskUpdatedFrame(payload, epoch)
+        useV2BotRuntimeStore().handleTaskUpdatedFrame(payload, epoch)
       }
       return
     }
@@ -180,13 +182,13 @@ export const useV2SessionStore = defineStore('v2-session', () => {
     if (frame.type === 'chat.run.status') {
       const payload = frame.payload as ChatRunStatusFramePayload
       if (payload?.roomId && payload?.messageId && payload?.targetBotId) {
-        useV2BotStore().handleRunStatusFrame(payload, epoch)
+        useV2BotRuntimeStore().handleRunStatusFrame(payload, epoch)
       }
       return
     }
 
     if (frame.type === 'chat.run.progress') {
-      useV2BotStore().handleRunProgressFrame(frame.payload, epoch)
+      useV2BotRuntimeStore().handleRunProgressFrame(frame.payload, epoch)
       return
     }
 
@@ -234,6 +236,12 @@ export const useV2SessionStore = defineStore('v2-session', () => {
     sessionEpoch.value = ctx.platform.sessionEpoch.current
     wsState.value = ctx.platform.ws.getState()
 
+    // 硬红线 1：同步预激活全部 4 个领域 Store，确保事件派发前全部监听器已就位
+    useV2ChatStore()
+    useV2BotRuntimeStore()
+    useV2BotAdminStore()
+    useV2ContactsStore()
+
     // P0-1：切号/登出/401/被踢时在同步回调内立即清空所有内存 store、证据缓冲并撤 ObjectURL，
     // 绝不走异步 import() 导致与新账号水合竞态。
     const unsubEpoch = ctx.platform.sessionEpoch.onChange((nextEpoch, reason) => {
@@ -274,7 +282,7 @@ export const useV2SessionStore = defineStore('v2-session', () => {
         const prevState = wsState.value
         if (nextState === 'RECONNECTING' || (nextState === 'DISCONNECTED' && prevState !== 'DISCONNECTED')) {
           needsResyncOnNextReady = true
-          useV2BotStore().clearAllRunProgress()
+          useV2BotRuntimeStore().clearAllRunProgress()
           useV2ChatStore().clearAuthoritativeHistoryCoverage()
         }
       }

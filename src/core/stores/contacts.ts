@@ -2,7 +2,7 @@ import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { getV2CoreContext, registerV2EpochResetHandler } from '@/core/context'
 import { mergeNotificationsByVersion, parseSeqBigInt } from '@/core/seq'
-import { useV2ChatStore } from '@/core/stores/chat'
+import { emitStoreEventAsync, emitStoreEventSync } from '@/core/stores/storeEvents'
 import {
   type ContactItemDto,
   type ContactRequestDecision,
@@ -321,9 +321,7 @@ export const useV2ContactsStore = defineStore('v2-contacts', () => {
       Boolean(currentAccountId && targetUserId && targetUserId !== currentAccountId)
 
     if (decision === 'accept' && nextStatus === 'ACCEPTED' && !isBotApproval) {
-      await useV2ChatStore()
-        .syncRooms(epoch)
-        .catch(() => {})
+      await emitStoreEventAsync('contact:room-invite-accepted', { epoch })
       ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Contacts.decideRoomInvite.afterRooms')
     }
     await refreshNotifications(epoch)
@@ -347,7 +345,11 @@ export const useV2ContactsStore = defineStore('v2-contacts', () => {
       const blockedSet = new Set(blockedUserIds.value)
       await ctx.platform.storage.upsertContacts(toLocalContacts([updatedContact], blockedSet), epoch).catch(() => {})
     }
-    await useV2ChatStore().syncDirectRoomRemark(peerUserId, normalized, epoch)
+    await emitStoreEventAsync('contact:remark-updated', {
+      peerUserId,
+      remark: normalized,
+      epoch
+    })
     return resp.data
   }
 
@@ -558,9 +560,7 @@ export const useV2ContactsStore = defineStore('v2-contacts', () => {
         return
       }
       if (payload.kind === 'ROOM_INVITE') {
-        await useV2ChatStore()
-          .syncRooms(epoch)
-          .catch(() => {})
+        await emitStoreEventAsync('contact:room-invite-accepted', { epoch })
       } else {
         await syncContacts(epoch)
       }
@@ -610,15 +610,8 @@ export const useV2ContactsStore = defineStore('v2-contacts', () => {
     }
     await Promise.allSettled(persistTasks)
     if (!ctx.platform.sessionEpoch.isCurrent(epoch)) return
-    const chatStore = useV2ChatStore()
-    chatStore.onBlockStateChanged(userId, blocked)
-    const activeId = chatStore.activeRoomId
-    const activeRoom = activeId ? chatStore.roomsById[activeId] : undefined
-    const tasks: Array<Promise<unknown>> = [refreshNotifications(epoch), chatStore.syncRooms(epoch)]
-    if (activeId && activeRoom && activeRoom.roomType !== 'GROUP') {
-      tasks.push(chatStore.loadRoomMessagesPage(activeId, { limit: 50, expectedEpoch: epoch }))
-    }
-    void Promise.allSettled(tasks)
+    emitStoreEventSync('contact:block-changed', { userId, blocked, epoch })
+    void refreshNotifications(epoch).catch(() => {})
   }
 
   const isUserBlocked = (userId: string): boolean => blockedUserIds.value.includes(userId)
