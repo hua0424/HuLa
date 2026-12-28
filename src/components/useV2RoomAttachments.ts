@@ -77,13 +77,6 @@ export function useV2RoomAttachments(options: { roomId: Ref<string | null>; visi
     }
   }
 
-  const retainRoomPreviewUrl = (url: string) => {
-    if (!url || roomRetainedUrls.has(url)) return
-    const ctx = getCoreContextOrNull()
-    ctx?.platform.file.retainObjectUrl?.(url)
-    roomRetainedUrls.add(url)
-  }
-
   const releaseAllRoomPreviewUrls = () => {
     if (roomRetainedUrls.size === 0) return
     const ctx = getCoreContextOrNull()
@@ -171,12 +164,21 @@ export function useV2RoomAttachments(options: { roomId: Ref<string | null>; visi
           contentType: body.contentType,
           expiresAt: body.expiresAt,
           sessionEpoch: epoch,
-          signal
+          signal,
+          retainLease: true
         })
         if (signal.aborted || !ctx.platform.sessionEpoch.isCurrent(epoch) || options.roomId.value !== currentRoomId) {
+          ctx.platform.file.releaseObjectUrl?.(res.url)
           return
         }
-        retainRoomPreviewUrl(res.url)
+        if (res.url) {
+          if (roomRetainedUrls.has(res.url)) {
+            // resolveAttachmentPreviewUrl(retainLease: true) 已原子持有 1 份新租约，去重释放多余份以保持每 URL 严格 1 份房间租约
+            ctx.platform.file.releaseObjectUrl?.(res.url)
+          } else {
+            roomRetainedUrls.add(res.url)
+          }
+        }
         attachmentPreviewById.value = {
           ...attachmentPreviewById.value,
           [body.attachmentId]: res

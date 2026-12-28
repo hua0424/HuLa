@@ -18,6 +18,7 @@ export interface CreateObjectUrlRegistryOptions {
 
 export interface ManagedObjectUrlRegistry extends ObjectUrlRegistry {
   has(url: string): boolean
+  onEvict?(listener: (url: string) => void): () => void
   dispose(): void
 }
 
@@ -43,6 +44,10 @@ export function createObjectUrlRegistry(options: CreateObjectUrlRegistryOptions)
 
   // Map 迭代顺序即为 LRU 顺序（头部最久未用，尾部最近使用）
   const activeUrls = new Map<string, ObjectUrlEntry>()
+  const evictListeners = new Set<(url: string) => void>()
+  if (options.onEvict) {
+    evictListeners.add(options.onEvict)
+  }
 
   const safeRevokeUrl = (url: string) => {
     try {
@@ -68,7 +73,9 @@ export function createObjectUrlRegistry(options: CreateObjectUrlRegistryOptions)
       }
       activeUrls.delete(evictedUrl)
       safeRevokeUrl(evictedUrl)
-      options.onEvict?.(evictedUrl)
+      for (const listener of evictListeners) {
+        listener(evictedUrl)
+      }
     }
   }
 
@@ -140,8 +147,16 @@ export function createObjectUrlRegistry(options: CreateObjectUrlRegistryOptions)
       return activeUrls.has(url)
     },
 
+    onEvict(listener: (url: string) => void): () => void {
+      evictListeners.add(listener)
+      return () => {
+        evictListeners.delete(listener)
+      }
+    },
+
     dispose(): void {
       revokeAll()
+      evictListeners.clear()
       unsubEpoch()
       if (shouldAttachUnload) {
         window.removeEventListener('beforeunload', onBeforeUnload)

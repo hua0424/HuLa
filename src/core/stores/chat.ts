@@ -165,8 +165,10 @@ function createKeyedShallowStore<V>(): KeyedShallowStore<V> {
   const target: Record<string, V> = {}
   const slots = new Map<string, ShallowRef<V | undefined>>()
   const keysVersion = ref(0)
+  const resetVersion = ref(0)
 
   const getSlot = (key: string): ShallowRef<V | undefined> => {
+    void resetVersion.value
     let slot = slots.get(key)
     if (!slot) {
       slot = shallowRef<V | undefined>(Object.hasOwn(target, key) ? target[key] : undefined)
@@ -235,6 +237,7 @@ function createKeyedShallowStore<V>(): KeyedShallowStore<V> {
 
   const clear = () => {
     const hadKeys = Object.keys(target).length > 0
+    const hadSlots = slots.size > 0
     for (const key of Object.keys(target)) {
       delete target[key]
     }
@@ -244,6 +247,9 @@ function createKeyedShallowStore<V>(): KeyedShallowStore<V> {
     slots.clear()
     if (hadKeys) {
       keysVersion.value += 1
+    }
+    if (hadSlots) {
+      resetVersion.value += 1
     }
   }
 
@@ -274,6 +280,19 @@ function createKeyedShallowStore<V>(): KeyedShallowStore<V> {
         return true
       }
       return false
+    },
+    has(t, prop) {
+      if (
+        typeof prop === 'string' &&
+        prop !== '__v_isRef' &&
+        prop !== '__v_isReactive' &&
+        prop !== '__v_isReadonly' &&
+        prop !== '__v_raw' &&
+        !(prop in Object.prototype)
+      ) {
+        void getSlot(prop).value
+      }
+      return Reflect.has(t, prop)
     },
     ownKeys(t) {
       void keysVersion.value

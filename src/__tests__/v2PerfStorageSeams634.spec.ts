@@ -3,7 +3,7 @@ import { join, resolve } from 'node:path'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { defineComponent, h, nextTick, ref, watch } from 'vue'
+import { computed, defineComponent, h, nextTick, ref, watch } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import {
   makeBotDetail,
@@ -28,12 +28,14 @@ import { useV2ChatStore } from '@/core/stores/chat'
 import { useV2SessionStore } from '@/core/stores/session'
 import { BOT_POLICY_DENIED_FALLBACK, formatBotShareAuthError, type ServerMessageDto } from '@/core/types'
 import { createPlatformContainer } from '@/platform'
-import { type HttpPort, V2HttpError } from '@/platform/contracts/http'
+import { type HttpPort, SessionEpochStaleError, V2HttpError } from '@/platform/contracts/http'
 import type { NativeBridge } from '@/platform/native/tauriInvoke'
 import { createTauriWsPort } from '@/platform/native/tauriWsPort'
 import { SessionEpochController } from '@/platform/sessionEpoch'
+import { createManagedWsPort, type ManagedWsTransportCallbacks } from '@/platform/shared/createManagedWsPort'
 import { recoverCsrfAndRetry } from '@/platform/web/csrfRecovery'
 import { createObjectUrlRegistry } from '@/platform/web/objectUrlRegistry'
+import { createWebFilePort } from '@/platform/web/webFilePort'
 import { createWebStoragePort } from '@/platform/web/webStoragePort'
 import V2AuthView from '@/views/V2AuthView.vue'
 import V2MobileShellView from '@/views/V2MobileShellView.vue'
@@ -1023,6 +1025,342 @@ describe('aichat V2 #634: reactivity isolation, storage optimization, ObjectURL 
 
       // 协议兼容错误码 AICLAW_POLICY_DENIED 必须完整保留
       expect(formatBotShareAuthError('AICLAW_POLICY_DENIED')).toBe(BOT_POLICY_DENIED_FALLBACK)
+    })
+  })
+
+  describe('R1 mandatory fixes (MF-1..MF-4) regressions', () => {
+    it('MF-1: computed reading an unhydrated key stays reactive after chatStore.reset() and subsequent write', () => {
+      const platform = createPlatformContainer({ mode: 'mock', runtimePlatform: 'web' })
+      const sessionStore = useV2SessionStore()
+      const chatStore = useV2ChatStore()
+      sessionStore.bindPlatform(platform)
+
+      const unhydratedRoom = computed(() => chatStore.roomsById['r_after_reset'])
+      const hasUnhydrated = computed(() => 'r_after_reset' in chatStore.roomsById)
+
+      expect(unhydratedRoom.value).toBeUndefined()
+      expect(hasUnhydrated.value).toBe(false)
+
+      chatStore.reset()
+
+      chatStore.roomsById['r_after_reset'] = makeRoomView({
+        roomId: 'r_after_reset',
+        name: 'Reset Recovery Room'
+      })
+
+      expect(unhydratedRoom.value?.name).toBe('Reset Recovery Room')
+      expect(hasUnhydrated.value).toBe(true)
+    })
+
+    it('MF-2: in-flight old-epoch putBlob across sessionEpoch switch neither reads nor deletes new-epoch hot touches', async () => {
+      const idb = createInstrumentedIdb()
+      const sessionEpoch = new SessionEpochController()
+      let nowMs = 1_700_000_000_000
+      const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => nowMs)
+
+      try {
+        const storage = createWebStoragePort({
+          sessionEpoch,
+          indexedDB: idb.factory,
+          maxBlobCacheBytes: 1_000
+        })
+
+        // 账号 A (epoch 1) 写入两条记录并预热 att_shared
+        const epochA = sessionEpoch.current
+        await storage.openScope({
+          deploymentKey: 'https://mf2.example.com',
+          accountId: 'acc_a',
+          sessionEpoch: epochA
+        })
+        await storage.putBlob(
+          {
+            attachmentId: 'att_shared',
+            roomId: 'r_a',
+            contentType: 'image/png',
+            byteSize: 400,
+            blob: new Blob([new Uint8Array(400)], { type: 'image/png' })
+          },
+          epochA
+        )
+        nowMs += 100
+        await storage.putBlob(
+          {
+            attachmentId: 'att_cold_a',
+            roomId: 'r_a',
+            contentType: 'image/png',
+            byteSize: 400,
+            blob: new Blob([new Uint8Array(400)], { type: 'image/png' })
+          },
+          epochA
+        )
+        nowMs += 100
+        expect(await storage.getBlob('att_shared', epochA)).not.toBeNull()
+
+        // 在 epoch A 发起超预算 putBlob，推进到已进入 readwrite 事务内后再切号至账号 B (epoch 2)
+        const countBlobReadwriteTxs = () =>
+          idb.txLog.filter((t) => t.mode === 'readwrite' && t.stores.includes('blobs')).length
+        const blobTxCountBefore = countBlobReadwriteTxs()
+        const stalePutOutcome = storage
+          .putBlob(
+            {
+              attachmentId: 'att_trigger_a',
+              roomId: 'r_a',
+              contentType: 'image/png',
+              byteSize: 400,
+              blob: new Blob([new Uint8Array(400)], { type: 'image/png' })
+            },
+            epochA
+          )
+          .then(
+            () => null,
+            (err: unknown) => err
+          )
+
+        for (let spin = 0; spin < 10 && countBlobReadwriteTxs() === blobTxCountBefore; spin += 1) {
+          await Promise.resolve()
+        }
+        expect(countBlobReadwriteTxs()).toBeGreaterThan(blobTxCountBefore)
+
+        const epochB = sessionEpoch.bump('switch_to_acc_b')
+        await storage.openScope({
+          deploymentKey: 'https://mf2.example.com',
+          accountId: 'acc_b',
+          sessionEpoch: epochB
+        })
+        await storage.putBlob(
+          {
+            attachmentId: 'att_shared',
+            roomId: 'r_b',
+            contentType: 'image/png',
+            byteSize: 400,
+            blob: new Blob([new Uint8Array(400)], { type: 'image/png' })
+          },
+          epochB
+        )
+        nowMs += 100
+        await storage.putBlob(
+          {
+            attachmentId: 'att_cold_b',
+            roomId: 'r_b',
+            contentType: 'image/png',
+            byteSize: 400,
+            blob: new Blob([new Uint8Array(400)], { type: 'image/png' })
+          },
+          epochB
+        )
+        nowMs += 100
+        // 账号 B 访问 att_shared，使其成为账号 B 的热点
+        expect(await storage.getBlob('att_shared', epochB)).not.toBeNull()
+
+        // 旧 epoch A 的在途 putBlob 必须被拒绝为 SessionEpochStaleError，且不能误删账号 B 的 att_shared 热点
+        expect(await stalePutOutcome).toBeInstanceOf(SessionEpochStaleError)
+
+        // 账号 B 触发超预算 LRU 淘汰：热点 att_shared 必须保留，较旧的 att_cold_b 被淘汰
+        nowMs += 100
+        const evictRes = await storage.putBlob(
+          {
+            attachmentId: 'att_new_b',
+            roomId: 'r_b',
+            contentType: 'image/png',
+            byteSize: 400,
+            blob: new Blob([new Uint8Array(400)], { type: 'image/png' })
+          },
+          epochB
+        )
+        expect(evictRes.cached).toBe(true)
+        expect(evictRes.evictedIds).toEqual(['att_cold_b'])
+        expect(await storage.getBlob('att_shared', epochB)).not.toBeNull()
+        expect(await storage.getBlob('att_cold_b', epochB)).toBeNull()
+      } finally {
+        nowSpy.mockRestore()
+      }
+    })
+
+    it('MF-3: >64 concurrent preview loads with retainLease hold atomic leases and onEvict synchronously clears resolvedPreviews', async () => {
+      const idb = createInstrumentedIdb()
+      const sessionEpoch = new SessionEpochController()
+      const epoch = sessionEpoch.current
+      let nextUrlId = 0
+      const revoked: string[] = []
+      const registry = createObjectUrlRegistry({
+        sessionEpoch,
+        attachBeforeUnload: false,
+        maxEntries: 64,
+        urlApi: {
+          createObjectURL: () => `blob:mf3-${++nextUrlId}`,
+          revokeObjectURL: (url) => {
+            revoked.push(url)
+          }
+        }
+      })
+      const storage = createWebStoragePort({
+        sessionEpoch,
+        indexedDB: idb.factory,
+        maxBlobCacheBytes: 10 * 1024 * 1024
+      })
+      await storage.openScope({ deploymentKey: 'https://mf3.example.com', accountId: 'acc_mf3', sessionEpoch: epoch })
+
+      let fetchCount = 0
+      const filePort = createWebFilePort({
+        apiBaseUrl: '/api',
+        sessionEpoch,
+        storage,
+        objectUrlRegistry: registry,
+        getCsrfToken: () => 'csrf_mf3',
+        fetchImpl: vi.fn(async () => {
+          fetchCount += 1
+          return new Response(new Uint8Array([1, 2, 3, 4]), {
+            status: 200,
+            headers: { 'content-type': 'image/png' }
+          })
+        }) as unknown as typeof fetch
+      })
+
+      // 并发加载 70 张图片（超过默认 LRU 上限 64），每张原子持有 1 份租约，绝不能在返回前被 LRU 误淘汰
+      const results = await Promise.all(
+        Array.from({ length: 70 }, (_, idx) =>
+          filePort.resolveAttachmentPreviewUrl({
+            attachmentId: `att_mf3_${idx}`,
+            roomId: 'r_mf3',
+            fileName: `img_${idx}.png`,
+            contentType: 'image/png',
+            sessionEpoch: epoch,
+            retainLease: true
+          })
+        )
+      )
+
+      expect(results).toHaveLength(70)
+      expect(fetchCount).toBe(70)
+      expect(revoked).toHaveLength(0)
+      expect(registry.size()).toBe(70)
+      for (const item of results) {
+        expect(registry.has(item.url)).toBe(true)
+        expect(registry.getRefCount(item.url)).toBe(1)
+      }
+
+      // 命中 resolvedPreviews 缓存时同样同步递增租约
+      const hitAgain = await filePort.resolveAttachmentPreviewUrl({
+        attachmentId: 'att_mf3_0',
+        roomId: 'r_mf3',
+        fileName: 'img_0.png',
+        contentType: 'image/png',
+        sessionEpoch: epoch,
+        retainLease: true
+      })
+      expect(hitAgain.url).toBe(results[0].url)
+      expect(fetchCount).toBe(70)
+      expect(registry.getRefCount(results[0].url)).toBe(2)
+      filePort.releaseObjectUrl?.(results[0].url)
+      expect(registry.getRefCount(results[0].url)).toBe(1)
+
+      // 释放前 8 张租约：由于总数 > 64，前 6 张应立即被 LRU 淘汰并通过 onEvict 同步从 resolvedPreviews 清理
+      for (let i = 0; i < 8; i += 1) {
+        filePort.releaseObjectUrl?.(results[i].url)
+      }
+      expect(registry.size()).toBe(64)
+      expect(revoked).toContain(results[0].url)
+      expect(registry.has(results[0].url)).toBe(false)
+
+      // 再次请求已被淘汰的 att_mf3_0，不得返回已撤销的旧 URL，必须从本地缓存重建全新可用 blob URL 并持有租约
+      const reloaded = await filePort.resolveAttachmentPreviewUrl({
+        attachmentId: 'att_mf3_0',
+        roomId: 'r_mf3',
+        fileName: 'img_0.png',
+        contentType: 'image/png',
+        sessionEpoch: epoch,
+        retainLease: true
+      })
+      expect(reloaded.url).not.toBe(results[0].url)
+      expect(reloaded.localCached).toBe(true)
+      expect(registry.has(reloaded.url)).toBe(true)
+      expect(registry.getRefCount(reloaded.url)).toBe(1)
+
+      registry.dispose()
+    })
+
+    it('MF-4: does not swallow onClosed/DISCONNECTED once transport.open has started, while still suppressing pre-open stale closes', async () => {
+      vi.useFakeTimers()
+      try {
+        const sessionEpoch = new SessionEpochController()
+        const epoch = sessionEpoch.current
+        let ticketRequests = 0
+        const releaseSecondTicketRef: { current: (() => void) | null } = { current: null }
+        const capturedCallbacksRef: { current: ManagedWsTransportCallbacks | null } = { current: null }
+
+        const http: HttpPort = {
+          request: vi.fn(async () => {
+            ticketRequests += 1
+            if (ticketRequests === 2) {
+              await new Promise<void>((resolve) => {
+                releaseSecondTicketRef.current = resolve
+              })
+            }
+            return {
+              data: { ticket: `tk_${ticketRequests}`, expiresAt: '2026-12-28T03:00:00Z' },
+              status: 200,
+              headers: {},
+              requestId: `req_mf4_${ticketRequests}`
+            }
+          }) as unknown as HttpPort['request'],
+          onUnauthorized: () => () => {}
+        }
+
+        let openCallCount = 0
+        const wsPort = createManagedWsPort({
+          contextName: 'mf4TestWs',
+          http,
+          sessionEpoch,
+          authRetryBackoffMs: () => 500,
+          transport: {
+            async prepare(callbacks) {
+              capturedCallbacksRef.current = callbacks
+            },
+            async open({ epoch: openEpoch, callbacks }) {
+              openCallCount += 1
+              if (openCallCount === 1) {
+                // 模拟 transport.open 已启动但尚未返回（inFlightConnect 仍活跃）时，服务端立即拒绝 ticket 并断连
+                callbacks.onFrame(
+                  { v: 2, type: 'ws.error', payload: { code: 'WS_AUTH_FAILED', message: 'ticket rejected' } },
+                  openEpoch
+                )
+                callbacks.onState('DISCONNECTED', openEpoch)
+                callbacks.onClosed({ code: 1008, reason: 'WS_AUTH_FAILED' }, openEpoch)
+              }
+            },
+            close() {},
+            async send() {}
+          }
+        })
+
+        const states: string[] = []
+        wsPort.onStateChange((s) => {
+          states.push(s)
+        })
+
+        await wsPort.connect(epoch)
+
+        // 1. transport.open 已开始后的快速断连/ticket 拒绝不得被吞：应看到 DISCONNECTED 并排入重连 RECONNECTING
+        expect(states).toContain('DISCONNECTED')
+        expect(wsPort.getState()).toBe('RECONNECTING')
+
+        // 2. 触发退避重连进入第 2 次 ticket 拉取阶段（transport.open 尚未开始），此时旧连接的迟到 close/DISCONNECTED 仍应被抑制
+        await vi.advanceTimersByTimeAsync(500)
+        expect(ticketRequests).toBe(2)
+        expect(openCallCount).toBe(1)
+        expect(wsPort.getState()).toBe('CONNECTING')
+
+        capturedCallbacksRef.current?.onState('DISCONNECTED', epoch)
+        capturedCallbacksRef.current?.onClosed({ code: 1006, reason: 'stale_pre_open_close' }, epoch)
+        expect(wsPort.getState()).toBe('CONNECTING')
+
+        // 放行第 2 次 ticket，顺利打开连接
+        releaseSecondTicketRef.current?.()
+        await flushPromises()
+        expect(openCallCount).toBe(2)
+      } finally {
+        vi.useRealTimers()
+      }
     })
   })
 })

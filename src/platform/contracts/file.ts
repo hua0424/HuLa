@@ -52,6 +52,8 @@ export interface FilePort {
     expiresAt?: string | null
     sessionEpoch: number
     signal?: AbortSignal
+    /** H5 端是否在创建/命中 ObjectURL 当刻原子持有 1 份引用计数租约，消除创建到调用方 retain 间的零引用窗口 */
+    retainLease?: boolean
   }): Promise<AttachmentPreviewResult>
   /** 读取文本类附件（如 Bot FULL_TEXT .md）UTF-8 全文；Web 端零 IDB / 零 ObjectURL / 零非 safelisted 头 */
   readAttachmentText(params: {

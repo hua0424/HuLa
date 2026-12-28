@@ -82,7 +82,7 @@ export function createManagedWsPort(options: CreateManagedWsPortOptions): WsPort
   let networkOffline = isNavigatorOffline()
   let browserListenersAttached = false
   let connectSeq = 0
-  let inFlightConnect: { epoch: number; seq: number; promise: Promise<void> } | null = null
+  let inFlightConnect: { epoch: number; seq: number; transportOpened: boolean; promise: Promise<void> } | null = null
 
   const frameListeners = new Set<(frame: V2WsFrame, epoch: number) => void>()
   const stateListeners = new Set<(next: WsState, epoch: number) => void>()
@@ -229,10 +229,9 @@ export function createManagedWsPort(options: CreateManagedWsPortOptions): WsPort
         reconnectAttempt = 0
         clearReconnectTimer()
       }
-      if (
-        next === 'DISCONNECTED' &&
-        (reconnectTimer !== null || (inFlightConnect && inFlightConnect.epoch === epoch))
-      ) {
+      const isPreOpenInFlight =
+        inFlightConnect !== null && inFlightConnect.epoch === epoch && !inFlightConnect.transportOpened
+      if (next === 'DISCONNECTED' && (reconnectTimer !== null || isPreOpenInFlight)) {
         return
       }
       setState(next, epoch)
@@ -288,7 +287,9 @@ export function createManagedWsPort(options: CreateManagedWsPortOptions): WsPort
       if (epoch !== activeEpoch || !options.sessionEpoch.isCurrent(epoch)) {
         return
       }
-      if (stopReconnectForEpoch || reconnectTimer !== null || (inFlightConnect && inFlightConnect.epoch === epoch)) {
+      const isPreOpenInFlight =
+        inFlightConnect !== null && inFlightConnect.epoch === epoch && !inFlightConnect.transportOpened
+      if (stopReconnectForEpoch || reconnectTimer !== null || isPreOpenInFlight) {
         return
       }
 
@@ -313,9 +314,15 @@ export function createManagedWsPort(options: CreateManagedWsPortOptions): WsPort
     if (inFlightConnect && inFlightConnect.epoch === epoch) {
       return await inFlightConnect.promise
     }
-    const pending = connectInternal(epoch)
-    const tracker = { epoch, seq: connectSeq, promise: pending }
+    const tracker: { epoch: number; seq: number; transportOpened: boolean; promise: Promise<void> } = {
+      epoch,
+      seq: connectSeq + 1,
+      transportOpened: false,
+      promise: Promise.resolve()
+    }
     inFlightConnect = tracker
+    const pending = connectInternal(epoch, tracker)
+    tracker.promise = pending
     try {
       await pending
     } finally {
@@ -325,9 +332,13 @@ export function createManagedWsPort(options: CreateManagedWsPortOptions): WsPort
     }
   }
 
-  const connectInternal = async (epoch: number): Promise<void> => {
+  const connectInternal = async (
+    epoch: number,
+    tracker: { epoch: number; seq: number; transportOpened: boolean; promise: Promise<void> }
+  ): Promise<void> => {
     options.sessionEpoch.assertCurrent(epoch, `${ctxPrefix}.connect`)
     const attemptSeq = ++connectSeq
+    tracker.seq = attemptSeq
     clearReconnectTimer()
     if (options.transport.prepare) {
       await options.transport.prepare(callbacks)
@@ -377,6 +388,7 @@ export function createManagedWsPort(options: CreateManagedWsPortOptions): WsPort
     clearReconnectTimer()
 
     try {
+      tracker.transportOpened = true
       await options.transport.open({ ticket, epoch, attemptSeq, callbacks })
       if (attemptSeq !== connectSeq || stopReconnectForEpoch) {
         void Promise.resolve(options.transport.close({ epoch, code: 1000, reason: 'stale_connect' })).catch(() => {})
