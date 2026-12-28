@@ -522,6 +522,7 @@ import V2MessageBody from '@/components/V2MessageBody.vue'
 import V2TaskStatusItem from '@/components/V2TaskStatusItem.vue'
 import { DEFAULT_V2_API_PATH, resolveV2Endpoints } from '@/config/deployment'
 import { showMessageSeq } from '@/config/runtimeConfig'
+import { resolveAccountLabel } from '@/core/accountLabel'
 import { resolveAvatarDisplayUrl } from '@/core/api'
 import { copyTextToClipboard } from '@/core/clipboard'
 import { getV2CoreContext } from '@/core/context'
@@ -829,23 +830,14 @@ const timelineByMessageId = computed<Record<string, V2TimelineItem>>(() => {
   return map
 })
 
-const resolveSenderLabel = (userId: string): string => {
-  const member = membersByUserId.value[userId]
-  if (member) {
-    return resolveRoomDisplayName(member.nicknameInRoom, member.user.displayName)
-  }
-  const user = props.usersById?.[userId]
-  if (user?.displayName || user?.username) {
-    return user.displayName || user.username
-  }
-  if (props.room?.peerUser?.id === userId && (props.room.peerUser.displayName || props.room.peerUser.username)) {
-    return props.room.peerUser.displayName || props.room.peerUser.username
-  }
-  if (props.currentUserId && userId === props.currentUserId) {
-    return '我'
-  }
-  return userId
-}
+const resolveSenderLabel = (userId: string): string =>
+  resolveAccountLabel(userId, {
+    member: membersByUserId.value[userId],
+    user: props.usersById?.[userId],
+    peerUser: props.room?.peerUser,
+    currentUserId: props.currentUserId,
+    selfFallback: '我'
+  })
 
 interface MentionBadgeEntry {
   userId: string

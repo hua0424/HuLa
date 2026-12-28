@@ -1,7 +1,7 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { describe, expect, it, vi } from 'vitest'
 import { resetV2CoreContextForTest } from '@/core/context'
-import { useV2BotStore } from '@/core/stores/bot'
+import { useV2BotRuntimeStore } from '@/core/stores/botRuntime'
 import { useV2ChatStore } from '@/core/stores/chat'
 import { useV2ContactsStore } from '@/core/stores/contacts'
 import { useV2SessionStore } from '@/core/stores/session'
@@ -125,7 +125,7 @@ describe('v2/#612 client WS reconnect state machine', () => {
     const sessionStore = useV2SessionStore()
     const chatStore = useV2ChatStore()
     const contactsStore = useV2ContactsStore()
-    const botStore = useV2BotStore()
+    const botStore = useV2BotRuntimeStore()
     sessionStore.bindPlatform(platform)
 
     const resyncSpy = vi.spyOn(chatStore, 'resyncAfterReconnect').mockResolvedValue(undefined)

@@ -1,5 +1,6 @@
 import { createV2ApiClient, type V2ApiClient } from '@/core/api'
 import { type M1EvidenceRecorder, sharedM1EvidenceRecorder } from '@/core/m1Evidence'
+import { clearStoreEventsForTest } from '@/core/stores/storeEvents'
 import { getPlatform, type PlatformContainer } from '@/platform'
 
 export interface V2CoreContext {
@@ -50,4 +51,5 @@ export function getV2CoreContext(): V2CoreContext {
 export function resetV2CoreContextForTest(): void {
   activeContext = null
   epochResetHandlers.clear()
+  clearStoreEventsForTest()
 }
