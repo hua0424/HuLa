@@ -526,16 +526,13 @@ import { resolveAccountLabel } from '@/core/accountLabel'
 import { resolveAvatarDisplayUrl } from '@/core/api'
 import { copyTextToClipboard } from '@/core/clipboard'
 import { getV2CoreContext } from '@/core/context'
+import { formatOutboxError } from '@/core/errorMessages'
 import { deriveCurrentUserMuteState, formatMuteUntilLabel, resolveMyGroupRole } from '@/core/groupPermissions'
 import { isSeqAfterJoinBoundary, resolveQuotedMessagePreview } from '@/core/seq'
 import { describeRunPhase, type V2BotTaskEntry, type V2RoomBusyEntry, type V2RunProgressEntry } from '@/core/stores/bot'
 import type { V2InFlightUpload } from '@/core/stores/chat'
 import {
-  BOT_NOT_FRIEND_ERROR_MESSAGE,
-  BOT_POLICY_DENIED_FALLBACK,
-  BOT_PRIVATE_ERROR_MESSAGE,
   type BotMode,
-  formatGroupMuteOrPermissionError,
   isBotAccount,
   isNonRetryableBotAuthErrorCode,
   isNonRetryableGroupMuteErrorCode,
@@ -948,35 +945,6 @@ const isRetryableOutboxError = (errorCode: string | null): boolean => {
     !isNonRetryableBotAuthErrorCode(errorCode) &&
     !isNonRetryableGroupMuteErrorCode(errorCode)
   )
-}
-
-const formatOutboxError = (errorCode: string | null): string => {
-  const groupMuteError = formatGroupMuteOrPermissionError(errorCode)
-  if (groupMuteError) return groupMuteError
-  if (errorCode === 'BOT_POLICY_DENIED' || errorCode === 'AICLAW_POLICY_DENIED') return BOT_POLICY_DENIED_FALLBACK
-  if (errorCode === 'BOT_PRIVATE') return BOT_PRIVATE_ERROR_MESSAGE
-  if (errorCode === 'BOT_NOT_FRIEND') return BOT_NOT_FRIEND_ERROR_MESSAGE
-  if (errorCode === 'SEND_KEY_CONFLICT') return '发送键冲突 (409 SEND_KEY_CONFLICT)'
-  if (errorCode === 'SEND_IN_PROGRESS') return '消息正在处理中，请稍后重试 (503 SEND_IN_PROGRESS)'
-  if (errorCode === 'MESSAGE_CACHE_UNAVAILABLE') return '消息缓存暂不可用，请稍后重试 (503 MESSAGE_CACHE_UNAVAILABLE)'
-  if (
-    errorCode === 'MESSAGE_DELIVERY_UNAVAILABLE' ||
-    errorCode === 'SERVICE_UNAVAILABLE' ||
-    errorCode === 'MQ_SEND_FAILED' ||
-    errorCode === 'MESSAGE_PUBLISH_FAILED' ||
-    errorCode === 'HTTP_503'
-  ) {
-    return `消息发送暂不可用，请点击重试 (503 ${errorCode})`
-  }
-  if (errorCode === 'INVALID_ARGUMENT') return '消息参数或附件校验失败，请重新上传发送 (400 INVALID_ARGUMENT)'
-  if (errorCode === 'ATTACHMENT_ALREADY_BOUND') return '附件已被绑定 (409 ATTACHMENT_ALREADY_BOUND)'
-  if (errorCode === 'ATTACHMENT_EXPIRED') return '附件已过期，请重新上传 (410 ATTACHMENT_EXPIRED)'
-  if (errorCode === 'ATTACHMENT_NOT_FOUND') return '附件不存在或无权绑定 (404 ATTACHMENT_NOT_FOUND)'
-  if (errorCode === 'MEMBER_EPOCH_STALE') return '成员代次已变更，请刷新后重发 (409 MEMBER_EPOCH_STALE)'
-  if (errorCode === 'USER_BLOCKED') return '因屏蔽关系无法发送 (403 USER_BLOCKED)'
-  if (errorCode === 'USER_NOT_FOUND') return '该 Bot 已停用或已删除 (404 USER_NOT_FOUND)'
-  if (errorCode === 'ROOM_FORBIDDEN') return '无权访问该房间 (404 ROOM_FORBIDDEN)'
-  return `发送失败 (${errorCode || 'NETWORK_ERROR'})`
 }
 
 const handleDragOver = () => {

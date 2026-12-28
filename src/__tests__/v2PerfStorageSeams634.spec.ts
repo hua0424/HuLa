@@ -3,7 +3,7 @@ import { join, resolve } from 'node:path'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { computed, defineComponent, h, nextTick, ref, watch } from 'vue'
+import { computed, defineComponent, h, nextTick, watch } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import {
   makeBotDetail,
@@ -16,10 +16,9 @@ import {
   makeTimelineItem
 } from '@/__tests__/helpers/v2Fixtures'
 import V2ImageLightbox from '@/components/chat-render/V2ImageLightbox.vue'
-import V2BotManagementOverlays from '@/components/V2BotManagementOverlays.vue'
+import V2BotHistoryDrawer from '@/components/V2BotHistoryDrawer.vue'
 import V2ChatPane from '@/components/V2ChatPane.vue'
 import V2ProfilePane from '@/components/V2ProfilePane.vue'
-import { useV2BotManagement } from '@/components/useV2BotManagement'
 import { bindV2CoreContext, resetV2CoreContextForTest } from '@/core/context'
 import { createM1EvidenceRecorder, sharedM1EvidenceRecorder } from '@/core/m1Evidence'
 import { buildRoomTimeline, createRoomTimelineCache } from '@/core/seq'
@@ -951,7 +950,7 @@ describe('aichat V2 #634: reactivity isolation, storage optimization, ObjectURL 
       wrapper.unmount()
     })
 
-    it('#633 P2-D2: V2BotManagementOverlays renders turn.resultText when present and falls back to turn.text', async () => {
+    it('#633 P2-D2: V2BotHistoryDrawer renders turn.resultText when present and falls back to turn.text', async () => {
       const platform = createPlatformContainer({ mode: 'mock', runtimePlatform: 'web' })
       const sessionStore = useV2SessionStore()
       const botStore = useV2BotStore()
@@ -982,14 +981,7 @@ describe('aichat V2 #634: reactivity isolation, storage optimization, ObjectURL 
         }
       ]
 
-      const HostHarness = defineComponent({
-        setup() {
-          const controller = useV2BotManagement(ref(true))
-          return () => h(V2BotManagementOverlays, { controller })
-        }
-      })
-
-      const wrapper = mount(HostHarness)
+      const wrapper = mount(V2BotHistoryDrawer)
       expect(wrapper.get('[data-testid="v2-bot-history-turn-0"]').text()).toContain('来自 resultText 的截断正文预览')
       expect(wrapper.get('[data-testid="v2-bot-history-turn-1"]').text()).toContain('来自兼容 text 字段的回退预览')
       wrapper.unmount()

@@ -243,13 +243,12 @@ import { AlertCircle, AtSign, Bot, FileText, Image as ImageIcon, Paperclip, Send
 import { nextTick, ref, watch } from 'vue'
 import { ensurePermissionOnGesture } from '@/core/botTerminalNotifier'
 import { getV2CoreContext } from '@/core/context'
+import { formatChatSendError } from '@/core/errorMessages'
 import { createImeComposerGuard } from '@/core/ime'
 import { isSupportedImageMime, MAX_ATTACHMENTS_PER_MESSAGE, validateHumanTextLimit } from '@/core/messageBody'
 import type { V2RoomBusyEntry } from '@/core/stores/bot'
 import type { V2InFlightUpload } from '@/core/stores/chat'
 import {
-  formatBotShareAuthError,
-  formatGroupMuteOrPermissionError,
   normalizeMentions,
   type RoomMemberDto,
   resolveRoomDisplayName,
@@ -257,7 +256,6 @@ import {
   type V2TimelineItem
 } from '@/core/types'
 import { MAX_ATTACHMENT_BYTES, type PickedFile } from '@/platform/contracts/file'
-import { V2HttpError } from '@/platform/contracts/http'
 import { filesToPickedFiles } from '@/platform/shared/fileUtils'
 
 const props = defineProps<{
@@ -383,16 +381,6 @@ const maybeRequestBotNotifyPermission = (mentions?: string[]) => {
   }
 }
 
-const formatLocalUploadError = (error: unknown): string => {
-  if (error instanceof V2HttpError && error.status === 403) {
-    const groupMuteError = formatGroupMuteOrPermissionError(error.code)
-    if (groupMuteError) return groupMuteError
-    const authError = formatBotShareAuthError(error.code, error.message)
-    if (authError) return authError
-  }
-  return error instanceof Error ? error.message : String(error)
-}
-
 const stagePickedFiles = (incoming: PickedFile[]): boolean => {
   if (incoming.length === 0) return false
   // #624：单次多选/拖入/粘贴或累加超过 5 个附件时，整批拒绝（绝不静默截断前 5 个）
@@ -446,7 +434,7 @@ const pickAndStage = async (accept: 'image' | 'file') => {
     stagePickedFiles(files)
   } catch (error) {
     if (props.room.roomId !== targetRoomId) return
-    localError.value = formatLocalUploadError(error)
+    localError.value = formatChatSendError(error)
   }
 }
 
@@ -469,7 +457,7 @@ const stageWebFiles = (files: FileList | File[]) => {
     const picked = filesToPickedFiles(rawList, MAX_ATTACHMENT_BYTES)
     stagePickedFiles(picked)
   } catch (error) {
-    localError.value = formatLocalUploadError(error)
+    localError.value = formatChatSendError(error)
   }
 }
 

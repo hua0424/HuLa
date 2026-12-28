@@ -184,8 +184,9 @@ import V2MarkdownContent from '@/components/chat-render/V2MarkdownContent.vue'
 import V2StaticHtmlFrame from '@/components/chat-render/V2StaticHtmlFrame.vue'
 import { copyTextToClipboard } from '@/core/clipboard'
 import { getV2CoreContext } from '@/core/context'
+import { classifyAttachmentError } from '@/core/errorMessages'
 import type { MixedAttachmentItem } from '@/core/messageBody'
-import { SessionEpochStaleError, V2HttpError } from '@/platform/contracts/http'
+import { SessionEpochStaleError } from '@/platform/contracts/http'
 
 const props = withDefaults(
   defineProps<{
@@ -255,26 +256,6 @@ const formatByteSize = (bytes: number): string => {
   if (bytes < 1024) return `${bytes} B`
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`
   return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`
-}
-
-const classifyPreviewError = (error: unknown): { code: string; message: string; retryable: boolean } => {
-  if (error instanceof V2HttpError) {
-    if (error.status === 410 || error.code === 'ATTACHMENT_EXPIRED') {
-      return { code: 'ATTACHMENT_EXPIRED', message: '附件已过期，无法预览 (410)', retryable: false }
-    }
-    if (error.status === 404 || error.code === 'ATTACHMENT_NOT_FOUND') {
-      return { code: 'ATTACHMENT_NOT_FOUND', message: '附件不存在或当前无权访问 (404)', retryable: false }
-    }
-    if (error.status === 503 || error.code === 'ATTACHMENT_UNAVAILABLE') {
-      return { code: 'ATTACHMENT_UNAVAILABLE', message: '附件服务暂不可用，请稍后重试 (503)', retryable: true }
-    }
-    return { code: error.code, message: `${error.code}: ${error.message}`, retryable: true }
-  }
-  return {
-    code: 'PREVIEW_LOAD_ERROR',
-    message: error instanceof Error ? error.message : String(error),
-    retryable: true
-  }
 }
 
 const abortAndClearMemory = () => {
@@ -350,7 +331,7 @@ const loadContent = async () => {
     ) {
       return
     }
-    loadError.value = classifyPreviewError(error)
+    loadError.value = classifyAttachmentError(error, 'preview')
   } finally {
     if (activeAbort === ctrl) {
       loading.value = false
