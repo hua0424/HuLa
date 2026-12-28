@@ -15,7 +15,7 @@ import * as botRuntimeModule from '@/core/stores/botRuntime'
 import { useV2SessionStore } from '@/core/stores/session'
 import * as coreTypes from '@/core/types'
 import { createPlatformContainer } from '@/platform'
-import { V2HttpError } from '@/platform/contracts/http'
+import { SessionEpochStaleError, V2HttpError } from '@/platform/contracts/http'
 
 describe('v2/#639 unified errorMessages SSOT & V2BotConfigDrawer unmount-reset lifecycle', () => {
   beforeEach(() => {
@@ -506,6 +506,95 @@ describe('v2/#639 unified errorMessages SSOT & V2BotConfigDrawer unmount-reset l
       expect(wrapper.find('[data-testid="v2-bot-form-avatar-img"]').exists()).toBe(true)
       expect(wrapper.find('[data-testid="v2-bot-framework-switch-confirm"]').exists()).toBe(false)
       expect(wrapper.find('[data-testid="v2-bot-form-error"]').exists()).toBe(false)
+
+      wrapper.unmount()
+    })
+
+    it('suppresses saved emit and error mutations when unmounted during an in-flight save or on SessionEpochStaleError', async () => {
+      const platform = createPlatformContainer({ mode: 'mock', runtimePlatform: 'web' })
+      const sessionStore = useV2SessionStore()
+      const botAdminStore = botAdminModule.useV2BotAdminStore()
+      sessionStore.bindPlatform(platform)
+
+      const host = makeHostSummary({ hostId: 'h_639_race', online: true })
+      const bot = makeBotDetail({
+        botId: 'bot_639_race',
+        hostId: 'h_639_race',
+        displayName: '竞态测试助手',
+        configVersion: '1'
+      })
+      botAdminStore.hosts = [host]
+      botAdminStore.selectedHostId = host.hostId
+      botAdminStore.bots = [bot]
+
+      // 1) In-flight save resolves after drawer unmounts -> must NOT emit 'saved'
+      let resolveSave!: (value: coreTypes.BotDetail) => void
+      const updateSpy = vi.spyOn(botAdminStore, 'updateBot').mockImplementationOnce(
+        () =>
+          new Promise<coreTypes.BotDetail>((resolve) => {
+            resolveSave = resolve
+          })
+      )
+
+      const savedEvents: string[] = []
+      const configTarget = ref<V2BotConfigTarget | null>({ mode: 'edit', bot })
+      const Harness = defineComponent({
+        setup() {
+          return () =>
+            configTarget.value
+              ? h(V2BotConfigDrawer, {
+                  target: configTarget.value,
+                  desktopLayout: true,
+                  onClose: () => {
+                    configTarget.value = null
+                  },
+                  onSaved: (msg: string) => {
+                    savedEvents.push(msg)
+                  }
+                })
+              : null
+        }
+      })
+
+      const wrapper = mount(Harness)
+      await flushPromises()
+      await wrapper.get('[data-testid="v2-bot-form-name"]').setValue('新名称')
+      await wrapper.get('[data-testid="v2-bot-form"]').trigger('submit')
+      expect(updateSpy).toHaveBeenCalledTimes(1)
+
+      // Unmount drawer while request is still in flight
+      configTarget.value = null
+      await flushPromises()
+      expect(wrapper.find('[data-testid="v2-bot-form"]').exists()).toBe(false)
+
+      // Settle save after unmount
+      resolveSave({ ...bot, displayName: '新名称', configVersion: '2' })
+      await flushPromises()
+      expect(savedEvents).toEqual([])
+
+      // 2) SessionEpochStaleError while mounted -> silently ignored (no error banner)
+      updateSpy.mockRejectedValueOnce(new SessionEpochStaleError(1, 2, 'v2Bot.updateBot'))
+      configTarget.value = { mode: 'edit', bot }
+      await flushPromises()
+      await wrapper.get('[data-testid="v2-bot-form"]').trigger('submit')
+      await flushPromises()
+      expect(wrapper.find('[data-testid="v2-bot-form-error"]').exists()).toBe(false)
+      expect(savedEvents).toEqual([])
+
+      // 3) Rejection after unmount -> silently ignored (no unhandled rejection or state error)
+      let rejectSave!: (reason: unknown) => void
+      updateSpy.mockImplementationOnce(
+        () =>
+          new Promise<coreTypes.BotDetail>((_, reject) => {
+            rejectSave = reject
+          })
+      )
+      await wrapper.get('[data-testid="v2-bot-form"]').trigger('submit')
+      configTarget.value = null
+      await flushPromises()
+      rejectSave(new V2HttpError(500, 'SAVE_FAILED', 'boom after unmount', 'r_unmount'))
+      await flushPromises()
+      expect(savedEvents).toEqual([])
 
       wrapper.unmount()
     })

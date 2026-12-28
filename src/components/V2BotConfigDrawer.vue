@@ -339,7 +339,7 @@
 
 <script setup lang="ts">
 import { AlertTriangle, ArrowLeft, Bot, RefreshCw, X } from 'lucide-vue-next'
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
 import type { V2BotConfigTarget } from '@/components/useV2BotManagement'
 import { resolveV2Endpoints } from '@/config/deployment'
 import { resolveAvatarDisplayUrl } from '@/core/api'
@@ -353,6 +353,7 @@ import {
   normalizeBotSharePolicy
 } from '@/core/types'
 import { MAX_AVATAR_BYTES, type PickedFile } from '@/platform/contracts/file'
+import { SessionEpochStaleError } from '@/platform/contracts/http'
 
 const normalizeDraftNullable = (raw: string): string | null => {
   const trimmed = raw.trim()
@@ -406,6 +407,11 @@ const formReasoningEffort = ref(initialBot?.reasoningEffort ?? '')
 const showFrameworkSwitchConfirm = ref(false)
 const submitting = ref(false)
 const formError = ref<string | null>(null)
+let isUnmounted = false
+
+onBeforeUnmount(() => {
+  isUnmounted = true
+})
 
 const selectedHost = computed(() => botAdminStore.selectedHost)
 
@@ -614,7 +620,9 @@ const executeSubmitBotForm = async () => {
         enabled: formEnabled.value,
         avatarFile: pendingAvatarFile.value
       })
-      emit('saved', `已创建 Bot「${created.bot.displayName}」(v${created.bot.configVersion})`)
+      if (!isUnmounted) {
+        emit('saved', `已创建 Bot「${created.bot.displayName}」(v${created.bot.configVersion})`)
+      }
     } else if (formMode.value === 'edit' && editingBotId.value) {
       const normalizedDescription = normalizeDraftNullable(formDescription.value)
       const descriptionChanged = normalizedDescription !== editingOriginalDescription.value
@@ -641,13 +649,18 @@ const executeSubmitBotForm = async () => {
             ? { avatarUrl: null }
             : {})
       })
-      editingConfigVersion.value = updated.configVersion
-      emit('saved', `已保存 Bot「${updated.displayName}」配置 (v${updated.configVersion})`)
+      if (!isUnmounted) {
+        editingConfigVersion.value = updated.configVersion
+        emit('saved', `已保存 Bot「${updated.displayName}」配置 (v${updated.configVersion})`)
+      }
     }
   } catch (error) {
+    if (isUnmounted || error instanceof SessionEpochStaleError) return
     formError.value = formatHostRpcError(error)
   } finally {
-    submitting.value = false
+    if (!isUnmounted) {
+      submitting.value = false
+    }
   }
 }
 </script>
