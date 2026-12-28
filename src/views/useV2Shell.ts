@@ -2,11 +2,11 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { setBotTerminalSelectRoomHandler } from '@/core/botTerminalNotifier'
 import { getV2CoreContext } from '@/core/context'
+import { formatCancelBotTaskError, formatChatSendError } from '@/core/errorMessages'
 import { useV2BotStore } from '@/core/stores/bot'
 import { useV2ChatStore } from '@/core/stores/chat'
 import { useV2ContactsStore } from '@/core/stores/contacts'
 import { useV2SessionStore } from '@/core/stores/session'
-import { formatBotShareAuthError, formatGroupMuteOrPermissionError } from '@/core/types'
 import type { PublicUser } from '@/platform/contracts/auth'
 import type { PickedFile } from '@/platform/contracts/file'
 import { SessionEpochStaleError, V2HttpError } from '@/platform/contracts/http'
@@ -257,22 +257,6 @@ export function useV2Shell() {
     }
   }
 
-  const formatSendError = (error: unknown): string => {
-    if (error instanceof V2HttpError && error.status === 403) {
-      const groupMuteError = formatGroupMuteOrPermissionError(error.code)
-      if (groupMuteError) return groupMuteError
-      const authError = formatBotShareAuthError(error.code, error.message)
-      if (authError) return authError
-    }
-    if (error instanceof V2HttpError && error.status === 404 && error.code === 'USER_NOT_FOUND') {
-      return '该 Bot 已停用或已删除，无法发送消息 (404 USER_NOT_FOUND)'
-    }
-    if (error instanceof V2HttpError && error.status === 503) {
-      return `消息发送暂不可用，请点击重试 (503 ${error.code || 'SERVICE_UNAVAILABLE'})`
-    }
-    return error instanceof Error ? error.message : String(error)
-  }
-
   const syncRoomsIfUserMutedError = (error: unknown) => {
     if (
       error instanceof V2HttpError &&
@@ -290,7 +274,7 @@ export function useV2Shell() {
       await chatStore.sendTextMessage(chatStore.activeRoomId, text, meta)
     } catch (error) {
       syncRoomsIfUserMutedError(error)
-      sendError.value = formatSendError(error)
+      sendError.value = formatChatSendError(error)
     }
   }
 
@@ -308,16 +292,6 @@ export function useV2Shell() {
       .catch(() => {})
   }
 
-  const formatCancelTaskError = (error: unknown): string => {
-    if (error instanceof V2HttpError) {
-      if (error.status === 403) {
-        return '无权停止该 Bot 任务 (403)'
-      }
-      return `停止 Bot 任务失败 (${error.status} ${error.code || 'HTTP_ERROR'}): ${error.message}`
-    }
-    return `停止 Bot 任务失败：${error instanceof Error ? error.message : String(error)}`
-  }
-
   const handleCancelTask = async (payload: { roomId: string; messageId: string; botId: string }) => {
     const key = `${payload.roomId}::${payload.messageId}::${payload.botId}`
     if (cancellingKeys.value[key]) return
@@ -331,7 +305,7 @@ export function useV2Shell() {
       await botStore.cancelBotTask(payload.roomId, payload.messageId, payload.botId)
     } catch (error) {
       if (error instanceof SessionEpochStaleError) return
-      cancelError.value = formatCancelTaskError(error)
+      cancelError.value = formatCancelBotTaskError(error)
       cancelErrorTimer = setTimeout(() => {
         cancelError.value = null
         cancelErrorTimer = null
@@ -372,7 +346,7 @@ export function useV2Shell() {
         return
       }
       syncRoomsIfUserMutedError(error)
-      const msg = formatSendError(error)
+      const msg = formatChatSendError(error)
       if (chatStore.activeRoomId === targetRoomId) {
         sendError.value = msg
       }
@@ -403,7 +377,7 @@ export function useV2Shell() {
     } catch (error) {
       if (error instanceof Error && error.name === 'AbortError') return
       syncRoomsIfUserMutedError(error)
-      sendError.value = formatSendError(error)
+      sendError.value = formatChatSendError(error)
     }
   }
 
@@ -413,7 +387,7 @@ export function useV2Shell() {
     try {
       await chatStore.retryOutboxMessage(chatStore.activeRoomId, clientMessageId)
     } catch (error) {
-      sendError.value = formatSendError(error)
+      sendError.value = formatChatSendError(error)
     }
   }
 

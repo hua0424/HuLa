@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { getV2CoreContext, registerV2EpochResetHandler } from '@/core/context'
+import { classifyBotHistoryError, formatHostRpcError, type V2BotHistoryError } from '@/core/errorMessages'
 import { useV2ContactsStore } from '@/core/stores/contacts'
 import { onStoreEvent } from '@/core/stores/storeEvents'
 import type {
@@ -17,7 +18,9 @@ import type {
   HostSummary
 } from '@/core/types'
 import type { PickedFile } from '@/platform/contracts/file'
-import { SessionEpochStaleError, V2HttpError } from '@/platform/contracts/http'
+import { SessionEpochStaleError } from '@/platform/contracts/http'
+
+export { classifyBotHistoryError, formatHostRpcError, type V2BotHistoryError } from '@/core/errorMessages'
 
 export interface V2IssuedHostSecret {
   hostId: string
@@ -34,83 +37,12 @@ export interface V2HostFrameworkModelsEntry {
   fetchedAt: string | null
 }
 
-export interface V2BotHistoryError {
-  code: string
-  status?: number
-  message: string
-}
-
 export function makeHostFrameworkKey(hostId: string, frameworkId: string): string {
   return `${hostId}::${frameworkId}`
 }
 
 export function resolveHistorySessionRoomKey(session: BotHistorySessionDto): string {
   return (session.roomKey || session.sessionRef || session.roomId || '').trim()
-}
-
-export function formatHostRpcError(error: unknown): string {
-  if (error instanceof V2HttpError) {
-    if (error.code === 'FRAMEWORK_UNAVAILABLE') {
-      return `目标框架当前不可用 (${error.code}): ${error.message}`
-    }
-    if (error.code === 'FRAMEWORK_NOT_CONFIGURED') {
-      return `尚未配置执行框架 (${error.code}): ${error.message}`
-    }
-    if (error.code === 'INVALID_RUNTIME_OPTION') {
-      return `模型或思考强度配置无效 (${error.code}): ${error.message}`
-    }
-    if (error.status === 503 || error.code === 'HOST_OFFLINE') {
-      return `Host 当前离线，请先启动并连接 Host (503 ${error.code || 'HOST_OFFLINE'})`
-    }
-    if (error.status === 504 || error.code === 'HOST_SCAN_TIMEOUT') {
-      return `Host 扫描或模型拉取超时 (504 ${error.code || 'HOST_SCAN_TIMEOUT'})，请稍后重试`
-    }
-    return `${error.code}: ${error.message}`
-  }
-  if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) {
-    return '请求超时，请检查 Host 连接状态后重试'
-  }
-  return error instanceof Error ? error.message : String(error)
-}
-
-export function classifyBotHistoryError(error: unknown): V2BotHistoryError {
-  if (error instanceof V2HttpError) {
-    if (error.status === 403 || error.status === 404 || error.code === 'USER_NOT_FOUND') {
-      return {
-        code: error.code || 'FORBIDDEN',
-        status: error.status,
-        message: '仅 Bot 主人可查看执行历史，当前账号无权访问或 Bot 已删除'
-      }
-    }
-    if (
-      error.status === 503 ||
-      error.code === 'HOST_OFFLINE' ||
-      error.code === 'HISTORY_CONNECTION_LOST' ||
-      error.code === 'ROUTE_UNCERTAIN'
-    ) {
-      return {
-        code: error.code || 'HOST_OFFLINE',
-        status: error.status,
-        message: 'Host 当前未连接或已离线，无法读取执行历史 (503 HOST_OFFLINE)'
-      }
-    }
-    if (error.status === 504 || error.code === 'HISTORY_QUERY_TIMEOUT') {
-      return {
-        code: error.code || 'HISTORY_QUERY_TIMEOUT',
-        status: error.status,
-        message: '查询执行历史超时 (504)，请稍后重试'
-      }
-    }
-    return {
-      code: error.code || 'HTTP_ERROR',
-      status: error.status,
-      message: `${error.code}: ${error.message}`
-    }
-  }
-  return {
-    code: 'UNKNOWN_ERROR',
-    message: error instanceof Error ? error.message : String(error)
-  }
 }
 
 export const useV2BotAdminStore = defineStore('v2-bot-admin', () => {

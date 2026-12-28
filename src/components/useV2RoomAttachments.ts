@@ -1,6 +1,7 @@
 import { onBeforeUnmount, onMounted, type Ref, ref } from 'vue'
 import type { LightboxItem, LightboxState } from '@/components/chat-render/lightboxTypes'
 import { getV2CoreContext } from '@/core/context'
+import { classifyAttachmentError, type ClassifiedAttachmentError } from '@/core/errorMessages'
 import { BOT_FULL_TEXT_EXPAND_MAX_BYTES } from '@/core/markdown'
 import {
   FULL_TEXT_ATTACHMENT_ROLE,
@@ -9,18 +10,14 @@ import {
   normalizeMessageBody
 } from '@/core/messageBody'
 import type { V2TimelineItem } from '@/core/types'
-import { SessionEpochStaleError, V2HttpError } from '@/platform/contracts/http'
+import { SessionEpochStaleError } from '@/platform/contracts/http'
 
 export interface AttachmentPreviewEntry {
   url: string
   localCached: boolean
 }
 
-export interface AttachmentErrorEntry {
-  code: string
-  message: string
-  retryable: boolean
-}
+export type AttachmentErrorEntry = ClassifiedAttachmentError
 
 export interface MessageAttachmentSlice {
   previews: Record<string, AttachmentPreviewEntry>
@@ -83,26 +80,6 @@ export function useV2RoomAttachments(options: { roomId: Ref<string | null>; visi
     for (const url of Array.from(roomRetainedUrls)) {
       roomRetainedUrls.delete(url)
       ctx?.platform.file.releaseObjectUrl?.(url)
-    }
-  }
-
-  const classifyAttachmentLoadError = (error: unknown): AttachmentErrorEntry => {
-    if (error instanceof V2HttpError) {
-      if (error.status === 410 || error.code === 'ATTACHMENT_EXPIRED') {
-        return { code: 'ATTACHMENT_EXPIRED', message: '附件已过期，未缓存到本地', retryable: false }
-      }
-      if (error.status === 404 || error.code === 'ATTACHMENT_NOT_FOUND') {
-        return { code: 'ATTACHMENT_NOT_FOUND', message: '附件不存在或当前无权访问', retryable: false }
-      }
-      if (error.status === 503 || error.code === 'ATTACHMENT_UNAVAILABLE') {
-        return { code: 'ATTACHMENT_UNAVAILABLE', message: '附件存储暂不可用，请稍后重试', retryable: true }
-      }
-      return { code: error.code, message: `${error.code}: ${error.message}`, retryable: true }
-    }
-    return {
-      code: 'DOWNLOAD_ERROR',
-      message: error instanceof Error ? error.message : String(error),
-      retryable: true
     }
   }
 
@@ -194,7 +171,7 @@ export function useV2RoomAttachments(options: { roomId: Ref<string | null>; visi
         if (!ctx.platform.sessionEpoch.isCurrent(epoch) || options.roomId.value !== currentRoomId) return
         attachmentErrorById.value = {
           ...attachmentErrorById.value,
-          [body.attachmentId]: classifyAttachmentLoadError(error)
+          [body.attachmentId]: classifyAttachmentError(error, 'attachment')
         }
       } finally {
         settled = true
@@ -285,7 +262,7 @@ export function useV2RoomAttachments(options: { roomId: Ref<string | null>; visi
       if (!ctx.platform.sessionEpoch.isCurrent(epoch) || options.roomId.value !== currentRoomId) return
       attachmentErrorById.value = {
         ...attachmentErrorById.value,
-        [body.attachmentId]: classifyAttachmentLoadError(error)
+        [body.attachmentId]: classifyAttachmentError(error, 'attachment')
       }
     } finally {
       if (attachmentAbortControllers.get(body.attachmentId) === ctrl) {
@@ -339,7 +316,7 @@ export function useV2RoomAttachments(options: { roomId: Ref<string | null>; visi
         if (!ctx.platform.sessionEpoch.isCurrent(epoch) || options.roomId.value !== currentRoomId) return
         attachmentErrorById.value = {
           ...attachmentErrorById.value,
-          [body.attachmentId]: classifyAttachmentLoadError(error)
+          [body.attachmentId]: classifyAttachmentError(error, 'attachment')
         }
       } finally {
         if (attachmentAbortControllers.get(body.attachmentId) === ctrl) {
@@ -372,7 +349,7 @@ export function useV2RoomAttachments(options: { roomId: Ref<string | null>; visi
       if (!ctx.platform.sessionEpoch.isCurrent(epoch) || options.roomId.value !== currentRoomId) return
       attachmentErrorById.value = {
         ...attachmentErrorById.value,
-        [body.attachmentId]: classifyAttachmentLoadError(error)
+        [body.attachmentId]: classifyAttachmentError(error, 'attachment')
       }
     } finally {
       const isCurrentCtrl = attachmentAbortControllers.get(body.attachmentId) === ctrl
@@ -384,26 +361,6 @@ export function useV2RoomAttachments(options: { roomId: Ref<string | null>; visi
         delete nextLoading[body.attachmentId]
         loadingAttachments.value = nextLoading
       }
-    }
-  }
-
-  const classifyFullTextLoadError = (error: unknown): AttachmentErrorEntry => {
-    if (error instanceof V2HttpError) {
-      if (error.status === 410 || error.code === 'ATTACHMENT_EXPIRED') {
-        return { code: 'ATTACHMENT_EXPIRED', message: '完整回复已过期，无法展开，请查看上方预览', retryable: false }
-      }
-      if (error.status === 404 || error.code === 'ATTACHMENT_NOT_FOUND') {
-        return { code: 'ATTACHMENT_NOT_FOUND', message: '完整回复不存在或当前无权访问', retryable: false }
-      }
-      if (error.status === 503 || error.code === 'ATTACHMENT_UNAVAILABLE') {
-        return { code: 'ATTACHMENT_UNAVAILABLE', message: '完整回复加载暂不可用，请稍后重试', retryable: true }
-      }
-      return { code: error.code, message: `${error.code}: ${error.message}`, retryable: true }
-    }
-    return {
-      code: 'FULL_TEXT_LOAD_ERROR',
-      message: error instanceof Error ? error.message : String(error),
-      retryable: true
     }
   }
 
@@ -524,7 +481,7 @@ export function useV2RoomAttachments(options: { roomId: Ref<string | null>; visi
             expanded: false,
             loading: false,
             text: null,
-            error: classifyFullTextLoadError(error)
+            error: classifyAttachmentError(error, 'fullText')
           }
         }
       } finally {

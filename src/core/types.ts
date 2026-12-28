@@ -172,56 +172,20 @@ export function normalizeBotMode(raw: unknown): BotMode {
   return raw === 'DIRECT_ONLY' || raw === 'OFF' || raw === 'ALL' ? raw : 'DIRECT_ONLY'
 }
 
-export const BOT_POLICY_DENIED_FALLBACK = '当前策略已限制该 Bot 操作（BOT_POLICY_DENIED）'
-export const BOT_PRIVATE_ERROR_MESSAGE = '该 Bot 仅主人可用或已暂停对外服务 (403 BOT_PRIVATE)'
-export const BOT_NOT_FRIEND_ERROR_MESSAGE = '你与该 Bot 尚非好友，无法发起私聊 (403 BOT_NOT_FRIEND)'
-
-export function formatBotPolicyDeniedError(serverMessage?: string | null): string {
-  const trimmed = typeof serverMessage === 'string' ? serverMessage.trim() : ''
-  if (!trimmed || trimmed === 'HTTP 403') {
-    return BOT_POLICY_DENIED_FALLBACK
-  }
-  return trimmed.includes('BOT_POLICY_DENIED') ? trimmed : `${trimmed}（BOT_POLICY_DENIED）`
-}
-
-export function formatBotShareAuthError(code: string | null | undefined, serverMessage?: string | null): string | null {
-  if (code === 'BOT_POLICY_DENIED' || code === 'AICLAW_POLICY_DENIED') {
-    return formatBotPolicyDeniedError(serverMessage)
-  }
-  if (code === 'BOT_PRIVATE') {
-    return BOT_PRIVATE_ERROR_MESSAGE
-  }
-  if (code === 'BOT_NOT_FRIEND') {
-    return BOT_NOT_FRIEND_ERROR_MESSAGE
-  }
-  return null
-}
-
-export function isNonRetryableBotAuthErrorCode(code: string | null | undefined): boolean {
-  return (
-    code === 'BOT_POLICY_DENIED' ||
-    code === 'AICLAW_POLICY_DENIED' ||
-    code === 'BOT_PRIVATE' ||
-    code === 'BOT_NOT_FRIEND'
-  )
-}
-
-export const ROOM_MUTED_ERROR_MESSAGE = '当前已开启全员禁言，仅群主和管理员可发言或上传文件 (403 ROOM_MUTED)'
-export const MEMBER_MUTED_ERROR_MESSAGE = '你已被管理员禁言，暂无法发言或上传文件 (403 MEMBER_MUTED)'
-export const BOT_MUTED_ERROR_MESSAGE = '该 Bot 已被禁言，暂不可触发 (403 BOT_MUTED)'
-export const GROUP_PERMISSION_DENIED_ERROR_MESSAGE = '当前群角色无权执行此操作 (403 GROUP_PERMISSION_DENIED)'
-
-export function formatGroupMuteOrPermissionError(code: string | null | undefined): string | null {
-  if (code === 'ROOM_MUTED') return ROOM_MUTED_ERROR_MESSAGE
-  if (code === 'MEMBER_MUTED') return MEMBER_MUTED_ERROR_MESSAGE
-  if (code === 'BOT_MUTED') return BOT_MUTED_ERROR_MESSAGE
-  if (code === 'GROUP_PERMISSION_DENIED') return GROUP_PERMISSION_DENIED_ERROR_MESSAGE
-  return null
-}
-
-export function isNonRetryableGroupMuteErrorCode(code: string | null | undefined): boolean {
-  return code === 'ROOM_MUTED' || code === 'MEMBER_MUTED' || code === 'BOT_MUTED'
-}
+export {
+  BOT_MUTED_ERROR_MESSAGE,
+  BOT_NOT_FRIEND_ERROR_MESSAGE,
+  BOT_POLICY_DENIED_FALLBACK,
+  BOT_PRIVATE_ERROR_MESSAGE,
+  formatBotPolicyDeniedError,
+  formatBotShareAuthError,
+  formatGroupMuteOrPermissionError,
+  GROUP_PERMISSION_DENIED_ERROR_MESSAGE,
+  isNonRetryableBotAuthErrorCode,
+  isNonRetryableGroupMuteErrorCode,
+  MEMBER_MUTED_ERROR_MESSAGE,
+  ROOM_MUTED_ERROR_MESSAGE
+} from './errorMessages'
 
 export interface RoomListPageDto {
   items: RoomSummaryDto[]

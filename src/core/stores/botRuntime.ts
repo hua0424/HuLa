@@ -3,6 +3,7 @@ import { ref } from 'vue'
 import { formatBotTerminalTitle, resolveAccountLabel } from '@/core/accountLabel'
 import { notifyBotTerminal } from '@/core/botTerminalNotifier'
 import { getV2CoreContext, registerV2EpochResetHandler } from '@/core/context'
+import { formatBotRefreshError } from '@/core/errorMessages'
 import { parseSeqBigInt } from '@/core/seq'
 import { useV2BotAdminStore } from '@/core/stores/botAdmin'
 import { useV2ChatStore } from '@/core/stores/chat'
@@ -23,6 +24,8 @@ import {
   parseChatRunProgressPayload
 } from '@/core/types'
 import { SessionEpochStaleError, V2HttpError } from '@/platform/contracts/http'
+
+export { formatBotRefreshError } from '@/core/errorMessages'
 
 export const HANDOVER_UNCONFIRMED_MS = 5_000
 export const BOT_STATUS_POLL_INTERVAL_MS = 60_000
@@ -171,28 +174,6 @@ function isValidServerTaskItem(item: unknown): item is BotTaskViewDto {
     typeof rec.state === 'string' &&
     rec.state.trim().length > 0
   )
-}
-
-export function formatBotRefreshError(error: unknown): string {
-  if (error instanceof V2HttpError) {
-    if (error.status === 404 && error.code === 'RUN_NOT_FOUND') {
-      return '状态暂无法确认，正在向服务端核验最新任务状态'
-    }
-    if (error.status === 404 && error.code === 'ROOM_FORBIDDEN') {
-      return '当前已无权访问该房间 (404 ROOM_FORBIDDEN)'
-    }
-    if (error.status === 409 && error.code === 'RUN_RESULT_CONFLICT') {
-      return '任务结果冲突，请保留已有终态 (409 RUN_RESULT_CONFLICT)'
-    }
-    if (error.status === 503 || error.code === 'HOST_OFFLINE' || error.code === 'RUN_QUERY_INTERRUPTED') {
-      return 'Host 离线或连接中断，暂无法刷新 (503 HOST_OFFLINE)'
-    }
-    if (error.status === 504 || error.code === 'RUN_QUERY_TIMEOUT') {
-      return '刷新任务超时 (504)，请稍后重试'
-    }
-    return `${error.code}: ${error.message}`
-  }
-  return error instanceof Error ? error.message : String(error)
 }
 
 /**
