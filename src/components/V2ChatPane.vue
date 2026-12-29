@@ -38,17 +38,37 @@
               <span class="truncate">{{ room ? room.displayName : '请选择一个会话' }}</span>
             </h2>
             <span
-              v-if="headerMetaBadge"
+              v-if="desktopLayout && headerMetaBadge"
               class="hidden sm:inline-flex items-center text-12px text-v2-muted bg-v2-sidebar px-8px py-2px rounded-6px border border-solid border-v2-border shrink-0">
               {{ headerMetaBadge }}
             </span>
           </div>
-          <p v-if="room && (showMessageSeq || room.muted)" class="text-11px text-v2-muted m-0 mt-2px font-v2-mono">
+          <p
+            v-if="desktopLayout && room && (showMessageSeq || room.muted)"
+            class="text-11px text-v2-muted m-0 mt-2px font-v2-mono">
             <span v-if="showMessageSeq" data-testid="v2-chat-header-seq">
               已读 seq={{ room.readSeq }} / 最新 seq={{ room.roomLastSeq }}
             </span>
             <span v-if="room.muted" :class="showMessageSeq ? 'ml-6px' : ''">
               {{ showMessageSeq ? '· 已免打扰' : '已免打扰' }}
+            </span>
+          </p>
+          <p
+            v-else-if="!desktopLayout && room && (headerMetaBadge || room.muted || showMessageSeq)"
+            class="text-11px text-v2-muted m-0 mt-1px truncate"
+            data-testid="v2-chat-header-meta">
+            <span v-if="headerMetaBadge">{{ headerMetaBadge }}</span>
+            <span v-if="room.muted" :class="headerMetaBadge ? 'ml-4px' : ''">
+              {{ headerMetaBadge ? '· 已免打扰' : '已免打扰' }}
+            </span>
+            <span
+              v-if="showMessageSeq"
+              class="font-v2-mono"
+              :class="headerMetaBadge || room.muted ? 'ml-4px' : ''"
+              data-testid="v2-chat-header-seq">
+              {{ headerMetaBadge || room.muted ? '· ' : '' }}已读 seq={{ room.readSeq }} / 最新 seq={{
+                room.roomLastSeq
+              }}
             </span>
           </p>
         </div>
@@ -100,6 +120,7 @@
             v-if="hasMore"
             type="button"
             class="px-12px py-3px rounded-full border border-solid border-v2-border bg-v2-canvas text-12px text-v2-accent hover:border-v2-accent cursor-pointer transition-colors"
+            :class="desktopLayout ? '' : 'min-h-32px'"
             data-testid="v2-chat-load-earlier"
             aria-label="加载更早消息"
             :disabled="loadingHistory"
@@ -215,6 +236,7 @@
                     v-if="getCopyableText(item)"
                     type="button"
                     class="inline-flex items-center gap-5px px-10px py-4px rounded-6px bg-v2-canvas border border-solid border-v2-border text-12px text-v2-muted hover:text-v2-ink hover:border-v2-ai-bar cursor-pointer transition-colors"
+                    :class="desktopLayout ? '' : 'min-h-32px'"
                     :data-testid="`v2-ai-copy-${item.messageId ?? item.clientMessageId}`"
                     @click="handleCopyText(`msg:${item.key}`, getCopyableText(item))">
                     <Check v-if="copiedKey === `msg:${item.key}`" :size="13" class="text-v2-online" />
@@ -225,6 +247,7 @@
                     v-if="item.messageId"
                     type="button"
                     class="inline-flex items-center gap-5px px-10px py-4px rounded-6px bg-v2-canvas border border-solid border-v2-border text-12px text-v2-muted hover:text-v2-ink hover:border-v2-ai-bar cursor-pointer transition-colors"
+                    :class="desktopLayout ? '' : 'min-h-32px'"
                     :data-testid="`v2-msg-reply-${item.messageId}`"
                     aria-label="引用回复该消息"
                     @click="selectReplyTarget(item)">
@@ -235,6 +258,7 @@
                     v-if="item.messageId && !isBotDirectOff && !currentMuteState.blocked"
                     type="button"
                     class="inline-flex items-center gap-5px px-10px py-4px rounded-6px bg-v2-active text-v2-ai-ink border-0 text-12px font-500 hover:bg-v2-ai-border cursor-pointer transition-colors"
+                    :class="desktopLayout ? '' : 'min-h-32px'"
                     :data-testid="`v2-ai-followup-${item.messageId}`"
                     aria-label="继续追问该 AI 回复"
                     @click="handleContinueFollowup(item)">
@@ -376,7 +400,8 @@
                   <button
                     v-if="item.clientMessageId && isRetryableOutboxError(item.errorCode)"
                     type="button"
-                    class="px-8px py-2px rounded-6px border border-solid border-v2-danger bg-v2-canvas text-v2-danger text-11px cursor-pointer"
+                    class="rounded-6px border border-solid border-v2-danger bg-v2-canvas text-v2-danger cursor-pointer"
+                    :class="desktopLayout ? 'px-8px py-2px text-11px' : 'min-h-34px px-10px py-6px text-12px'"
                     :data-testid="`v2-msg-retry-${item.clientMessageId}`"
                     aria-label="重试发送消息"
                     @click="$emit('retry', item.clientMessageId)">
@@ -385,7 +410,8 @@
                   <button
                     v-if="item.clientMessageId"
                     type="button"
-                    class="px-8px py-2px rounded-6px border border-solid border-v2-border bg-v2-canvas text-v2-muted text-11px cursor-pointer"
+                    class="rounded-6px border border-solid border-v2-border bg-v2-canvas text-v2-muted cursor-pointer"
+                    :class="desktopLayout ? 'px-8px py-2px text-11px' : 'min-h-34px px-10px py-6px text-12px'"
                     :data-testid="`v2-msg-discard-${item.clientMessageId}`"
                     aria-label="移除失败消息"
                     @click="$emit('discard', item.clientMessageId)">
@@ -411,6 +437,7 @@
               :can-cancel="item.isSelf || allOwnedBotIdSet.has(task.targetBotId)"
               :cancelling="isTaskCancelling(task.messageId, task.targetBotId)"
               :now-ms="nowMs"
+              :desktop-layout="desktopLayout"
               @refresh="emitRefreshTask"
               @cancel="emitCancelTask" />
           </div>
@@ -458,7 +485,8 @@
                   <button
                     v-if="canCancelRunProgress(progress)"
                     type="button"
-                    class="inline-flex items-center gap-4px px-8px py-2px rounded-6px border border-solid border-v2-danger/40 bg-v2-canvas text-v2-danger hover:border-v2-danger text-11px cursor-pointer disabled:opacity-50"
+                    class="inline-flex items-center gap-4px rounded-6px border border-solid border-v2-danger/40 bg-v2-canvas text-v2-danger hover:border-v2-danger cursor-pointer disabled:opacity-50"
+                    :class="desktopLayout ? 'px-8px py-2px text-11px' : 'min-h-34px px-10px py-6px text-12px'"
                     :data-testid="`v2-run-progress-cancel-${progress.triggerMessageId}-${progress.botId}`"
                     aria-label="停止该 Bot 任务"
                     :disabled="isTaskCancelling(progress.triggerMessageId, progress.botId)"

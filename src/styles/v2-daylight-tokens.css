@@ -51,6 +51,12 @@
   --v2-drawer-bot-width: 500px;
 }
 
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
 html,
 body {
   font-family: var(--v2-font-sans);

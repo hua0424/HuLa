@@ -1,7 +1,7 @@
 <template>
   <div
     class="w-full bg-v2-canvas text-v2-ink flex box-border overflow-hidden"
-    style="height: 100dvh"
+    style="height: 100dvh; padding-top: env(safe-area-inset-top)"
     data-testid="v2-shell-page"
     :data-layout-mode="layoutMode"
     :data-runtime-platform="runtimePlatform">
@@ -74,7 +74,11 @@
           data-testid="v2-mobile-bot-panel">
           <V2BotManagementPanel :desktop-layout="false" @start-direct="handleStartDirect" />
         </div>
-        <V2ProfilePane v-else @logout="handleLogout" @password-changed="handlePasswordChanged" />
+        <V2ProfilePane
+          v-else
+          @logout="handleLogout"
+          @password-changed="handlePasswordChanged"
+          @open-bot-hub="activeTab = 'bot'" />
       </div>
 
       <nav

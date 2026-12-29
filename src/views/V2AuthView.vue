@@ -4,7 +4,9 @@
     style="min-height: 100dvh"
     data-testid="v2-auth-page">
     <!-- 顶栏品牌标识 -->
-    <header class="w-full max-w-1080px mx-auto px-24px pt-24px flex items-center justify-between box-border">
+    <header
+      class="w-full max-w-1080px mx-auto px-24px pt-24px flex items-center justify-between box-border"
+      style="padding-top: max(24px, env(safe-area-inset-top))">
       <div class="flex items-center gap-10px">
         <div class="w-34px h-34px rounded-10px bg-v2-accent text-white flex items-center justify-center shrink-0">
           <MessageSquare :size="18" />
@@ -85,15 +87,17 @@
 
         <div v-else class="flex flex-col gap-16px">
           <!-- 登录 / 注册切换标签（保持 tablist 语义与测试锚点） -->
-          <div
-            class="flex p-3px rounded-8px bg-v2-sidebar border border-solid border-v2-border gap-4px"
-            role="tablist">
+          <div class="flex p-3px rounded-8px bg-v2-sidebar border border-solid border-v2-border gap-4px" role="tablist">
             <button
               type="button"
               role="tab"
               :aria-selected="mode === 'login'"
               class="flex-1 py-6px rounded-6px border-0 text-13px font-600 cursor-pointer transition-colors"
-              :class="mode === 'login' ? 'bg-v2-canvas text-v2-accent shadow-[0_1px_2px_rgba(15,23,42,0.05)]' : 'bg-transparent text-v2-muted hover:text-v2-ink'"
+              :class="
+                mode === 'login'
+                  ? 'bg-v2-canvas text-v2-accent shadow-[0_1px_2px_rgba(15,23,42,0.05)]'
+                  : 'bg-transparent text-v2-muted hover:text-v2-ink'
+              "
               data-testid="v2-auth-tab-login"
               aria-label="切换到登录表单"
               @click="switchMode('login')">
@@ -104,7 +108,11 @@
               role="tab"
               :aria-selected="mode === 'register'"
               class="flex-1 py-6px rounded-6px border-0 text-13px font-600 cursor-pointer transition-colors"
-              :class="mode === 'register' ? 'bg-v2-canvas text-v2-accent shadow-[0_1px_2px_rgba(15,23,42,0.05)]' : 'bg-transparent text-v2-muted hover:text-v2-ink'"
+              :class="
+                mode === 'register'
+                  ? 'bg-v2-canvas text-v2-accent shadow-[0_1px_2px_rgba(15,23,42,0.05)]'
+                  : 'bg-transparent text-v2-muted hover:text-v2-ink'
+              "
               data-testid="v2-auth-tab-register"
               aria-label="切换到注册表单"
               @click="switchMode('register')">
@@ -195,7 +203,9 @@
     </div>
 
     <!-- 底部简洁页脚 -->
-    <footer class="w-full py-18px text-center text-12px text-v2-muted">
+    <footer
+      class="w-full py-18px text-center text-12px text-v2-muted"
+      style="padding-bottom: max(18px, env(safe-area-inset-bottom))">
       aichat Web V2 · 支持桌面与移动自适应布局
     </footer>
   </main>

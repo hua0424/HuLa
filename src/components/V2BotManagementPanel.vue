@@ -7,7 +7,11 @@
     <!-- 顶部一次性 Host 密钥琥珀色横幅与全局反馈（桌面与移动端 L1/L2 共享顶栏） -->
     <div
       v-if="
-        feedback || actionError || botAdminStore.hostsError || botAdminStore.botsError || botAdminStore.lastIssuedHostSecret
+        feedback ||
+        actionError ||
+        botAdminStore.hostsError ||
+        botAdminStore.botsError ||
+        botAdminStore.lastIssuedHostSecret
       "
       class="shrink-0 flex flex-col">
       <!-- 一次性 Host 密钥横幅（关闭/刷新/切号即清除，不再明文回显） -->
@@ -97,8 +101,8 @@
         class="flex-1 min-w-0 h-full flex flex-col"
         :data-testid="desktopLayout ? undefined : 'v2-mobile-bot-stage'">
         <section
-          class="v2-scroll flex-1 min-w-0 h-full overflow-y-auto flex flex-col gap-16px box-border bg-v2-canvas"
-          :class="desktopLayout ? 'p-20px' : 'p-14px'"
+          class="v2-scroll flex-1 min-w-0 h-full overflow-y-auto flex flex-col gap-16px box-border bg-v2-canvas pb-96px"
+          :class="desktopLayout ? 'px-20px pt-20px' : 'px-14px pt-14px'"
           data-testid="v2-bot-column">
           <div
             v-if="!selectedHost"

@@ -1,5 +1,5 @@
 <template>
-  <div class="h-100vh w-100vw">
+  <div class="min-h-100dvh w-full">
     <router-view />
   </div>
 </template>
