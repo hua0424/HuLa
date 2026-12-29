@@ -197,13 +197,12 @@
                 {{
                   botStore.enabledBots.length > 0
                     ? `已启用 ${botStore.enabledBots.length} 个 Bot · 支持私聊与群聊协作`
-                    : '尚未启用 Bot，可在桌面端 Host / Bot 中心配置'
+                    : '尚未启用 Bot，可在 Bot 管理中心配置'
                 }}
               </div>
             </div>
           </div>
           <button
-            v-if="modal"
             type="button"
             class="inline-flex items-center gap-3px px-10px py-5px rounded-8px border-0 bg-transparent text-12px font-500 text-v2-ai-ink hover:bg-v2-active cursor-pointer shrink-0"
             data-testid="v2-profile-open-bot-hub"

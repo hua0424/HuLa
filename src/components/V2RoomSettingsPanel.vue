@@ -5,22 +5,41 @@
     data-testid="v2-room-settings-panel">
     <!-- 顶部标题栏（56px，与主画布顶栏对齐） -->
     <header
-      class="h-56px shrink-0 px-16px border-b border-solid border-v2-border flex items-center justify-between bg-v2-canvas sticky top-0 z-10">
-      <h3 class="text-15px font-600 m-0 text-v2-ink">
-        {{ room.roomType === 'GROUP' ? '群聊设置' : '私聊设置' }}
-      </h3>
-      <button
-        type="button"
-        class="w-30px h-30px rounded-8px border-0 bg-transparent text-v2-muted hover:bg-v2-sidebar hover:text-v2-ink flex items-center justify-center cursor-pointer transition-colors"
-        data-testid="v2-settings-close"
-        aria-label="关闭会话设置"
-        title="关闭"
-        @click="$emit('close')">
-        <X :size="16" />
-      </button>
+      class="h-56px shrink-0 border-b border-solid border-v2-border flex items-center justify-between bg-v2-canvas sticky top-0 z-10"
+      :class="desktopLayout ? 'px-16px' : 'px-12px'">
+      <div v-if="!desktopLayout" class="flex items-center gap-10px min-w-0">
+        <button
+          type="button"
+          class="inline-flex items-center gap-4px px-8px py-4px rounded-8px border border-solid border-v2-border bg-v2-canvas text-12px text-v2-muted hover:text-v2-ink cursor-pointer shrink-0"
+          data-testid="v2-settings-close"
+          aria-label="关闭会话设置"
+          @click="$emit('close')">
+          <ArrowLeft :size="15" />
+          <span>返回</span>
+        </button>
+        <h3 class="text-15px font-600 m-0 text-v2-ink truncate">
+          {{ room.roomType === 'GROUP' ? '群聊设置' : '私聊设置' }}
+        </h3>
+      </div>
+      <template v-else>
+        <h3 class="text-15px font-600 m-0 text-v2-ink">
+          {{ room.roomType === 'GROUP' ? '群聊设置' : '私聊设置' }}
+        </h3>
+        <button
+          type="button"
+          class="w-30px h-30px rounded-8px border-0 bg-transparent text-v2-muted hover:bg-v2-sidebar hover:text-v2-ink flex items-center justify-center cursor-pointer transition-colors"
+          data-testid="v2-settings-close"
+          aria-label="关闭会话设置"
+          title="关闭"
+          @click="$emit('close')">
+          <X :size="16" />
+        </button>
+      </template>
     </header>
 
-    <div class="p-16px flex flex-col gap-16px flex-1">
+    <div
+      class="p-16px flex flex-col gap-16px flex-1"
+      :style="!desktopLayout ? { paddingBottom: 'max(16px, env(safe-area-inset-bottom))' } : undefined">
       <div
         v-if="feedback"
         class="px-10px py-8px rounded-8px text-12px border border-solid"
@@ -37,6 +56,7 @@
         v-if="room.roomType === 'GROUP'"
         :room="room"
         :bot-mode="botMode"
+        :desktop-layout="desktopLayout"
         @feedback="handleFeedback"
         @left-room="$emit('left-room')">
         <template #preferences>
@@ -139,7 +159,7 @@
 </template>
 
 <script setup lang="ts">
-import { BellOff, Pin, X } from 'lucide-vue-next'
+import { ArrowLeft, BellOff, Pin, X } from 'lucide-vue-next'
 import { ref, watch } from 'vue'
 import V2DirectRoomSettings from '@/components/V2DirectRoomSettings.vue'
 import V2GroupRoomSettings from '@/components/V2GroupRoomSettings.vue'

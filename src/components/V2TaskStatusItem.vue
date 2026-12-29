@@ -18,7 +18,8 @@
       <button
         v-if="canRefresh && isBotRefreshableTask(task)"
         type="button"
-        class="inline-flex items-center gap-4px px-8px py-2px rounded-6px border border-solid border-current bg-v2-canvas/90 text-11px cursor-pointer disabled:opacity-50"
+        class="inline-flex items-center gap-4px rounded-6px border border-solid border-current bg-v2-canvas/90 cursor-pointer disabled:opacity-50"
+        :class="desktopLayout ? 'px-8px py-2px text-11px' : 'min-h-34px px-10px py-6px text-12px'"
         :data-testid="`v2-task-refresh-${task.messageId}-${task.targetBotId}`"
         aria-label="手动刷新任务状态"
         :disabled="task.refreshing"
@@ -29,7 +30,8 @@
       <button
         v-if="canCancel && isCancellable"
         type="button"
-        class="inline-flex items-center gap-4px px-8px py-2px rounded-6px border border-solid border-v2-danger/40 bg-v2-canvas/90 text-v2-danger hover:border-v2-danger text-11px cursor-pointer disabled:opacity-50"
+        class="inline-flex items-center gap-4px rounded-6px border border-solid border-v2-danger/40 bg-v2-canvas/90 text-v2-danger hover:border-v2-danger cursor-pointer disabled:opacity-50"
+        :class="desktopLayout ? 'px-8px py-2px text-11px' : 'min-h-34px px-10px py-6px text-12px'"
         :data-testid="`v2-task-cancel-${task.messageId}-${task.targetBotId}`"
         aria-label="停止该 Bot 任务"
         :disabled="cancelling"
@@ -55,14 +57,20 @@ import { isBotRefreshableTask } from '@/core/types'
 
 const CANCELLABLE_BOT_TASK_STATES = new Set<string>(['PENDING_HANDOVER', 'QUEUED', 'RUNNING', 'UNKNOWN_AFTER_RESTART'])
 
-const props = defineProps<{
-  task: V2BotTaskEntry
-  senderLabel: string
-  canRefresh: boolean
-  canCancel: boolean
-  cancelling: boolean
-  nowMs?: number
-}>()
+const props = withDefaults(
+  defineProps<{
+    task: V2BotTaskEntry
+    senderLabel: string
+    canRefresh: boolean
+    canCancel: boolean
+    cancelling: boolean
+    nowMs?: number
+    desktopLayout?: boolean
+  }>(),
+  {
+    desktopLayout: true
+  }
+)
 
 defineEmits<{
   (e: 'refresh', task: V2BotTaskEntry): void

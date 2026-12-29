@@ -75,11 +75,7 @@
             class="text-11px text-v2-muted truncate mt-1px">
             <template v-if="!isBotAccount(member.user)">@{{ member.user.username }}</template>
             <span v-if="member.nicknameInRoom">
-              {{
-                isBotAccount(member.user)
-                  ? `原名 ${member.user.displayName}`
-                  : ` · 原名 ${member.user.displayName}`
-              }}
+              {{ isBotAccount(member.user) ? `原名 ${member.user.displayName}` : ` · 原名 ${member.user.displayName}` }}
             </span>
           </div>
 
@@ -98,7 +94,8 @@
             </code>
             <button
               type="button"
-              class="inline-flex items-center gap-3px px-5px py-1px rounded-4px border border-solid border-v2-border bg-v2-canvas text-10px text-v2-muted hover:text-v2-accent cursor-pointer shrink-0"
+              class="inline-flex items-center gap-3px rounded-4px border border-solid border-v2-border bg-v2-canvas text-v2-muted hover:text-v2-accent cursor-pointer shrink-0"
+              :class="desktopLayout ? 'px-5px py-1px text-10px' : 'min-h-28px px-8px py-3px text-11px'"
               :data-testid="`v2-group-member-copy-id-${member.userId}`"
               aria-label="复制群成员账号 ID"
               @click="copyMemberAccountId(member.userId)">
@@ -107,11 +104,15 @@
             </button>
           </div>
 
-          <div v-if="hasAnyMemberAction(member)" class="flex flex-wrap items-center gap-6px mt-6px">
+          <div
+            v-if="hasAnyMemberAction(member)"
+            class="flex flex-wrap items-center mt-6px"
+            :class="desktopLayout ? 'gap-6px' : 'gap-8px'">
             <button
               v-if="memberPermsById[member.userId]?.canSetAdmin"
               type="button"
-              class="px-7px py-2px rounded-6px border border-solid border-v2-border bg-v2-canvas text-10px text-v2-ink hover:border-v2-accent cursor-pointer"
+              class="rounded-6px border border-solid border-v2-border bg-v2-canvas text-v2-ink hover:border-v2-accent cursor-pointer"
+              :class="memberActionBtnClass"
               :data-testid="`v2-group-set-admin-${member.userId}`"
               aria-label="设为管理员"
               @click="handleSetAdmin(member.userId)">
@@ -120,7 +121,8 @@
             <button
               v-if="memberPermsById[member.userId]?.canRemoveAdmin"
               type="button"
-              class="px-7px py-2px rounded-6px border border-solid border-v2-border bg-v2-canvas text-10px text-v2-muted hover:text-v2-ink cursor-pointer"
+              class="rounded-6px border border-solid border-v2-border bg-v2-canvas text-v2-muted hover:text-v2-ink cursor-pointer"
+              :class="memberActionBtnClass"
               :data-testid="`v2-group-remove-admin-${member.userId}`"
               aria-label="取消管理员"
               @click="handleRemoveAdmin(member.userId)">
@@ -129,7 +131,8 @@
             <button
               v-if="memberPermsById[member.userId]?.canTransferOwnerTo"
               type="button"
-              class="px-7px py-2px rounded-6px border border-solid border-v2-ai-border bg-v2-ai-bg text-10px text-v2-ai-ink hover:border-v2-accent cursor-pointer"
+              class="rounded-6px border border-solid border-v2-ai-border bg-v2-ai-bg text-v2-ai-ink hover:border-v2-accent cursor-pointer"
+              :class="memberActionBtnClass"
               :data-testid="`v2-group-transfer-owner-${member.userId}`"
               aria-label="转让群主"
               @click="emit('request-transfer-owner', member)">
@@ -138,7 +141,8 @@
             <button
               v-if="memberPermsById[member.userId]?.canMuteOrUnmute"
               type="button"
-              class="px-7px py-2px rounded-6px border border-solid border-v2-warn-border bg-v2-warn-bg text-10px text-v2-warn cursor-pointer"
+              class="rounded-6px border border-solid border-v2-warn-border bg-v2-warn-bg text-v2-warn cursor-pointer"
+              :class="memberActionBtnClass"
               :data-testid="`v2-group-mute-trigger-${member.userId}`"
               aria-label="禁言群成员"
               @click="toggleMuteMenu(member.userId)">
@@ -147,7 +151,8 @@
             <button
               v-if="memberPermsById[member.userId]?.canMuteOrUnmute && isMemberMuted(member)"
               type="button"
-              class="px-7px py-2px rounded-6px border border-solid border-v2-border bg-v2-canvas text-10px text-v2-ink hover:border-v2-accent cursor-pointer"
+              class="rounded-6px border border-solid border-v2-border bg-v2-canvas text-v2-ink hover:border-v2-accent cursor-pointer"
+              :class="memberActionBtnClass"
               :data-testid="`v2-group-unmute-${member.userId}`"
               aria-label="解除群成员禁言"
               @click="handleUnmuteMember(member.userId)">
@@ -156,24 +161,27 @@
             <button
               v-if="memberPermsById[member.userId]?.canKick"
               type="button"
-              class="px-7px py-2px rounded-6px border border-solid border-#fecaca bg-v2-canvas text-10px text-v2-danger hover:bg-#fef2f2 cursor-pointer"
+              class="rounded-6px border border-solid border-#fecaca bg-v2-canvas text-v2-danger hover:bg-#fef2f2 cursor-pointer"
+              :class="memberActionBtnClass"
               :data-testid="`v2-group-remove-${member.userId}`"
               aria-label="移出群成员"
-              @click="kickMember(member.userId)">
+              @click="emit('request-remove-member', member)">
               移出
             </button>
           </div>
 
           <div
             v-if="openMutePickerUserId === member.userId && memberPermsById[member.userId]?.canMuteOrUnmute"
-            class="flex flex-wrap items-center gap-4px mt-6px p-6px rounded-6px bg-v2-canvas border border-solid border-v2-warn-border"
+            class="flex flex-wrap items-center mt-6px p-6px rounded-6px bg-v2-canvas border border-solid border-v2-warn-border"
+            :class="desktopLayout ? 'gap-4px' : 'gap-8px'"
             :data-testid="`v2-group-mute-picker-${member.userId}`">
             <span class="text-10px text-v2-muted mr-2px">禁言时长：</span>
             <button
               v-for="preset in GROUP_MUTE_DURATION_PRESETS"
               :key="preset.key"
               type="button"
-              class="px-6px py-2px rounded-4px border border-solid border-v2-warn-border bg-v2-warn-bg text-10px text-v2-warn hover:opacity-85 cursor-pointer"
+              class="rounded-4px border border-solid border-v2-warn-border bg-v2-warn-bg text-v2-warn hover:opacity-85 cursor-pointer"
+              :class="desktopLayout ? 'px-6px py-2px text-10px' : 'min-h-34px px-10px py-6px text-12px'"
               :data-testid="`v2-group-mute-opt-${member.userId}-${preset.key}`"
               @click="handleMuteMember(member.userId, preset.durationSeconds)">
               {{ preset.label }}
@@ -214,16 +222,27 @@ import {
 import { useV2ChatStore } from '@/core/stores/chat'
 import { isBotAccount, type RoomMemberDto, resolveRoomDisplayName } from '@/core/types'
 
-const props = defineProps<{
-  roomId: string
-  myRole: GroupMemberRole
-  currentUserId: string
-}>()
+const props = withDefaults(
+  defineProps<{
+    roomId: string
+    myRole: GroupMemberRole
+    currentUserId: string
+    desktopLayout?: boolean
+  }>(),
+  {
+    desktopLayout: true
+  }
+)
 
 const emit = defineEmits<{
   (e: 'feedback', payload: { message: string; kind?: 'info' | 'error' } | null): void
   (e: 'request-transfer-owner', member: RoomMemberDto): void
+  (e: 'request-remove-member', member: RoomMemberDto): void
 }>()
+
+const memberActionBtnClass = computed(() =>
+  props.desktopLayout ? 'px-7px py-2px text-10px' : 'min-h-34px px-10px py-6px text-12px'
+)
 
 const chatStore = useV2ChatStore()
 
@@ -286,16 +305,6 @@ const loadMoreMembers = async () => {
   emit('feedback', null)
   try {
     await chatStore.loadRoomMembers(props.roomId, { cursor: membersNextCursor.value })
-  } catch (error) {
-    emit('feedback', { message: formatRoomSettingsError(error), kind: 'error' })
-  }
-}
-
-const kickMember = async (userId: string) => {
-  emit('feedback', null)
-  try {
-    await chatStore.removeMember(props.roomId, userId)
-    emit('feedback', { message: '已移出该成员', kind: 'info' })
   } catch (error) {
     emit('feedback', { message: formatRoomSettingsError(error), kind: 'error' })
   }

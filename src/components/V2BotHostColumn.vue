@@ -2,7 +2,7 @@
   <!-- 桌面左栏 / 移动端 L1：完整 Host 列表与增删改扫 -->
   <aside
     v-if="mode === 'list'"
-    class="v2-scroll w-full min-w-0 box-border flex-1 h-full overflow-y-auto p-14px flex flex-col gap-12px bg-v2-sidebar"
+    class="v2-scroll w-full min-w-0 box-border flex-1 h-full overflow-y-auto px-14px pt-14px pb-164px flex flex-col gap-12px bg-v2-sidebar"
     :class="desktopLayout ? 'border-r border-solid border-v2-border' : ''"
     data-testid="v2-host-list-column">
     <header class="flex items-center justify-between gap-6px shrink-0">
@@ -365,8 +365,7 @@
       :data-testid="`v2-host-delete-box-${host.hostId}`"
       @click.stop>
       <div class="text-12px text-#991b1b leading-normal">
-        确认删除 Host「{{ host.displayName }}」？该 Host 下所有 Bot
-        将被级联软删除，但宿主机上的本地工作目录文件会保留。
+        确认删除 Host「{{ host.displayName }}」？该 Host 下所有 Bot 将被级联软删除，但宿主机上的本地工作目录文件会保留。
       </div>
       <div class="flex items-center gap-8px">
         <button

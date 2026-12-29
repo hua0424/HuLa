@@ -200,38 +200,14 @@
     :room-id="room.roomId"
     :my-role="myRole"
     :current-user-id="currentUserId"
+    :desktop-layout="desktopLayout"
     @feedback="emit('feedback', $event)"
-    @request-transfer-owner="requestTransferOwner" />
+    @request-transfer-owner="requestTransferOwner"
+    @request-remove-member="requestRemoveMember" />
 
   <!-- 底部会话偏好（父组件 #preferences 插槽）与退群/解散操作 -->
   <div class="mt-auto pt-14px border-t border-solid border-v2-border flex flex-col gap-10px">
     <slot name="preferences" />
-
-    <div
-      v-if="pendingConfirm"
-      class="p-10px rounded-8px bg-#fef2f2 border border-solid border-#fecaca flex flex-col gap-8px"
-      data-testid="v2-group-confirm-dialog">
-      <div class="text-12px font-600 text-v2-danger">{{ pendingConfirmTitle }}</div>
-      <p class="text-11px text-v2-ink m-0 leading-normal">{{ pendingConfirmMessage }}</p>
-      <div class="flex items-center justify-end gap-6px">
-        <button
-          type="button"
-          class="px-10px py-4px rounded-6px border border-solid border-v2-border bg-v2-canvas text-11px text-v2-muted hover:text-v2-ink cursor-pointer"
-          data-testid="v2-group-confirm-cancel"
-          :disabled="confirmBusy"
-          @click="pendingConfirm = null">
-          取消
-        </button>
-        <button
-          type="button"
-          class="px-10px py-4px rounded-6px border-0 bg-v2-danger text-white text-11px font-500 cursor-pointer disabled:opacity-50"
-          data-testid="v2-group-confirm-ok"
-          :disabled="confirmBusy"
-          @click="executePendingConfirm">
-          {{ confirmBusy ? '处理中...' : '确认' }}
-        </button>
-      </div>
-    </div>
 
     <button
       v-if="perms.canLeaveGroup"
@@ -255,6 +231,48 @@
       <span>解散该群聊</span>
     </button>
   </div>
+
+  <!-- 群管高危操作二次确认居中弹窗（直渲 fixed inset-0 z-50，不使用 Teleport） -->
+  <div
+    v-if="pendingConfirm"
+    class="fixed inset-0 z-50 bg-[rgba(15,23,42,0.35)] flex items-center justify-center p-16px box-border"
+    role="dialog"
+    aria-modal="true"
+    :aria-label="pendingConfirmTitle"
+    data-testid="v2-group-confirm-dialog"
+    @click.self="closePendingConfirm">
+    <div
+      class="w-full max-w-360px rounded-12px bg-v2-canvas border border-solid border-v2-border shadow-[0_12px_32px_rgba(15,23,42,0.14)] p-16px flex flex-col gap-12px box-border">
+      <div class="text-14px font-600 text-v2-danger">{{ pendingConfirmTitle }}</div>
+      <p class="text-13px text-v2-ink m-0 leading-relaxed">{{ pendingConfirmMessage }}</p>
+      <div
+        v-if="confirmError"
+        class="px-10px py-8px rounded-8px bg-#fef2f2 border border-solid border-#fecaca text-12px text-v2-danger break-words"
+        data-testid="v2-group-confirm-error">
+        {{ confirmError }}
+      </div>
+      <div class="flex items-center justify-end gap-8px pt-4px">
+        <button
+          type="button"
+          class="rounded-8px border border-solid border-v2-border bg-v2-canvas text-v2-muted hover:text-v2-ink cursor-pointer disabled:opacity-50 transition-colors"
+          :class="desktopLayout ? 'px-12px py-6px text-12px' : 'min-h-40px px-14px text-13px'"
+          data-testid="v2-group-confirm-cancel"
+          :disabled="confirmBusy"
+          @click="closePendingConfirm">
+          取消
+        </button>
+        <button
+          type="button"
+          class="rounded-8px border-0 bg-v2-danger text-white font-500 cursor-pointer disabled:opacity-50 transition-colors"
+          :class="desktopLayout ? 'px-12px py-6px text-12px' : 'min-h-40px px-14px text-13px'"
+          data-testid="v2-group-confirm-ok"
+          :disabled="confirmBusy"
+          @click="executePendingConfirm">
+          {{ confirmBusy ? '处理中...' : '确认' }}
+        </button>
+      </div>
+    </div>
+  </div>
 </template>
 
 <script setup lang="ts">
@@ -272,10 +290,16 @@ import { useV2SessionStore } from '@/core/stores/session'
 import { type BotMode, isBotAccount, type RoomMemberDto, resolveRoomDisplayName, type V2RoomView } from '@/core/types'
 import { MAX_AVATAR_BYTES } from '@/platform/contracts/file'
 
-const props = defineProps<{
-  room: V2RoomView
-  botMode?: BotMode
-}>()
+const props = withDefaults(
+  defineProps<{
+    room: V2RoomView
+    botMode?: BotMode
+    desktopLayout?: boolean
+  }>(),
+  {
+    desktopLayout: true
+  }
+)
 
 const emit = defineEmits<{
   (e: 'feedback', payload: { message: string; kind?: 'info' | 'error' } | null): void
@@ -294,6 +318,7 @@ interface QuickInviteCandidate {
 }
 
 type GroupConfirmAction =
+  | { kind: 'remove-member'; targetUserId: string; targetName: string }
   | { kind: 'transfer-owner'; targetUserId: string; targetName: string }
   | { kind: 'leave' }
   | { kind: 'dissolve' }
@@ -309,6 +334,7 @@ const myNicknameDirty = ref(false)
 const savingNickname = ref(false)
 const pendingConfirm = ref<GroupConfirmAction | null>(null)
 const confirmBusy = ref(false)
+const confirmError = ref<string | null>(null)
 let nicknameSaveSeq = 0
 let isUnmounted = false
 
@@ -371,6 +397,7 @@ const myNicknameInput = ref(serverMyNickname.value)
 
 const pendingConfirmTitle = computed(() => {
   if (!pendingConfirm.value) return ''
+  if (pendingConfirm.value.kind === 'remove-member') return '确认移出群成员'
   if (pendingConfirm.value.kind === 'transfer-owner') return '确认转让群主'
   if (pendingConfirm.value.kind === 'dissolve') return '确认解散群聊'
   return '确认退出群聊'
@@ -378,6 +405,9 @@ const pendingConfirmTitle = computed(() => {
 
 const pendingConfirmMessage = computed(() => {
   if (!pendingConfirm.value) return ''
+  if (pendingConfirm.value.kind === 'remove-member') {
+    return `确认将「${pendingConfirm.value.targetName}」移出群聊？移出后对方将无法继续接收本群新消息。`
+  }
   if (pendingConfirm.value.kind === 'transfer-owner') {
     return `确认将群主转让给「${pendingConfirm.value.targetName}」？转让后你将变为普通成员。`
   }
@@ -398,6 +428,7 @@ watch(
     groupNameInput.value = props.room.name
     inviteUserIdInput.value = ''
     pendingConfirm.value = null
+    confirmError.value = null
     void chatStore.loadRoomMembers(props.room.roomId, { reset: true }).catch(() => {})
     ensureOwnBotsLoaded()
   }
@@ -416,13 +447,32 @@ watch(serverMyNickname, (nextVal) => {
   }
 })
 
+const closePendingConfirm = () => {
+  if (confirmBusy.value) return
+  pendingConfirm.value = null
+  confirmError.value = null
+}
+
+const handleConfirmKeydown = (event: KeyboardEvent) => {
+  if (event.key === 'Escape' && pendingConfirm.value && !confirmBusy.value) {
+    event.preventDefault()
+    closePendingConfirm()
+  }
+}
+
 onMounted(() => {
   void chatStore.loadRoomMembers(props.room.roomId, { reset: true }).catch(() => {})
   ensureOwnBotsLoaded()
+  if (typeof window !== 'undefined') {
+    window.addEventListener('keydown', handleConfirmKeydown)
+  }
 })
 
 onBeforeUnmount(() => {
   isUnmounted = true
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('keydown', handleConfirmKeydown)
+  }
 })
 
 const copyRoomId = async (accountId: string) => {
@@ -545,8 +595,19 @@ const submitInvite = async (rawUserId: string) => {
   }
 }
 
+const requestRemoveMember = (member: RoomMemberDto) => {
+  emit('feedback', null)
+  confirmError.value = null
+  pendingConfirm.value = {
+    kind: 'remove-member',
+    targetUserId: member.userId,
+    targetName: resolveRoomDisplayName(member.nicknameInRoom, member.user.displayName)
+  }
+}
+
 const requestTransferOwner = (member: RoomMemberDto) => {
   emit('feedback', null)
+  confirmError.value = null
   pendingConfirm.value = {
     kind: 'transfer-owner',
     targetUserId: member.userId,
@@ -556,11 +617,13 @@ const requestTransferOwner = (member: RoomMemberDto) => {
 
 const requestLeaveGroup = () => {
   emit('feedback', null)
+  confirmError.value = null
   pendingConfirm.value = { kind: 'leave' }
 }
 
 const requestDissolveGroup = () => {
   emit('feedback', null)
+  confirmError.value = null
   pendingConfirm.value = { kind: 'dissolve' }
 }
 
@@ -568,23 +631,34 @@ const executePendingConfirm = async () => {
   const action = pendingConfirm.value
   if (!action || confirmBusy.value) return
   emit('feedback', null)
+  confirmError.value = null
   confirmBusy.value = true
   try {
-    if (action.kind === 'transfer-owner') {
+    if (action.kind === 'remove-member') {
+      await chatStore.removeMember(props.room.roomId, action.targetUserId)
+      pendingConfirm.value = null
+      confirmError.value = null
+      emit('feedback', { message: '已移出该成员', kind: 'info' })
+    } else if (action.kind === 'transfer-owner') {
       await chatStore.transferGroupOwner(props.room.roomId, action.targetUserId)
       pendingConfirm.value = null
+      confirmError.value = null
       emit('feedback', { message: `已将群主转让给「${action.targetName}」`, kind: 'info' })
     } else if (action.kind === 'leave') {
       await chatStore.leaveGroup(props.room.roomId)
       pendingConfirm.value = null
+      confirmError.value = null
       emit('left-room')
     } else {
       await chatStore.dissolveGroup(props.room.roomId)
       pendingConfirm.value = null
+      confirmError.value = null
       emit('left-room')
     }
   } catch (error) {
-    emit('feedback', { message: formatRoomSettingsError(error), kind: 'error' })
+    const errMessage = formatRoomSettingsError(error)
+    confirmError.value = errMessage
+    emit('feedback', { message: errMessage, kind: 'error' })
   } finally {
     confirmBusy.value = false
   }
