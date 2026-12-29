@@ -1,12 +1,13 @@
 import { convertFileSrc } from '@tauri-apps/api/core'
 import { open as openFileDialog } from '@tauri-apps/plugin-dialog'
-import { copyFile, stat } from '@tauri-apps/plugin-fs'
+import { copyFile, stat, writeFile } from '@tauri-apps/plugin-fs'
 import { resolveV2ApiUrl } from '@/config/deployment'
 import {
   type AttachmentPreviewResult,
   type FilePort,
   MAX_ATTACHMENT_BYTES,
   MAX_AVATAR_BYTES,
+  MIN_ATTACHMENT_BYTES,
   type PickedFile
 } from '@/platform/contracts/file'
 import { SessionEpochStaleError, V2HttpError } from '@/platform/contracts/http'
@@ -47,6 +48,12 @@ interface NativeUploadProgressEvent {
   total: number
 }
 
+export interface TauriFsAdapter {
+  stat: typeof stat
+  copyFile: typeof copyFile
+  writeFile: typeof writeFile
+}
+
 export interface CreateTauriFilePortOptions {
   apiBaseUrl: string | (() => string)
   runtime: PlatformContext
@@ -54,6 +61,7 @@ export interface CreateTauriFilePortOptions {
   storage: StoragePort
   bridge?: NativeBridge
   fetchImpl?: typeof fetch
+  fs?: TauriFsAdapter
 }
 
 function guessMimeFromName(fileName: string): string {
@@ -64,45 +72,36 @@ function guessMimeFromName(fileName: string): string {
   if (lower.endsWith('.gif')) return 'image/gif'
   if (lower.endsWith('.pdf')) return 'application/pdf'
   if (lower.endsWith('.md')) return 'text/markdown'
-  if (lower.endsWith('.txt')) return 'text/plain'
+  if (lower.endsWith('.txt') || lower.endsWith('.log')) return 'text/plain'
+  if (lower.endsWith('.json')) return 'application/json'
+  if (lower.endsWith('.csv')) return 'text/csv'
   return 'application/octet-stream'
 }
 
 function extractFileName(pathOrUri: string): string {
-  const cleaned = pathOrUri.replace(/\\/g, '/')
-  const last = cleaned.split('/').pop() || 'attachment.bin'
-  return decodeURIComponent(last.split('?')[0] || 'attachment.bin')
+  const isUri = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(pathOrUri)
+  const cleaned = pathOrUri.replace(/\\/g, '/').replace(/\/+$/, '')
+  const rawLast = cleaned.split('/').pop() || 'attachment.bin'
+  if (!isUri) {
+    return rawLast || 'attachment.bin'
+  }
+  const withoutQuery = rawLast.split('?')[0] || 'attachment.bin'
+  try {
+    return decodeURIComponent(withoutQuery) || 'attachment.bin'
+  } catch {
+    return withoutQuery
+  }
 }
 
 export function createTauriFilePort(options: CreateTauriFilePortOptions): FilePort {
   const bridge = options.bridge ?? defaultNativeBridge
   const fetchFn: typeof fetch = options.fetchImpl ?? ((...args) => globalThis.fetch(...args))
   const resolveBase = () => (typeof options.apiBaseUrl === 'function' ? options.apiBaseUrl() : options.apiBaseUrl)
-
-  const stageAndroidContentUriIfNeeded = async (
-    file: PickedFile,
-    epoch: number
-  ): Promise<{ uploadPath: string; cleanupTmpPath: string | null }> => {
-    const rawPath = file.nativePath
-    if (!rawPath) {
-      throw new Error('原生端缺少本地文件路径')
-    }
-    if (!options.runtime.isAndroid || !rawPath.startsWith('content://')) {
-      return { uploadPath: rawPath, cleanupTmpPath: null }
-    }
-    // Android content:// URI 需先经 tauri-plugin-fs 流式复制到当前账号 tmp/（.part 后缀便于启动清扫），再交 Rust 流式上传
-    const tmpPath = await bridge.invoke<string>('v2_prepare_tmp_file_path', {
-      fileName: file.name,
-      sessionEpoch: epoch
-    })
-    try {
-      await copyFile(rawPath, tmpPath)
-    } catch (error) {
-      await bridge.invoke('v2_cleanup_tmp_file', { tmpPath, sessionEpoch: epoch }).catch(() => {})
-      throw error
-    }
-    return { uploadPath: tmpPath, cleanupTmpPath: tmpPath }
-  }
+  const statPath = (path: string) => (options.fs ? options.fs.stat(path) : stat(path))
+  const copyNativeFile = (fromPath: string, toPath: string) =>
+    options.fs ? options.fs.copyFile(fromPath, toPath) : copyFile(fromPath, toPath)
+  const writeNativeFile = (path: string, data: Uint8Array) =>
+    options.fs ? options.fs.writeFile(path, data) : writeFile(path, data)
 
   const createAbortError = (message = '传输已取消'): Error => {
     if (typeof DOMException !== 'undefined') {
@@ -111,6 +110,125 @@ export function createTauriFilePort(options: CreateTauriFilePortOptions): FilePo
     const err = new Error(message)
     err.name = 'AbortError'
     return err
+  }
+
+  const inspectNativePaths = async (rawPaths: string[], maxBytes: number): Promise<PickedFile[]> => {
+    const results: PickedFile[] = []
+    for (const rawPath of rawPaths) {
+      if (typeof rawPath !== 'string' || !rawPath.trim()) {
+        throw new V2HttpError(400, 'INVALID_ARGUMENT', '无效的文件路径，无法添加附件', generateRequestId())
+      }
+      const name = extractFileName(rawPath)
+      let info: Awaited<ReturnType<typeof stat>>
+      try {
+        info = await statPath(rawPath)
+      } catch {
+        throw new V2HttpError(
+          400,
+          'INVALID_ARGUMENT',
+          `无法读取文件「${name}」（文件不存在或无访问权限）`,
+          generateRequestId()
+        )
+      }
+      if (info.isDirectory) {
+        throw new V2HttpError(
+          400,
+          'INVALID_ARGUMENT',
+          `暂不支持发送文件夹「${name}」，请选择常规文件`,
+          generateRequestId()
+        )
+      }
+      if (info.isFile === false) {
+        throw new V2HttpError(400, 'INVALID_ARGUMENT', `「${name}」不是有效的常规文件，无法上传`, generateRequestId())
+      }
+      const byteSize = info.size ?? 0
+      if (byteSize < MIN_ATTACHMENT_BYTES) {
+        throw new V2HttpError(400, 'INVALID_ARGUMENT', '空文件 (0 B) 不允许上传', generateRequestId())
+      }
+      if (byteSize > maxBytes) {
+        throw new V2HttpError(
+          413,
+          'ATTACHMENT_TOO_LARGE',
+          `文件大小超出限制 (${byteSize} > ${maxBytes})`,
+          generateRequestId()
+        )
+      }
+      results.push({
+        id: generateRequestId(),
+        name,
+        mimeType: guessMimeFromName(name),
+        byteSize,
+        nativePath: rawPath
+      })
+    }
+    return results
+  }
+
+  const stageUploadSourceIfNeeded = async (
+    file: PickedFile,
+    epoch: number,
+    maxBytes: number,
+    signal?: AbortSignal
+  ): Promise<{ uploadPath: string; cleanupTmpPath: string | null }> => {
+    const rawPath = file.nativePath
+    if (rawPath) {
+      if (!options.runtime.isAndroid || !rawPath.startsWith('content://')) {
+        return { uploadPath: rawPath, cleanupTmpPath: null }
+      }
+      // Android content:// URI 需先经 tauri-plugin-fs 流式复制到当前账号 tmp/（.part 后缀便于启动清扫），再交 Rust 流式上传
+      const tmpPath = await bridge.invoke<string>('v2_prepare_tmp_file_path', {
+        fileName: file.name,
+        sessionEpoch: epoch
+      })
+      try {
+        await copyNativeFile(rawPath, tmpPath)
+      } catch (error) {
+        await bridge.invoke('v2_cleanup_tmp_file', { tmpPath, sessionEpoch: epoch }).catch(() => {})
+        throw error
+      }
+      return { uploadPath: tmpPath, cleanupTmpPath: tmpPath }
+    }
+
+    if (file.webFile) {
+      // 剪贴板粘贴位图等内存 File 仅在实际发送时落入当前账号隔离 tmp/（.part），finally 中立即清理
+      options.sessionEpoch.assertCurrent(epoch, 'tauriFile.stageWebFile.beforeRead')
+      if (signal?.aborted) {
+        throw createAbortError('上传已取消')
+      }
+      const bytes = new Uint8Array(await file.webFile.arrayBuffer())
+      if (bytes.byteLength < MIN_ATTACHMENT_BYTES) {
+        throw new V2HttpError(400, 'INVALID_ARGUMENT', '空文件 (0 B) 不允许上传', generateRequestId())
+      }
+      if (bytes.byteLength > maxBytes) {
+        throw new V2HttpError(
+          413,
+          'ATTACHMENT_TOO_LARGE',
+          maxBytes === MAX_AVATAR_BYTES ? '头像超过 2 MiB 上限' : '单附件超过 50 MiB 上限',
+          generateRequestId()
+        )
+      }
+      options.sessionEpoch.assertCurrent(epoch, 'tauriFile.stageWebFile.beforePrepare')
+      if (signal?.aborted) {
+        throw createAbortError('上传已取消')
+      }
+      const tmpPath = await bridge.invoke<string>('v2_prepare_tmp_file_path', {
+        fileName: file.name,
+        sessionEpoch: epoch
+      })
+      try {
+        options.sessionEpoch.assertCurrent(epoch, 'tauriFile.stageWebFile.beforeWrite')
+        if (signal?.aborted) {
+          throw createAbortError('上传已取消')
+        }
+        await writeNativeFile(tmpPath, bytes)
+      } catch (error) {
+        await bridge.invoke('v2_cleanup_tmp_file', { tmpPath, sessionEpoch: epoch }).catch(() => {})
+        throw error
+      }
+      return { uploadPath: tmpPath, cleanupTmpPath: tmpPath }
+    }
+
+    throw new Error('原生端缺少本地文件路径')
   }
 
   return {
@@ -128,32 +246,12 @@ export function createTauriFilePort(options: CreateTauriFilePortOptions): FilePo
 
       if (!selected) return []
       const rawPaths = Array.isArray(selected) ? selected : [selected]
-      const results: PickedFile[] = []
+      return await inspectNativePaths(rawPaths, pickOptions.maxBytes)
+    },
 
-      for (const nativePath of rawPaths) {
-        const name = extractFileName(nativePath)
-        const info = await stat(nativePath)
-        const byteSize = info.size ?? 0
-        if (byteSize < 1) {
-          throw new V2HttpError(400, 'INVALID_ARGUMENT', '空文件 (0 B) 不允许上传', generateRequestId())
-        }
-        if (byteSize > pickOptions.maxBytes) {
-          throw new V2HttpError(
-            413,
-            'ATTACHMENT_TOO_LARGE',
-            `文件大小超出限制 (${byteSize} > ${pickOptions.maxBytes})`,
-            generateRequestId()
-          )
-        }
-        results.push({
-          id: generateRequestId(),
-          name,
-          mimeType: guessMimeFromName(name),
-          byteSize,
-          nativePath
-        })
-      }
-      return results
+    async resolveNativePaths(paths, resolveOptions): Promise<PickedFile[]> {
+      if (!paths || paths.length === 0) return []
+      return await inspectNativePaths(paths, resolveOptions?.maxBytes ?? MAX_ATTACHMENT_BYTES)
     },
 
     async uploadPresignedAttachment(params): Promise<void> {
@@ -176,7 +274,12 @@ export function createTauriFilePort(options: CreateTauriFilePortOptions): FilePo
       let cleanupTmpPath: string | null = null
       let unlisten: (() => void) | null = null
       try {
-        const staged = await stageAndroidContentUriIfNeeded(params.file, params.sessionEpoch)
+        const staged = await stageUploadSourceIfNeeded(
+          params.file,
+          params.sessionEpoch,
+          MAX_ATTACHMENT_BYTES,
+          params.signal
+        )
         cleanupTmpPath = staged.cleanupTmpPath
         options.sessionEpoch.assertCurrent(params.sessionEpoch, 'tauriFile.uploadPresignedAttachment.afterStage')
         if (params.signal?.aborted) {
@@ -255,7 +358,12 @@ export function createTauriFilePort(options: CreateTauriFilePortOptions): FilePo
       params.signal?.addEventListener('abort', onAbort, { once: true })
       let cleanupTmpPath: string | null = null
       try {
-        const staged = await stageAndroidContentUriIfNeeded(params.file, params.sessionEpoch)
+        const staged = await stageUploadSourceIfNeeded(
+          params.file,
+          params.sessionEpoch,
+          MAX_AVATAR_BYTES,
+          params.signal
+        )
         cleanupTmpPath = staged.cleanupTmpPath
         options.sessionEpoch.assertCurrent(params.sessionEpoch, 'tauriFile.uploadAvatar.afterStage')
         if (params.signal?.aborted) {

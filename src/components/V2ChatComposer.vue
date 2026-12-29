@@ -19,9 +19,7 @@
       class="flex items-center justify-between gap-8px px-12px py-6px rounded-8px bg-v2-ai-bg border border-solid border-v2-ai-border text-v2-ai-ink text-12px"
       :data-testid="`v2-upload-progress-${up.uploadId}`">
       <span class="truncate">
-        正在上传 {{ up.fileName }} ({{
-          up.total > 0 ? Math.min(100, Math.round((up.loaded / up.total) * 100)) : 0
-        }}%)
+        正在上传 {{ up.fileName }} ({{ up.total > 0 ? Math.min(100, Math.round((up.loaded / up.total) * 100)) : 0 }}%)
       </span>
       <button
         type="button"
@@ -149,7 +147,13 @@
           :key="file.id"
           class="inline-flex items-center gap-6px px-8px py-4px rounded-6px bg-v2-canvas border border-solid border-v2-border text-12px text-v2-ink max-w-220px"
           :data-testid="`v2-staged-file-${file.id}`">
-          <ImageIcon v-if="isSupportedImageMime(file.mimeType)" :size="13" class="text-v2-accent shrink-0" />
+          <img
+            v-if="stagedPreviewUrls[file.id]"
+            :src="stagedPreviewUrls[file.id]"
+            :alt="file.name"
+            class="w-24px h-24px rounded-4px object-cover shrink-0 border border-solid border-v2-border"
+            :data-testid="`v2-staged-preview-${file.id}`" />
+          <ImageIcon v-else-if="isSupportedImageMime(file.mimeType)" :size="13" class="text-v2-accent shrink-0" />
           <FileText v-else :size="13" class="text-v2-muted shrink-0" />
           <span class="truncate">{{ file.name }}</span>
           <span class="text-11px text-v2-muted font-v2-mono shrink-0">{{ formatByteSize(file.byteSize) }}</span>
@@ -240,7 +244,7 @@
 
 <script setup lang="ts">
 import { AlertCircle, AtSign, Bot, FileText, Image as ImageIcon, Paperclip, Send, X } from 'lucide-vue-next'
-import { nextTick, ref, watch } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ensurePermissionOnGesture } from '@/core/botTerminalNotifier'
 import { getV2CoreContext } from '@/core/context'
 import { formatChatSendError } from '@/core/errorMessages'
@@ -256,7 +260,7 @@ import {
   type V2TimelineItem
 } from '@/core/types'
 import { MAX_ATTACHMENT_BYTES, type PickedFile } from '@/platform/contracts/file'
-import { filesToPickedFiles } from '@/platform/shared/fileUtils'
+import { extractClipboardFiles, filesToPickedFiles } from '@/platform/shared/fileUtils'
 
 const props = defineProps<{
   room: V2RoomView
@@ -300,21 +304,92 @@ const emit = defineEmits<{
 
 const draft = ref('')
 const stagedFiles = ref<PickedFile[]>([])
+const stagedPreviewUrls = ref<Record<string, string>>({})
 const stagingFailed = ref(false)
 const localError = ref<string | null>(null)
 const showMentionPicker = ref(false)
 const selectedMentions = ref<string[]>([])
 const composerInputRef = ref<HTMLTextAreaElement | null>(null)
 const imeGuard = createImeComposerGuard()
+let isUnmounted = false
+let unsubSessionEpoch: (() => void) | null = null
+
+const createStagedPreviews = (incoming: PickedFile[]) => {
+  if (typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') return
+  let next: Record<string, string> | null = null
+  for (const file of incoming) {
+    if (!file.webFile || !isSupportedImageMime(file.mimeType)) continue
+    try {
+      const url = URL.createObjectURL(file.webFile)
+      if (!next) {
+        next = { ...stagedPreviewUrls.value }
+      }
+      next[file.id] = url
+    } catch {
+      // 忽略当前环境不支持 ObjectURL 的异常
+    }
+  }
+  if (next) {
+    stagedPreviewUrls.value = next
+  }
+}
+
+const revokeStagedPreview = (id: string) => {
+  const url = stagedPreviewUrls.value[id]
+  if (!url) return
+  if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+    try {
+      URL.revokeObjectURL(url)
+    } catch {
+      // ignore
+    }
+  }
+  const next = { ...stagedPreviewUrls.value }
+  delete next[id]
+  stagedPreviewUrls.value = next
+}
+
+const revokeAllStagedPreviews = () => {
+  const urls = Object.values(stagedPreviewUrls.value)
+  if (urls.length === 0) return
+  stagedPreviewUrls.value = {}
+  if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+    for (const url of urls) {
+      try {
+        URL.revokeObjectURL(url)
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
 
 const resetForRoom = () => {
   draft.value = ''
+  revokeAllStagedPreviews()
   stagedFiles.value = []
   stagingFailed.value = false
   localError.value = null
   selectedMentions.value = []
   showMentionPicker.value = false
 }
+
+onMounted(() => {
+  try {
+    unsubSessionEpoch = getV2CoreContext().platform.sessionEpoch.onChange(() => {
+      resetForRoom()
+    })
+  } catch {
+    // 独立组件单测未绑定 core context 时忽略
+  }
+})
+
+onBeforeUnmount(() => {
+  isUnmounted = true
+  unsubSessionEpoch?.()
+  unsubSessionEpoch = null
+  revokeAllStagedPreviews()
+})
 
 watch(
   () => props.room.roomId,
@@ -392,6 +467,7 @@ const stagePickedFiles = (incoming: PickedFile[]): boolean => {
     return false
   }
   stagedFiles.value = [...stagedFiles.value, ...incoming]
+  createStagedPreviews(incoming)
   stagingFailed.value = false
   localError.value = null
   return true
@@ -399,6 +475,7 @@ const stagePickedFiles = (incoming: PickedFile[]): boolean => {
 
 const removeStagedFile = (id: string) => {
   if (props.sending) return
+  revokeStagedPreview(id)
   stagedFiles.value = stagedFiles.value.filter((f) => f.id !== id)
   if (stagedFiles.value.length === 0) {
     stagingFailed.value = false
@@ -408,6 +485,7 @@ const removeStagedFile = (id: string) => {
 
 const clearStagedFiles = () => {
   if (props.sending) return
+  revokeAllStagedPreviews()
   stagedFiles.value = []
   stagingFailed.value = false
   localError.value = null
@@ -461,9 +539,37 @@ const stageWebFiles = (files: FileList | File[]) => {
   }
 }
 
+const stageNativePaths = async (paths: string[]) => {
+  if (isUnmounted || props.sending || paths.length === 0) return
+  if (!props.canUploadAttachment) return
+  const targetRoomId = props.room.roomId
+  localError.value = null
+  if (
+    paths.length > MAX_ATTACHMENTS_PER_MESSAGE ||
+    stagedFiles.value.length + paths.length > MAX_ATTACHMENTS_PER_MESSAGE
+  ) {
+    localError.value = `单条消息最多 ${MAX_ATTACHMENTS_PER_MESSAGE} 个附件`
+    return
+  }
+  try {
+    const ctx = getV2CoreContext()
+    if (typeof ctx.platform.file.resolveNativePaths !== 'function') {
+      return
+    }
+    const picked = await ctx.platform.file.resolveNativePaths(paths, { maxBytes: MAX_ATTACHMENT_BYTES })
+    if (isUnmounted || props.room.roomId !== targetRoomId || !props.canUploadAttachment || props.sending) {
+      return
+    }
+    stagePickedFiles(picked)
+  } catch (error) {
+    if (isUnmounted || props.room.roomId !== targetRoomId || !props.canUploadAttachment) return
+    localError.value = formatChatSendError(error)
+  }
+}
+
 const handlePasteFiles = (event: ClipboardEvent) => {
-  const files = event.clipboardData?.files
-  if (!files || files.length === 0) return
+  const files = extractClipboardFiles(event.clipboardData)
+  if (files.length === 0) return
   event.preventDefault()
   stageWebFiles(files)
 }
@@ -512,6 +618,7 @@ const submitDraft = () => {
   let handedOffToOutbox = false
   const resetComposerForTargetRoom = () => {
     draft.value = ''
+    revokeAllStagedPreviews()
     stagedFiles.value = []
     stagingFailed.value = false
     localError.value = null
@@ -566,6 +673,7 @@ defineExpose({
   focus,
   addMention,
   stageWebFiles,
+  stageNativePaths,
   resetForRoom
 })
 </script>

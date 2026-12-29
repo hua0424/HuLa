@@ -3,10 +3,10 @@
     class="flex flex-col h-full min-h-0 bg-v2-canvas relative"
     data-testid="v2-chat-pane"
     @dragover.prevent="handleDragOver"
-    @dragleave.prevent="isDragOver = false"
+    @dragleave.prevent="handleDragLeave"
     @drop.prevent="handleDropFiles">
     <div
-      v-if="isDragOver && room && canUploadAttachment"
+      v-if="isDragOver && room && canUploadAttachment && !sending"
       class="absolute inset-0 z-20 bg-v2-accent/10 border-2 border-dashed border-v2-accent flex items-center justify-center pointer-events-none"
       data-testid="v2-chat-drop-overlay">
       <span
@@ -513,7 +513,7 @@ import {
   Sparkles,
   Square
 } from 'lucide-vue-next'
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import V2FilePreviewDialog from '@/components/chat-render/V2FilePreviewDialog.vue'
 import V2ImageLightbox from '@/components/chat-render/V2ImageLightbox.vue'
 import { useV2RoomAttachments } from '@/components/useV2RoomAttachments'
@@ -544,6 +544,7 @@ import {
 } from '@/core/types'
 import type { PublicUser } from '@/platform/contracts/auth'
 import type { PickedFile } from '@/platform/contracts/file'
+import type { NativeFileDropEvent } from '@/platform/contracts/window'
 
 const props = defineProps<{
   room: V2RoomView | null
@@ -599,6 +600,8 @@ const emit = defineEmits<{
 }>()
 
 const isDragOver = ref(false)
+const nativeFileDropActive = ref(false)
+let unsubNativeFileDrop: (() => void) | null = null
 const activeReplyTarget = ref<V2TimelineItem | null>(null)
 const scrollContainerRef = ref<HTMLElement | null>(null)
 const composerRef = ref<InstanceType<typeof V2ChatComposer> | null>(null)
@@ -947,13 +950,42 @@ const isRetryableOutboxError = (errorCode: string | null): boolean => {
   )
 }
 
+const canAcceptNativeDrop = (): boolean => {
+  return Boolean(
+    props.room && canUploadAttachment.value && !props.sending && !previewAttachment.value && !lightboxState.value
+  )
+}
+
+const handleNativeFileDrop = (event: NativeFileDropEvent) => {
+  if (event.type === 'enter' || event.type === 'over') {
+    isDragOver.value = canAcceptNativeDrop()
+    return
+  }
+  if (event.type === 'leave') {
+    isDragOver.value = false
+    return
+  }
+  isDragOver.value = false
+  if (!canAcceptNativeDrop() || event.paths.length === 0) {
+    return
+  }
+  void composerRef.value?.stageNativePaths(event.paths)
+}
+
 const handleDragOver = () => {
-  if (canUploadAttachment.value) {
+  if (nativeFileDropActive.value) return
+  if (canUploadAttachment.value && !props.sending) {
     isDragOver.value = true
   }
 }
 
+const handleDragLeave = () => {
+  if (nativeFileDropActive.value) return
+  isDragOver.value = false
+}
+
 const handleDropFiles = (event: DragEvent) => {
+  if (nativeFileDropActive.value) return
   isDragOver.value = false
   const files = event.dataTransfer?.files
   if (!files || files.length === 0) return
@@ -984,12 +1016,41 @@ const handleComposerCancelUpload = (uploadId: string) => {
   emit('cancel-upload', uploadId)
 }
 
+onMounted(() => {
+  try {
+    const platform = getV2CoreContext().platform
+    if (
+      platform.runtime.isWindows &&
+      typeof platform.window.onFileDrop === 'function' &&
+      typeof platform.file.resolveNativePaths === 'function'
+    ) {
+      nativeFileDropActive.value = true
+      unsubNativeFileDrop = platform.window.onFileDrop(handleNativeFileDrop)
+    }
+  } catch {
+    nativeFileDropActive.value = false
+  }
+})
+
 onBeforeUnmount(() => {
+  unsubNativeFileDrop?.()
+  unsubNativeFileDrop = null
+  nativeFileDropActive.value = false
+  isDragOver.value = false
   if (copiedTimer !== null) {
     clearTimeout(copiedTimer)
     copiedTimer = null
   }
 })
+
+watch(
+  () => [props.room?.roomId ?? null, canUploadAttachment.value, Boolean(props.sending)] as const,
+  ([nextRoom, nextCanUpload, nextSending], [prevRoom]) => {
+    if (nextRoom !== prevRoom || !nextRoom || !nextCanUpload || nextSending) {
+      isDragOver.value = false
+    }
+  }
+)
 
 watch(blockedSet, (nextBlocked) => {
   if (activeReplyTarget.value && nextBlocked.has(activeReplyTarget.value.senderId)) {

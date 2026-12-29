@@ -23,6 +23,9 @@ export function createWebWindowPort(options: CreateWebWindowPortOptions = {}): W
       if (!opener) return false
       opener(safeUrl, '_blank', 'noopener,noreferrer')
       return true
+    },
+    onFileDrop(): () => void {
+      return () => {}
     }
   }
 }
