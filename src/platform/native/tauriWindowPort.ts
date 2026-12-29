@@ -1,6 +1,12 @@
 import { emit as tauriEmit } from '@tauri-apps/api/event'
+import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { getCurrentWebviewWindow, WebviewWindow } from '@tauri-apps/api/webviewWindow'
-import { sanitizeExternalUrl, type WindowNotice, type WindowPort } from '@/platform/contracts/window'
+import {
+  type NativeFileDropEvent,
+  sanitizeExternalUrl,
+  type WindowNotice,
+  type WindowPort
+} from '@/platform/contracts/window'
 import { getPlatformContext, type PlatformContext } from '@/platform/runtime'
 
 export interface ManagedWindowHandle {
@@ -32,6 +38,7 @@ export interface TauriWindowAdapter {
   showCurrentWindow?: () => Promise<void>
   emitLogout?: () => Promise<void>
   openExternalUrl?: (safeUrl: string) => Promise<void>
+  onFileDrop?: (handler: (event: NativeFileDropEvent) => void) => Promise<() => void>
 }
 
 function createDefaultTauriWindowAdapter(): TauriWindowAdapter {
@@ -74,6 +81,19 @@ function createDefaultTauriWindowAdapter(): TauriWindowAdapter {
     async openExternalUrl(safeUrl: string) {
       const { openUrl } = await import('@tauri-apps/plugin-opener')
       await openUrl(safeUrl)
+    },
+    async onFileDrop(handler: (event: NativeFileDropEvent) => void) {
+      return await getCurrentWebview().onDragDropEvent(({ payload }) => {
+        if (payload.type === 'enter') {
+          handler({ type: 'enter', paths: payload.paths })
+        } else if (payload.type === 'over') {
+          handler({ type: 'over' })
+        } else if (payload.type === 'drop') {
+          handler({ type: 'drop', paths: payload.paths })
+        } else {
+          handler({ type: 'leave' })
+        }
+      })
     }
   }
 }
@@ -133,7 +153,10 @@ export function createTauriWindowPort(
       async openHomeAndCloseLogin(): Promise<void> {},
       async openLoginAndCloseHome(): Promise<void> {},
       async showCurrentWindow(): Promise<void> {},
-      openExternalUrl
+      openExternalUrl,
+      onFileDrop(): () => void {
+        return () => {}
+      }
     }
   }
 
@@ -225,6 +248,52 @@ export function createTauriWindowPort(
       }
     },
 
-    openExternalUrl
+    openExternalUrl,
+
+    onFileDrop(listener: (event: NativeFileDropEvent) => void): () => void {
+      let disposed = false
+      let unlisten: (() => void) | null = null
+      const subscribe =
+        adapter.onFileDrop ??
+        ((handler: (event: NativeFileDropEvent) => void) =>
+          getCurrentWebview().onDragDropEvent(({ payload }) => {
+            if (payload.type === 'enter') {
+              handler({ type: 'enter', paths: payload.paths })
+            } else if (payload.type === 'over') {
+              handler({ type: 'over' })
+            } else if (payload.type === 'drop') {
+              handler({ type: 'drop', paths: payload.paths })
+            } else {
+              handler({ type: 'leave' })
+            }
+          }))
+
+      void Promise.resolve(
+        subscribe((event) => {
+          if (!disposed) {
+            listener(event)
+          }
+        })
+      )
+        .then((fn) => {
+          if (disposed) {
+            fn()
+          } else {
+            unlisten = fn
+          }
+        })
+        .catch(() => {
+          // 非 Tauri 运行时或底层注册失败时静默忽略
+        })
+
+      return () => {
+        disposed = true
+        if (unlisten) {
+          const fn = unlisten
+          unlisten = null
+          fn()
+        }
+      }
+    }
   }
 }

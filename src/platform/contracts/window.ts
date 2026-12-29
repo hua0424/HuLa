@@ -40,14 +40,22 @@ export function sanitizeExternalUrl(rawUrl: string): string | null {
   }
 }
 
+export type NativeFileDropEvent =
+  | { type: 'enter'; paths: string[] }
+  | { type: 'over' }
+  | { type: 'drop'; paths: string[] }
+  | { type: 'leave' }
+
 /**
  * 跨端窗口与外链打开契约：
  * - Windows 两窗（login <-> home）严格互斥切换；Android 与 H5 为安全 no-op；
- * - openExternalUrl 统一收口外链白名单校验与平台打开逻辑（Web / Tauri / Mock）。
+ * - openExternalUrl 统一收口外链白名单校验与平台打开逻辑（Web / Tauri / Mock）；
+ * - onFileDrop 订阅原生窗口文件拖放事件（Tauri 桌面端生效，Web / 移动端为安全 no-op）。
  */
 export interface WindowPort {
   openHomeAndCloseLogin(): Promise<void>
   openLoginAndCloseHome(notice?: WindowNotice): Promise<void>
   showCurrentWindow?(): Promise<void>
   openExternalUrl(rawUrl: string): Promise<boolean>
+  onFileDrop?(listener: (event: NativeFileDropEvent) => void): () => void
 }

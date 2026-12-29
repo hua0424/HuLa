@@ -41,6 +41,8 @@ export interface FilePort {
   /** 原生端在打开附件前需先通过 resolveAttachmentPreviewUrl 落盘缓存；Web 端直接 HEAD 预检触发浏览器下载 */
   readonly requiresLocalCacheBeforeOpen?: boolean
   pickFiles(options: { accept: 'image' | 'file'; multiple?: boolean; maxBytes: number }): Promise<PickedFile[]>
+  /** 原生端解析拖拽落下的本地路径并校验元数据（Web 端不提供） */
+  resolveNativePaths?(paths: string[], options?: { maxBytes?: number }): Promise<PickedFile[]>
   /** 使用服务端预签发的 OSS 暂存区 PUT 凭证直传附件（无站内凭证） */
   uploadPresignedAttachment(params: PresignedUploadParams): Promise<void>
   uploadAvatar(params: { file: PickedFile; sessionEpoch: number; signal?: AbortSignal }): Promise<{ avatarUrl: string }>

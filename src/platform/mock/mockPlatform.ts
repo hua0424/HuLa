@@ -14,6 +14,7 @@ import type {
   LocalRoomRecord,
   LoginInput,
   LogoutReason,
+  NativeFileDropEvent,
   PickedFile,
   RegisterInput,
   StoragePort,
@@ -80,6 +81,10 @@ interface AccountPartition {
 export interface MockPlatformControls {
   setHttpHandler(handler: MockHttpHandler | null): void
   queuePickedFiles(files: PickedFile[]): void
+  setNativePathResolver(
+    resolver: ((paths: string[], options?: { maxBytes?: number }) => Promise<PickedFile[]>) | null
+  ): void
+  simulateNativeFileDrop(event: NativeFileDropEvent): void
   simulateUnauthorized(code?: string, message?: string): void
   simulateIncomingFrame(frame: V2WsFrame, targetEpoch?: number): boolean
   getSentWsFrames(): Array<{ frame: V2WsFrame; epoch: number }>
@@ -382,6 +387,7 @@ export function createMockPlatform(options: MockPlatformOptions = {}): MockPlatf
   const activeObjectUrls = new Map<string, number>()
   const openedAttachments: string[] = []
   let pickedFilesQueue: PickedFile[] = []
+  let nativePathResolver: ((paths: string[], options?: { maxBytes?: number }) => Promise<PickedFile[]>) | null = null
 
   const file: FilePort = {
     requiresLocalCacheBeforeOpen: runtime.isNative,
@@ -395,6 +401,36 @@ export function createMockPlatform(options: MockPlatformOptions = {}): MockPlatf
       }
       return selected
     },
+
+    ...(runtime.isWindows
+      ? {
+          async resolveNativePaths(paths: string[], resolveOptions?: { maxBytes?: number }): Promise<PickedFile[]> {
+            if (nativePathResolver) {
+              return await nativePathResolver(paths, resolveOptions)
+            }
+            const maxBytes = resolveOptions?.maxBytes ?? MAX_ATTACHMENT_BYTES
+            return paths.map((nativePath) => {
+              const name = nativePath.replace(/\\/g, '/').split('/').pop() || 'attachment.bin'
+              const lower = name.toLowerCase()
+              const mimeType = lower.endsWith('.png')
+                ? 'image/png'
+                : lower.endsWith('.jpg') || lower.endsWith('.jpeg')
+                  ? 'image/jpeg'
+                  : lower.endsWith('.txt')
+                    ? 'text/plain'
+                    : 'application/octet-stream'
+              const byteSize = Math.min(128, maxBytes)
+              return {
+                id: nextId('native_file', idCounter),
+                name,
+                mimeType,
+                byteSize,
+                nativePath
+              }
+            })
+          }
+        }
+      : {}),
 
     async uploadPresignedAttachment(params): Promise<void> {
       sessionEpoch.assertCurrent(params.sessionEpoch, 'file.uploadPresignedAttachment')
@@ -621,6 +657,7 @@ export function createMockPlatform(options: MockPlatformOptions = {}): MockPlatf
   // Mock WindowPort
   const windowEvents: Array<{ action: 'openHomeAndCloseLogin' | 'openLoginAndCloseHome'; notice?: WindowNotice }> = []
   const openedExternalUrls: string[] = []
+  const fileDropListeners = new Set<(event: NativeFileDropEvent) => void>()
   const windowPort: WindowPort = {
     async openHomeAndCloseLogin(): Promise<void> {
       windowEvents.push({ action: 'openHomeAndCloseLogin' })
@@ -634,6 +671,15 @@ export function createMockPlatform(options: MockPlatformOptions = {}): MockPlatf
       if (!safeUrl) return false
       openedExternalUrls.push(safeUrl)
       return true
+    },
+    onFileDrop(listener: (event: NativeFileDropEvent) => void): () => void {
+      if (!runtime.isWindows) {
+        return () => {}
+      }
+      fileDropListeners.add(listener)
+      return () => {
+        fileDropListeners.delete(listener)
+      }
     }
   }
 
@@ -773,6 +819,14 @@ export function createMockPlatform(options: MockPlatformOptions = {}): MockPlatf
     },
     queuePickedFiles(files) {
       pickedFilesQueue = [...files]
+    },
+    setNativePathResolver(resolver) {
+      nativePathResolver = resolver
+    },
+    simulateNativeFileDrop(event) {
+      for (const listener of Array.from(fileDropListeners)) {
+        listener(event)
+      }
     },
     simulateUnauthorized(code = 'AUTH_EXPIRED', message = '会话已失效') {
       const epoch = sessionEpoch.current
