@@ -186,12 +186,16 @@ onBeforeUnmount(() => {
   padding: 6px 12px;
   border-bottom: 1px solid var(--v2-border-subtle, #e4e9f0);
   background: var(--v2-bg-rail, #eef2f7);
+  flex-wrap: wrap;
 }
 
 .v2-mermaid-left {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+  max-width: 100%;
 }
 
 .v2-mermaid-tabs {
@@ -234,6 +238,8 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 6px;
+  flex-wrap: wrap;
+  max-width: 100%;
 }
 
 .v2-mermaid-action-btn {

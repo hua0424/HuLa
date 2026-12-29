@@ -196,6 +196,8 @@ export function useV2BotManagement(desktopLayout: Ref<boolean>) {
   onBeforeUnmount(() => {
     window.removeEventListener('keydown', handleGlobalKeydown)
     botAdminStore.clearIssuedHostSecret()
+    botAdminStore.clearBotAccess()
+    botAdminStore.clearHistory()
   })
 
   const refreshAll = async () => {

@@ -1,7 +1,10 @@
 <template>
   <footer
-    class="bg-v2-canvas px-20px pb-16px pt-8px shrink-0 flex flex-col gap-8px"
-    style="padding-bottom: max(16px, env(safe-area-inset-bottom))"
+    class="bg-v2-canvas shrink-0 flex flex-col gap-8px"
+    :class="desktopLayout ? 'px-20px pb-16px pt-8px' : 'px-10px pb-10px pt-6px'"
+    :style="{
+      paddingBottom: desktopLayout ? 'max(16px, env(safe-area-inset-bottom))' : 'max(10px, env(safe-area-inset-bottom))'
+    }"
     data-testid="v2-chat-composer">
     <!-- 群/房间活跃任务忙碌提示（映射为 #F5F9FF 状态条，公开投影严禁暴露 runId / deliveryId） -->
     <div
@@ -181,6 +184,7 @@
         rows="2"
         class="w-full px-14px pt-12px pb-4px bg-transparent border-0 resize-none text-14px leading-normal text-v2-ink placeholder:text-v2-muted box-border outline-none disabled:cursor-not-allowed"
         :placeholder="composerPlaceholder"
+        :enterkeyhint="desktopLayout ? 'send' : 'enter'"
         :disabled="muteBlocked || sending"
         data-testid="v2-composer-input"
         aria-label="消息输入框"
@@ -262,27 +266,33 @@ import {
 import { MAX_ATTACHMENT_BYTES, type PickedFile } from '@/platform/contracts/file'
 import { extractClipboardFiles, filesToPickedFiles } from '@/platform/shared/fileUtils'
 
-const props = defineProps<{
-  room: V2RoomView
-  sendError?: string | null
-  sending?: boolean
-  cancelError?: string | null
-  visibleBusyRuns: V2RoomBusyEntry[]
-  busySummaryText: string
-  roomUploads: V2InFlightUpload[]
-  activeReplyTarget: V2TimelineItem | null
-  mentionableMembers: RoomMemberDto[]
-  blockedSet: ReadonlySet<string>
-  isDirectBotRoom: boolean
-  isBotDirectOff: boolean
-  muteBlocked: boolean
-  muteBannerText: string
-  canShowAttachmentButtons: boolean
-  canUploadAttachment: boolean
-  composerPlaceholder: string
-  resolveSenderLabel: (userId: string) => string
-  isPositiveBotUser: (userId: string | null | undefined) => boolean
-}>()
+const props = withDefaults(
+  defineProps<{
+    room: V2RoomView
+    desktopLayout?: boolean
+    sendError?: string | null
+    sending?: boolean
+    cancelError?: string | null
+    visibleBusyRuns: V2RoomBusyEntry[]
+    busySummaryText: string
+    roomUploads: V2InFlightUpload[]
+    activeReplyTarget: V2TimelineItem | null
+    mentionableMembers: RoomMemberDto[]
+    blockedSet: ReadonlySet<string>
+    isDirectBotRoom: boolean
+    isBotDirectOff: boolean
+    muteBlocked: boolean
+    muteBannerText: string
+    canShowAttachmentButtons: boolean
+    canUploadAttachment: boolean
+    composerPlaceholder: string
+    resolveSenderLabel: (userId: string) => string
+    isPositiveBotUser: (userId: string | null | undefined) => boolean
+  }>(),
+  {
+    desktopLayout: true
+  }
+)
 
 const emit = defineEmits<{
   (e: 'send', text: string, meta?: { inReplyTo?: string | null; mentions?: string[] }): void
@@ -656,6 +666,7 @@ const submitDraft = () => {
 }
 
 const handleKeydown = (event: KeyboardEvent) => {
+  if (!props.desktopLayout) return
   if (!imeGuard.shouldSubmitOnKeydown(event)) {
     return
   }

@@ -1,5 +1,5 @@
 <template>
-  <div class="v2-message-body flex flex-col gap-6px" data-testid="v2-message-body">
+  <div class="v2-message-body min-w-0 flex flex-col gap-6px" data-testid="v2-message-body">
     <!-- 1. 正文在上（仅非空白正文渲染；纯空白文本 + 附件绝不渲染空段落） -->
     <template v-if="hasVisibleText">
       <V2MarkdownContent
@@ -116,7 +116,7 @@
       <div
         v-for="img in normalized.images"
         :key="img.attachmentId"
-        class="flex flex-col gap-4px"
+        class="flex flex-col gap-4px max-w-full min-w-0"
         :data-testid="`v2-msg-image-${img.attachmentId}`">
         <div
           v-if="attachmentErrorById[img.attachmentId]"
@@ -137,13 +137,17 @@
           :src="attachmentPreviewById[img.attachmentId].url"
           :alt="img.fileName"
           class="rounded-8px object-contain cursor-zoom-in border border-solid border-v2-border"
-          :class="normalized.images.length > 1 ? 'max-w-180px max-h-180px' : 'max-w-280px max-h-260px'"
+          :class="
+            normalized.images.length > 1
+              ? 'max-w-[min(180px,100%)] max-h-180px h-auto'
+              : 'max-w-[min(280px,100%)] max-h-260px h-auto'
+          "
           :data-testid="`v2-attachment-img-${img.attachmentId}`"
           @click="$emit('open-image', img, item)" />
-        <div v-else class="flex items-center gap-6px">
+        <div v-else class="flex items-center gap-6px flex-wrap max-w-full min-w-0">
           <button
             type="button"
-            class="px-10px py-6px rounded-8px border border-solid border-v2-border text-12px text-v2-ink cursor-pointer"
+            class="px-10px py-6px rounded-8px border border-solid border-v2-border text-12px text-v2-ink cursor-pointer max-w-full break-all text-left"
             :class="isBot ? 'bg-v2-canvas' : 'bg-v2-sidebar'"
             :data-testid="`v2-attachment-load-${img.attachmentId}`"
             :disabled="loadingAttachments[img.attachmentId]"
@@ -172,7 +176,7 @@
       <div
         v-for="file in regularFiles"
         :key="file.attachmentId"
-        class="p-10px rounded-8px border border-solid border-v2-border flex flex-col gap-6px max-w-360px"
+        class="box-border w-full p-10px rounded-8px border border-solid border-v2-border flex flex-col gap-6px max-w-360px"
         :class="isBot ? 'bg-v2-canvas' : 'bg-v2-sidebar'"
         :data-testid="`v2-msg-file-${file.attachmentId}`">
         <div class="flex items-center gap-8px min-w-0">
@@ -186,7 +190,7 @@
             {{ file.fileName }}
           </span>
         </div>
-        <div class="text-11px text-v2-muted font-v2-mono">
+        <div class="text-11px text-v2-muted font-v2-mono break-all">
           {{ formatByteSize(file.byteSize) }} · {{ file.contentType }}
         </div>
         <div

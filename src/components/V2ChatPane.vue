@@ -16,7 +16,8 @@
     </div>
 
     <header
-      class="h-56px shrink-0 px-20px bg-v2-canvas border-b border-solid border-v2-border flex items-center justify-between gap-12px">
+      class="h-56px shrink-0 bg-v2-canvas border-b border-solid border-v2-border flex items-center justify-between"
+      :class="desktopLayout ? 'px-20px gap-12px' : 'px-12px gap-8px'">
       <div class="flex items-center gap-10px min-w-0">
         <button
           v-if="showBack"
@@ -88,8 +89,10 @@
     <template v-else>
       <div
         ref="scrollContainerRef"
-        class="v2-scroll flex-1 min-h-0 overflow-y-auto px-24px py-18px flex flex-col gap-16px bg-v2-canvas"
-        data-testid="v2-chat-timeline">
+        class="v2-scroll flex-1 min-h-0 overflow-y-auto flex flex-col bg-v2-canvas"
+        :class="desktopLayout ? 'px-24px py-18px gap-16px' : 'px-10px py-12px gap-12px'"
+        data-testid="v2-chat-timeline"
+        @scroll.passive="messageLongPress.cancel()">
         <!-- 顶部加载更早消息 / 安静居中日期分隔 -->
         <div class="flex items-center gap-12px my-2px">
           <div class="h-1px flex-1 bg-v2-border" />
@@ -121,9 +124,12 @@
             class="relative rounded-10px bg-v2-ai-bg border border-solid border-v2-ai-border overflow-hidden"
             :data-testid="`v2-ai-card-${item.messageId ?? item.clientMessageId}`">
             <span class="absolute left-0 top-0 bottom-0 w-2.5px bg-v2-ai-bar" aria-hidden="true" />
-            <div class="flex items-start gap-12px pl-18px pr-16px py-14px">
+            <div
+              class="flex items-start"
+              :class="desktopLayout ? 'gap-12px pl-18px pr-16px py-14px' : 'gap-8px pl-12px pr-10px py-10px'">
               <div
-                class="w-36px h-36px rounded-8px bg-v2-canvas border border-solid border-v2-ai-border text-v2-accent flex items-center justify-center shrink-0 mt-2px overflow-hidden">
+                class="rounded-8px bg-v2-canvas border border-solid border-v2-ai-border text-v2-accent flex items-center justify-center shrink-0 mt-2px overflow-hidden"
+                :class="desktopLayout ? 'w-36px h-36px' : 'w-28px h-28px'">
                 <img
                   v-if="resolveSenderAvatar(item.senderId)"
                   :src="resolveSenderAvatar(item.senderId)!"
@@ -240,13 +246,24 @@
             </div>
           </div>
 
-          <!-- 真人消息：直接铺陈在 #FFFFFF 画布，统一左对齐，悬浮显示复制与引用回复 -->
+          <!-- 真人消息：直接铺陈在 #FFFFFF 画布，统一左对齐，桌面悬浮显示复制与引用回复，移动长按弹出动作表 -->
           <div
             v-else
-            class="group relative flex items-start gap-12px px-12px py-8px -mx-12px rounded-10px hover:bg-v2-sidebar/70 transition-colors">
-            <!-- 悬浮快捷操作条（仅复制与引用回复，无表态/更多占位按钮） -->
+            class="group relative flex items-start rounded-10px hover:bg-v2-sidebar/70 transition-colors"
+            :class="
+              desktopLayout
+                ? 'gap-12px px-12px py-8px -mx-12px'
+                : 'gap-8px px-6px py-6px -mx-6px select-none [-webkit-touch-callout:none]'
+            "
+            @pointerdown="handleHumanRowPointerDown($event, item)"
+            @pointermove="!desktopLayout ? messageLongPress.onPointerMove($event) : undefined"
+            @pointerup="!desktopLayout ? messageLongPress.onPointerUp($event) : undefined"
+            @pointercancel="!desktopLayout ? messageLongPress.onPointerCancel($event) : undefined"
+            @click.capture="!desktopLayout ? messageLongPress.onClickCapture($event) : undefined"
+            @contextmenu="handleHumanRowContextMenu">
+            <!-- 悬浮快捷操作条（桌面端保留；仅复制与引用回复，无表态/更多占位按钮） -->
             <div
-              v-if="item.status === 'SENT' && (getCopyableText(item) || item.messageId)"
+              v-if="desktopLayout && item.status === 'SENT' && (getCopyableText(item) || item.messageId)"
               class="opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity duration-150 absolute -top-10px right-12px flex items-center gap-2px bg-v2-canvas border border-solid border-v2-border rounded-8px shadow-[0_6px_18px_rgba(15,23,42,0.07)] p-2px z-10">
               <button
                 v-if="getCopyableText(item)"
@@ -271,10 +288,10 @@
               </button>
             </div>
 
-            <!-- 36px 圆角方形头像 -->
+            <!-- 圆角方形头像 -->
             <div
-              class="w-36px h-36px rounded-8px flex items-center justify-center shrink-0 mt-2px overflow-hidden text-14px font-600"
-              :class="humanAvatarClass(item)">
+              class="rounded-8px flex items-center justify-center shrink-0 mt-2px overflow-hidden text-14px font-600"
+              :class="[desktopLayout ? 'w-36px h-36px' : 'w-28px h-28px', humanAvatarClass(item)]">
               <img
                 v-if="resolveSenderAvatar(item.senderId)"
                 :src="resolveSenderAvatar(item.senderId)!"
@@ -382,7 +399,8 @@
           <!-- 触发消息下方：真实 Bot 任务状态条（1s 倒计时隔离在独立子组件 V2TaskStatusItem 内） -->
           <div
             v-if="getTasksForItem(item).length > 0"
-            class="flex flex-col gap-6px mt-6px pl-48px max-w-72ch"
+            class="flex flex-col gap-6px mt-6px max-w-72ch"
+            :class="desktopLayout ? 'pl-48px' : 'pl-36px'"
             :data-testid="`v2-msg-tasks-${item.messageId}`">
             <V2TaskStatusItem
               v-for="task in getTasksForItem(item)"
@@ -406,9 +424,12 @@
           :data-testid="`v2-run-progress-bubble-${progress.triggerMessageId}-${progress.botId}`">
           <div class="relative rounded-10px bg-v2-ai-bg border border-solid border-v2-ai-border overflow-hidden">
             <span class="absolute left-0 top-0 bottom-0 w-2.5px bg-v2-ai-bar" aria-hidden="true" />
-            <div class="flex items-start gap-12px pl-18px pr-16px py-14px">
+            <div
+              class="flex items-start"
+              :class="desktopLayout ? 'gap-12px pl-18px pr-16px py-14px' : 'gap-8px pl-12px pr-10px py-10px'">
               <div
-                class="w-36px h-36px rounded-8px bg-v2-canvas border border-solid border-v2-ai-border text-v2-accent flex items-center justify-center shrink-0 mt-2px overflow-hidden">
+                class="rounded-8px bg-v2-canvas border border-solid border-v2-ai-border text-v2-accent flex items-center justify-center shrink-0 mt-2px overflow-hidden"
+                :class="desktopLayout ? 'w-36px h-36px' : 'w-28px h-28px'">
                 <img
                   v-if="resolveSenderAvatar(progress.botId)"
                   :src="resolveSenderAvatar(progress.botId)!"
@@ -463,6 +484,7 @@
       <V2ChatComposer
         ref="composerRef"
         :room="room"
+        :desktop-layout="desktopLayout"
         :send-error="sendError"
         :sending="sending"
         :cancel-error="cancelError"
@@ -486,6 +508,14 @@
         @cancel-upload="handleComposerCancelUpload"
         @clear-reply="clearReplyTarget" />
     </template>
+
+    <!-- 移动端消息长按底部动作表（z-40，Teleport to body） -->
+    <V2MessageActionSheet
+      v-if="!desktopLayout"
+      :open="Boolean(actionSheetItem)"
+      :actions="actionSheetActions"
+      @close="closeActionSheet"
+      @select="handleActionSheetSelect" />
 
     <!-- 文件应用内预览弹层（z-50）与图片/Mermaid 灯箱（z-60，Teleport to body） -->
     <V2FilePreviewDialog
@@ -518,6 +548,10 @@ import V2FilePreviewDialog from '@/components/chat-render/V2FilePreviewDialog.vu
 import V2ImageLightbox from '@/components/chat-render/V2ImageLightbox.vue'
 import { useV2RoomAttachments } from '@/components/useV2RoomAttachments'
 import V2ChatComposer from '@/components/V2ChatComposer.vue'
+import V2MessageActionSheet, {
+  useLongPressTrigger,
+  type V2MessageActionItem
+} from '@/components/V2MessageActionSheet.vue'
 import V2MessageBody from '@/components/V2MessageBody.vue'
 import V2TaskStatusItem from '@/components/V2TaskStatusItem.vue'
 import { DEFAULT_V2_API_PATH, resolveV2Endpoints } from '@/config/deployment'
@@ -546,29 +580,35 @@ import type { PublicUser } from '@/platform/contracts/auth'
 import type { PickedFile } from '@/platform/contracts/file'
 import type { NativeFileDropEvent } from '@/platform/contracts/window'
 
-const props = defineProps<{
-  room: V2RoomView | null
-  timeline: V2TimelineItem[]
-  hasMore: boolean
-  loadingHistory: boolean
-  showBack?: boolean
-  sendError?: string | null
-  sending?: boolean
-  members?: RoomMemberDto[]
-  usersById?: Record<string, PublicUser>
-  currentUserId?: string
-  blockedUserIds?: string[]
-  inFlightUploads?: V2InFlightUpload[]
-  tasksByMessageId?: Record<string, V2BotTaskEntry[]>
-  busyRuns?: V2RoomBusyEntry[]
-  runProgress?: V2RunProgressEntry[]
-  botMode?: BotMode
-  botIds?: string[]
-  allOwnedBotIds?: string[]
-  cancellingKeys?: Record<string, boolean>
-  cancelError?: string | null
-  nowMs?: number
-}>()
+const props = withDefaults(
+  defineProps<{
+    room: V2RoomView | null
+    timeline: V2TimelineItem[]
+    hasMore: boolean
+    loadingHistory: boolean
+    desktopLayout?: boolean
+    showBack?: boolean
+    sendError?: string | null
+    sending?: boolean
+    members?: RoomMemberDto[]
+    usersById?: Record<string, PublicUser>
+    currentUserId?: string
+    blockedUserIds?: string[]
+    inFlightUploads?: V2InFlightUpload[]
+    tasksByMessageId?: Record<string, V2BotTaskEntry[]>
+    busyRuns?: V2RoomBusyEntry[]
+    runProgress?: V2RunProgressEntry[]
+    botMode?: BotMode
+    botIds?: string[]
+    allOwnedBotIds?: string[]
+    cancellingKeys?: Record<string, boolean>
+    cancelError?: string | null
+    nowMs?: number
+  }>(),
+  {
+    desktopLayout: true
+  }
+)
 
 const emit = defineEmits<{
   (e: 'back'): void
@@ -603,8 +643,15 @@ const isDragOver = ref(false)
 const nativeFileDropActive = ref(false)
 let unsubNativeFileDrop: (() => void) | null = null
 const activeReplyTarget = ref<V2TimelineItem | null>(null)
+const actionSheetItem = ref<V2TimelineItem | null>(null)
 const scrollContainerRef = ref<HTMLElement | null>(null)
 const composerRef = ref<InstanceType<typeof V2ChatComposer> | null>(null)
+
+const messageLongPress = useLongPressTrigger<V2TimelineItem>({
+  onTrigger: (item) => {
+    actionSheetItem.value = item
+  }
+})
 
 const copiedKey = ref<string | null>(null)
 let copiedTimer: ReturnType<typeof setTimeout> | null = null
@@ -913,6 +960,57 @@ const clearReplyTarget = () => {
   activeReplyTarget.value = null
 }
 
+const canOpenMessageActionSheet = (item: V2TimelineItem): boolean =>
+  item.status === 'SENT' && Boolean(getCopyableText(item) || item.messageId)
+
+const handleHumanRowPointerDown = (event: PointerEvent, item: V2TimelineItem) => {
+  if (props.desktopLayout || !canOpenMessageActionSheet(item)) return
+  messageLongPress.onPointerDown(event, item)
+}
+
+const handleHumanRowContextMenu = (event: MouseEvent) => {
+  if (!props.desktopLayout) {
+    event.preventDefault()
+  }
+}
+
+const actionSheetActions = computed<V2MessageActionItem[]>(() => {
+  const item = actionSheetItem.value
+  if (!item || item.status !== 'SENT') return []
+  const items: V2MessageActionItem[] = []
+  if (getCopyableText(item)) {
+    items.push({
+      id: 'copy',
+      label: '复制消息',
+      testId: `v2-msg-copy-${item.messageId ?? item.clientMessageId}`
+    })
+  }
+  if (item.messageId) {
+    items.push({
+      id: 'reply',
+      label: '引用回复',
+      testId: `v2-msg-reply-${item.messageId}`
+    })
+  }
+  return items
+})
+
+const closeActionSheet = () => {
+  actionSheetItem.value = null
+  messageLongPress.clearClickSwallow()
+}
+
+const handleActionSheetSelect = (actionId: string) => {
+  const item = actionSheetItem.value
+  closeActionSheet()
+  if (!item) return
+  if (actionId === 'copy') {
+    void handleCopyText(`msg:${item.key}`, getCopyableText(item))
+  } else if (actionId === 'reply' && item.messageId) {
+    selectReplyTarget(item)
+  }
+}
+
 const handleContinueFollowup = (item: V2TimelineItem) => {
   if (isBotDirectOff.value || currentMuteState.value.blocked) return
   selectReplyTarget(item)
@@ -1017,6 +1115,10 @@ const handleComposerCancelUpload = (uploadId: string) => {
 }
 
 onMounted(() => {
+  // 重进已缓存房间时同步滚底（严禁 await nextTick，避免覆盖单测/切房后的同步 scrollTop 锚点）
+  if (props.room && visibleTimeline.value.length > 0 && scrollContainerRef.value) {
+    scrollContainerRef.value.scrollTop = scrollContainerRef.value.scrollHeight
+  }
   try {
     const platform = getV2CoreContext().platform
     if (
@@ -1096,6 +1198,8 @@ watch(
   ([nextRoom, nextTailKey, nextLen], [prevRoom, prevTailKey, prevLen]) => {
     if (!nextRoom) {
       activeReplyTarget.value = null
+      actionSheetItem.value = null
+      messageLongPress.cancel()
       composerRef.value?.resetForRoom()
       abortAndResetPreviews()
       return
@@ -1103,6 +1207,8 @@ watch(
     const switchedRoom = nextRoom !== prevRoom
     if (switchedRoom) {
       activeReplyTarget.value = null
+      actionSheetItem.value = null
+      messageLongPress.cancel()
       composerRef.value?.resetForRoom()
       abortAndResetPreviews()
       void scrollToBottom()

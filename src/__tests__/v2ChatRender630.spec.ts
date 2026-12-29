@@ -31,6 +31,7 @@ import V2StaticHtmlFrame, {
   STATIC_HTML_CSP_CONTENT
 } from '@/components/chat-render/V2StaticHtmlFrame.vue'
 import V2ChatPane from '@/components/V2ChatPane.vue'
+import V2MessageBody from '@/components/V2MessageBody.vue'
 import { bindV2CoreContext, resetV2CoreContextForTest } from '@/core/context'
 import { formatMessagePreviewText, type MixedAttachmentItem } from '@/core/messageBody'
 import type { V2RunProgressEntry } from '@/core/stores/bot'
@@ -1500,6 +1501,168 @@ describe('aichat V2 #630: Orca-aligned chat rich-text rendering, lightbox & text
       const unclosedHtml = renderMarkdownToSafeHtml(unclosedFrontmatter)
       expect(unclosedHtml).toContain('class="language-ts"')
       expect(unclosedHtml).toContain('export const keptInFence = 1')
+    })
+  })
+
+  // =========================================================================
+  // #640 Narrow-screen anti-clipping contracts (V2FilePreviewDialog / V2CodeBlock / V2MermaidBlock / markdown.css / V2MessageBody)
+  // =========================================================================
+  describe('#640 narrow-screen anti-clipping contracts', () => {
+    it('keeps V2FilePreviewDialog, V2CodeBlock, V2MermaidBlock, markdown.css, and V2MessageBody safe on 360px narrow viewports', async () => {
+      const dialogSrc = readFileSync(
+        resolve(process.cwd(), 'src/components/chat-render/V2FilePreviewDialog.vue'),
+        'utf8'
+      )
+      const codeBlockSrc = readFileSync(resolve(process.cwd(), 'src/components/chat-render/V2CodeBlock.vue'), 'utf8')
+      const mermaidSrc = readFileSync(resolve(process.cwd(), 'src/components/chat-render/V2MermaidBlock.vue'), 'utf8')
+      const markdownCss = readFileSync(resolve(process.cwd(), 'src/components/chat-render/markdown.css'), 'utf8')
+
+      // 1) V2FilePreviewDialog 窄屏全屏（100dvh + safe-area）、操作条换行、按钮文字隐藏仅留图标与 HTML 预览高度自适应
+      expect(dialogSrc).toContain('v2-file-preview-btn-label')
+      expect(dialogSrc).toMatch(/\.v2-file-preview-actions\s*\{[^}]*flex-wrap:\s*wrap/)
+      expect(dialogSrc).toMatch(/\.v2-file-preview-actions\s*\{[^}]*max-width:\s*100%/)
+      expect(dialogSrc).toContain('@media (max-width: 640px)')
+      expect(dialogSrc).toContain('100dvh')
+      expect(dialogSrc).toContain('env(safe-area-inset-top)')
+      expect(dialogSrc).toContain('env(safe-area-inset-bottom)')
+      expect(dialogSrc).toMatch(/\.v2-file-preview-btn-label\s*\{\s*display:\s*none;?\s*\}/)
+      expect(dialogSrc).toContain('min(520px, calc(100dvh - 140px))')
+
+      // 挂载态确认 V2FilePreviewDialog 的操作按钮保留 aria-label / data-testid 且文字包在 .v2-file-preview-btn-label
+      const platform = createPlatformContainer({ mode: 'mock', runtimePlatform: 'web' })
+      bindV2CoreContext(platform)
+      vi.spyOn(platform.file, 'readAttachmentText').mockResolvedValueOnce('console.log(640)')
+      const previewWrapper = mount(V2FilePreviewDialog, {
+        props: {
+          attachment: {
+            kind: 'FILE',
+            attachmentId: 'att_narrow_1',
+            fileName: 'narrow.ts',
+            contentType: 'text/plain',
+            byteSize: 16
+          },
+          roomId: 'rm_narrow_1'
+        }
+      })
+      try {
+        await flushPromises()
+        const copyBtn = document.body.querySelector('[data-testid="v2-file-preview-copy"]')
+        const dlBtn = document.body.querySelector('[data-testid="v2-file-preview-download"]')
+        const closeBtn = document.body.querySelector('[data-testid="v2-file-preview-close"]')
+        expect(copyBtn?.getAttribute('aria-label')).toBe('复制文件内容')
+        expect(copyBtn?.querySelector('.v2-file-preview-btn-label')).not.toBeNull()
+        expect(dlBtn?.getAttribute('aria-label')).toBe('下载文件')
+        expect(dlBtn?.querySelector('.v2-file-preview-btn-label')).not.toBeNull()
+        expect(closeBtn?.getAttribute('aria-label')).toBe('关闭文件预览')
+      } finally {
+        previewWrapper.unmount()
+      }
+
+      // 2) V2CodeBlock & V2MermaidBlock 头部换行与语言标签省略
+      expect(codeBlockSrc).toMatch(/\.v2-code-block-left\s*\{[^}]*flex-wrap:\s*wrap/)
+      expect(codeBlockSrc).toMatch(/\.v2-code-block-left\s*\{[^}]*max-width:\s*100%/)
+      expect(codeBlockSrc).toMatch(/\.v2-code-block-actions\s*\{[^}]*flex-wrap:\s*wrap/)
+      expect(codeBlockSrc).toMatch(/\.v2-code-block-actions\s*\{[^}]*max-width:\s*100%/)
+      expect(codeBlockSrc).toMatch(/\.v2-code-lang-label\s*\{[^}]*text-overflow:\s*ellipsis/)
+
+      expect(mermaidSrc).toMatch(/\.v2-mermaid-header\s*\{[^}]*flex-wrap:\s*wrap/)
+      expect(mermaidSrc).toMatch(/\.v2-mermaid-left\s*\{[^}]*flex-wrap:\s*wrap/)
+      expect(mermaidSrc).toMatch(/\.v2-mermaid-actions\s*\{[^}]*flex-wrap:\s*wrap/)
+
+      // 3) markdown.css：根容器防溢出且严格保留 table overflow-x/max-width（守住 webDesktop589Fixes）
+      expect(markdownCss).toMatch(/\.v2-bot-markdown\s*\{[^}]*min-width:\s*0/)
+      expect(markdownCss).toMatch(/\.v2-bot-markdown\s*\{[^}]*max-width:\s*100%/)
+      expect(markdownCss).toMatch(/\.v2-bot-markdown\s+table\s*\{[^}]*overflow-x:\s*auto/)
+      expect(markdownCss).toMatch(/\.v2-bot-markdown\s+table\s*\{[^}]*max-width:\s*100%/)
+
+      // 4) V2MessageBody 挂载态：单图/多图 max-w-[min(...,100%)] h-auto、未加载按钮折行、文件卡 box-border w-full 与 MIME break-all
+      const singleImgItem = makeMessageItem({
+        messageId: 'm_narrow_single',
+        kind: 'MIXED',
+        body: {
+          text: '单图与文件',
+          attachments: [
+            {
+              kind: 'IMAGE',
+              attachmentId: 'img_single',
+              fileName: 'wide.png',
+              contentType: 'image/png',
+              byteSize: 512
+            },
+            {
+              kind: 'FILE',
+              attachmentId: 'file_mime',
+              fileName: 'super-long-report-name.docx',
+              contentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+              byteSize: 2048
+            }
+          ]
+        }
+      })
+
+      const singleBody = mount(V2MessageBody, {
+        props: {
+          item: singleImgItem,
+          isBot: false,
+          attachmentPreviewById: { img_single: { url: 'blob:single', localCached: false } },
+          attachmentErrorById: {},
+          loadingAttachments: {}
+        }
+      })
+      try {
+        expect(singleBody.get('[data-testid="v2-message-body"]').classes()).toContain('min-w-0')
+        const imgWrap = singleBody.get('[data-testid="v2-msg-image-img_single"]')
+        expect(imgWrap.classes()).toContain('max-w-full')
+        expect(imgWrap.classes()).toContain('min-w-0')
+        const imgEl = singleBody.get('[data-testid="v2-attachment-img-img_single"]')
+        expect(imgEl.classes()).toContain('max-w-[min(280px,100%)]')
+        expect(imgEl.classes()).toContain('h-auto')
+        const fileCard = singleBody.get('[data-testid="v2-msg-file-file_mime"]')
+        expect(fileCard.classes()).toContain('box-border')
+        expect(fileCard.classes()).toContain('w-full')
+        const mimeLine = fileCard.findAll('div').find((d) => d.text().includes('wordprocessingml'))
+        expect(mimeLine?.classes()).toContain('break-all')
+      } finally {
+        singleBody.unmount()
+      }
+
+      const multiImgItem = makeMessageItem({
+        messageId: 'm_narrow_multi',
+        kind: 'MIXED',
+        body: {
+          text: '',
+          attachments: [
+            { kind: 'IMAGE', attachmentId: 'img_m1', fileName: 'a.png', contentType: 'image/png', byteSize: 256 },
+            {
+              kind: 'IMAGE',
+              attachmentId: 'img_m2',
+              fileName: 'very_long_unloaded_image_filename_for_360px.png',
+              contentType: 'image/png',
+              byteSize: 256
+            }
+          ]
+        }
+      })
+      const multiBody = mount(V2MessageBody, {
+        props: {
+          item: multiImgItem,
+          isBot: false,
+          attachmentPreviewById: { img_m1: { url: 'blob:m1', localCached: false } },
+          attachmentErrorById: {},
+          loadingAttachments: {}
+        }
+      })
+      try {
+        const m1Img = multiBody.get('[data-testid="v2-attachment-img-img_m1"]')
+        expect(m1Img.classes()).toContain('max-w-[min(180px,100%)]')
+        expect(m1Img.classes()).toContain('h-auto')
+        const loadBtn = multiBody.get('[data-testid="v2-attachment-load-img_m2"]')
+        expect(loadBtn.classes()).toContain('max-w-full')
+        expect(loadBtn.classes()).toContain('break-all')
+        expect(loadBtn.classes()).toContain('text-left')
+      } finally {
+        multiBody.unmount()
+      }
     })
   })
 })
