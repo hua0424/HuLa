@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import V2BotManagementPanel from '@/components/V2BotManagementPanel.vue'
 import { resetV2CoreContextForTest } from '@/core/context'
 import { useV2BotStore } from '@/core/stores/bot'
+import { useV2BotAdminStore } from '@/core/stores/botAdmin'
 import { useV2SessionStore } from '@/core/stores/session'
 import type { BotAccessResponseDto, BotDetail, FrameworkModelDto, HostSummary } from '@/core/types'
 import { createPlatformContainer } from '@/platform'
@@ -540,5 +541,68 @@ describe('v2 #604 Mobile Host -> Bot two-tier management adaptation', () => {
     expect(wrapper.find('[data-testid="v2-mobile-bot-stage"]').exists()).toBe(true)
 
     wrapper.unmount()
+  })
+
+  it('4) #640: unmounting mobile Bot tab clears accessBotId & historyBotId and remounting lands cleanly at L1 without stale L3 drawers', async () => {
+    const platform = createPlatformContainer({ mode: 'mock', runtimePlatform: 'web' })
+    const sessionStore = useV2SessionStore()
+    const botAdminStore = useV2BotAdminStore()
+    sessionStore.bindPlatform(platform)
+
+    const host = makeHost({ hostId: 'h_tab_unmount', online: true, botCount: 1 })
+    const bot = makeBot({ botId: 'bot_tab_unmount', hostId: 'h_tab_unmount', displayName: '切页恢复助手' })
+
+    platform.mockControls!.setHttpHandler((req) => {
+      if (req.path === '/api/v2/rooms') return { items: [], nextCursor: null }
+      if (req.path === '/api/v2/contacts') return { items: [], nextCursor: null }
+      if (req.path === '/api/v2/notifications') return { items: [], nextCursor: null }
+      if (req.path === '/api/v2/blocks') return { items: [] }
+      if (req.method === 'GET' && req.path === '/api/v2/hosts') return { items: [host] }
+      if (req.method === 'GET' && req.path === '/api/v2/bots') return { items: [bot] }
+      if (req.method === 'GET' && req.path === '/api/v2/bots/bot_tab_unmount/access') {
+        return { friends: [], groups: [] }
+      }
+      if (req.method === 'GET' && req.path === '/api/v2/bots/bot_tab_unmount/history/sessions') {
+        return { items: [], nextCursor: null }
+      }
+      return {}
+    })
+
+    await sessionStore.login({ username: 'alice', password: 'password123' })
+
+    // 1) 打开共享管理 L3 后切走 Tab（卸载）-> accessBotId 清空，重新挂载停在 L1 且无 L3 残留
+    const wrapper1 = mount(V2BotManagementPanel, { props: { desktopLayout: false } })
+    await flushPromises()
+    await wrapper1.get('[data-testid="v2-host-item-h_tab_unmount"]').trigger('click')
+    await flushPromises()
+    await wrapper1.get('[data-testid="v2-bot-access-bot_tab_unmount"]').trigger('click')
+    await flushPromises()
+    expect(botAdminStore.accessBotId).toBe('bot_tab_unmount')
+    expect(wrapper1.find('[data-testid="v2-bot-access-panel"]').exists()).toBe(true)
+
+    wrapper1.unmount()
+    expect(botAdminStore.accessBotId).toBeNull()
+
+    // 2) 重新挂载干净落在 L1；打开执行历史 L3 后切走 Tab（卸载）-> historyBotId 清空，再挂载仍干净落在 L1
+    const wrapper2 = mount(V2BotManagementPanel, { props: { desktopLayout: false } })
+    await flushPromises()
+    expect(wrapper2.find('[data-testid="v2-mobile-host-stage"]').exists()).toBe(true)
+    expect(wrapper2.find('[data-testid="v2-bot-access-panel"]').exists()).toBe(false)
+
+    await wrapper2.get('[data-testid="v2-host-item-h_tab_unmount"]').trigger('click')
+    await flushPromises()
+    await wrapper2.get('[data-testid="v2-bot-history-bot_tab_unmount"]').trigger('click')
+    await flushPromises()
+    expect(botAdminStore.historyBotId).toBe('bot_tab_unmount')
+    expect(wrapper2.find('[data-testid="v2-bot-history-panel"]').exists()).toBe(true)
+
+    wrapper2.unmount()
+    expect(botAdminStore.historyBotId).toBeNull()
+
+    const wrapper3 = mount(V2BotManagementPanel, { props: { desktopLayout: false } })
+    await flushPromises()
+    expect(wrapper3.find('[data-testid="v2-mobile-host-stage"]').exists()).toBe(true)
+    expect(wrapper3.find('[data-testid="v2-bot-history-panel"]').exists()).toBe(false)
+    wrapper3.unmount()
   })
 })

@@ -4,6 +4,8 @@
   font-family: var(--v2-font-sans, system-ui, -apple-system, sans-serif);
   font-size: 14px;
   word-break: break-word;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .v2-bot-markdown p {

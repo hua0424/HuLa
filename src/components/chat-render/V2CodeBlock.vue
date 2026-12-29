@@ -311,6 +311,8 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 8px;
   min-width: 0;
+  flex-wrap: wrap;
+  max-width: 100%;
 }
 
 .v2-code-block-tabs {
@@ -342,12 +344,18 @@ onBeforeUnmount(() => {
   font-family: var(--v2-font-mono, ui-monospace, SFMono-Regular, Consolas, Menlo, monospace);
   font-size: 12px;
   color: var(--v2-text-secondary, #64748b);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .v2-code-block-actions {
   display: flex;
   align-items: center;
   gap: 6px;
+  flex-wrap: wrap;
+  max-width: 100%;
 }
 
 .v2-code-action-btn {

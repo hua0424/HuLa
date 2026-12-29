@@ -1,6 +1,6 @@
 <template>
   <div
-    class="w-full bg-v2-rail text-v2-ink flex justify-center box-border overflow-hidden"
+    class="w-full bg-v2-canvas text-v2-ink flex box-border overflow-hidden"
     style="height: 100dvh"
     data-testid="v2-shell-page"
     :data-layout-mode="layoutMode"
@@ -13,10 +13,7 @@
     </div>
 
     <!-- 移动双轴布局（H5 浏览器 / Android，Crisp Daylight Slate 同步换肤，100dvh 适配软键盘） -->
-    <div
-      v-else
-      class="w-full max-w-480px h-full flex flex-col bg-v2-canvas border-x border-solid border-v2-border overflow-hidden"
-      data-testid="v2-mobile-shell">
+    <div v-else class="w-full h-full flex flex-col bg-v2-canvas overflow-hidden" data-testid="v2-mobile-shell">
       <div
         v-if="sessionStore.notice"
         class="px-12px py-8px bg-v2-warn-bg text-v2-warn text-12px border-b border-solid border-v2-warn-border shrink-0"
@@ -36,22 +33,26 @@
         新消息提醒：{{ incomingToast }}
       </div>
 
-      <div class="flex-1 min-h-0 flex flex-col overflow-hidden">
-        <V2RoomSettingsPanel
-          v-if="activeTab === 'chat' && chatStore.activeRoom && settingsOpen"
-          class="w-full border-l-0"
-          :room="chatStore.activeRoom"
-          :bot-mode="chatStore.botMode"
-          @close="settingsOpen = false"
-          @left-room="settingsOpen = false" />
-        <V2ChatPane
-          v-else-if="activeTab === 'chat' && chatStore.activeRoomId"
-          v-bind="chatPaneProps"
-          :show-back="true"
-          v-on="chatPaneListeners"
-          @back="handleMobileBack" />
+      <div class="relative flex-1 min-h-0 flex flex-col overflow-hidden">
+        <template v-if="activeTab === 'chat' && chatStore.activeRoomId">
+          <V2ChatPane
+            v-bind="chatPaneProps"
+            :desktop-layout="false"
+            :show-back="true"
+            v-on="chatPaneListeners"
+            @back="handleMobileBack" />
+          <V2RoomSettingsPanel
+            v-if="settingsOpen && chatStore.activeRoom"
+            class="absolute inset-0 z-30"
+            :room="chatStore.activeRoom"
+            :bot-mode="chatStore.botMode"
+            :desktop-layout="false"
+            @close="settingsOpen = false"
+            @left-room="settingsOpen = false" />
+        </template>
         <V2RoomList
           v-else-if="activeTab === 'chat'"
+          :desktop-layout="false"
           :rooms="chatStore.sortedRooms"
           :active-room-id="chatStore.activeRoomId"
           :loading="chatStore.loadingRooms"
@@ -185,6 +186,16 @@ const {
 } = useV2Shell()
 
 const botStore = useV2BotStore()
+
+watch(
+  settingsOpen,
+  (open) => {
+    if (open && typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur()
+    }
+  },
+  { flush: 'sync' }
+)
 
 watch(
   () => sessionStore.isAuthenticated,

@@ -53,7 +53,7 @@
               @click="handleCopy">
               <Check v-if="copied" :size="14" class="v2-file-preview-copied" />
               <Copy v-else :size="14" />
-              <span>{{ copied ? '已复制' : '复制' }}</span>
+              <span class="v2-file-preview-btn-label">{{ copied ? '已复制' : '复制' }}</span>
             </button>
 
             <button
@@ -63,7 +63,7 @@
               aria-label="下载文件"
               @click="emit('download', attachment)">
               <Download :size="14" />
-              <span>下载 / 打开</span>
+              <span class="v2-file-preview-btn-label">下载 / 打开</span>
             </button>
 
             <button
@@ -125,11 +125,9 @@
 
             <!-- 2. 静态 HTML 文件 -->
             <template v-else-if="policy.kind === 'html'">
-              <V2StaticHtmlFrame
-                v-if="viewMode === 'preview'"
-                :html="contentText"
-                :title="attachment.fileName"
-                :height-px="520" />
+              <div v-if="viewMode === 'preview'" class="v2-file-preview-html-wrap">
+                <V2StaticHtmlFrame :html="contentText" :title="attachment.fileName" :height-px="520" />
+              </div>
               <V2CodeBlock v-else :code="contentText" language="html" :default-expanded="true" />
             </template>
 
@@ -486,6 +484,8 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
+  flex-wrap: wrap;
+  max-width: 100%;
 }
 
 .v2-file-preview-tabs {
@@ -640,5 +640,40 @@ onBeforeUnmount(() => {
   font-weight: 600;
   position: sticky;
   top: 0;
+}
+
+@media (max-width: 640px) {
+  .v2-file-preview-backdrop {
+    padding: 0;
+  }
+
+  .v2-file-preview-panel {
+    width: 100%;
+    height: 100dvh;
+    max-height: 100dvh;
+    border-radius: 0;
+    border: 0;
+  }
+
+  .v2-file-preview-header {
+    padding: max(10px, env(safe-area-inset-top)) 12px 10px;
+    gap: 8px;
+  }
+
+  .v2-file-preview-body {
+    padding: 12px 12px max(12px, env(safe-area-inset-bottom));
+  }
+
+  .v2-file-preview-btn {
+    padding: 5px 7px;
+  }
+
+  .v2-file-preview-btn-label {
+    display: none;
+  }
+
+  .v2-file-preview-html-wrap :deep(.v2-static-html-iframe) {
+    height: min(520px, calc(100dvh - 140px)) !important;
+  }
 }
 </style>

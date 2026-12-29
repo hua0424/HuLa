@@ -1,6 +1,7 @@
 <template>
   <aside
-    class="v2-scroll w-320px box-border max-w-full h-full overflow-y-auto bg-v2-canvas border-l border-solid border-v2-border flex flex-col shrink-0"
+    class="v2-scroll box-border max-w-full h-full overflow-y-auto bg-v2-canvas flex flex-col shrink-0"
+    :class="desktopLayout ? 'w-320px border-l border-solid border-v2-border' : 'w-full border-l-0'"
     data-testid="v2-room-settings-panel">
     <!-- 顶部标题栏（56px，与主画布顶栏对齐） -->
     <header
@@ -84,7 +85,10 @@
       </V2GroupRoomSettings>
 
       <template v-else>
-        <V2DirectRoomSettings v-if="room.roomType === 'DIRECT' && room.peerUserId" :room="room" @feedback="handleFeedback" />
+        <V2DirectRoomSettings
+          v-if="room.roomType === 'DIRECT' && room.peerUserId"
+          :room="room"
+          @feedback="handleFeedback" />
 
         <div class="mt-auto pt-14px border-t border-solid border-v2-border flex flex-col gap-10px">
           <div class="flex items-center justify-between text-13px text-v2-ink">
@@ -143,10 +147,16 @@ import { formatRoomSettingsError } from '@/core/errorMessages'
 import { useV2ChatStore } from '@/core/stores/chat'
 import type { BotMode, V2RoomView } from '@/core/types'
 
-const props = defineProps<{
-  room: V2RoomView
-  botMode?: BotMode
-}>()
+const props = withDefaults(
+  defineProps<{
+    room: V2RoomView
+    botMode?: BotMode
+    desktopLayout?: boolean
+  }>(),
+  {
+    desktopLayout: true
+  }
+)
 
 defineEmits<{
   (e: 'close'): void
