@@ -929,6 +929,7 @@ const addingMemberId = ref<string | null>(null)
 
 // 本人 Bot 自定义工作目录状态
 const botWorkspacesByBotId = ref<Record<string, TopicBotWorkspaceItemDto>>({})
+const botWorkspacesLoaded = ref(false)
 const expandedGroupBotId = ref<string | null>(null)
 const botCwdDraft = ref('')
 const savingBotCwd = ref(false)
@@ -1227,6 +1228,7 @@ const loadBotWorkspacesForActiveTopic = async () => {
       map[item.botId] = item
     }
     botWorkspacesByBotId.value = map
+    botWorkspacesLoaded.value = true
     const activeBotId = props.parentRoom.roomType === 'DIRECT' ? props.parentRoom.peerUserId : expandedGroupBotId.value
     if (activeBotId && map[activeBotId]) {
       botCwdDraft.value = map[activeBotId].customCwd ?? ''
@@ -1313,9 +1315,10 @@ const requestSaveBotWorkspace = async (botId: string, rawInput: string | null) =
     botCwdError.value = error instanceof Error ? error.message : String(error)
     return
   }
+  const hasKnownCurrent = botWorkspacesLoaded.value || Object.hasOwn(botWorkspacesByBotId.value, botId)
   const current = botWorkspacesByBotId.value[botId]
   const currentCwd = current?.customCwd ?? null
-  if (currentCwd === normalized) {
+  if (hasKnownCurrent && currentCwd === normalized) {
     await performSaveBotWorkspace(botId, normalized)
     return
   }
@@ -1328,7 +1331,7 @@ const requestSaveBotWorkspace = async (botId: string, rawInput: string | null) =
   const stillCurrent = () =>
     isWorkspaceContextCurrent(reqSeq, () => workspaceSaveSeq, capturedEpoch, capturedTopicId, capturedParentId)
 
-  let freshCurrent = current
+  let freshCurrent: TopicBotWorkspaceItemDto | undefined
   try {
     const items = await chatStore.loadTopicBotWorkspaces(capturedTopicId)
     if (!stillCurrent()) return
@@ -1337,12 +1340,16 @@ const requestSaveBotWorkspace = async (botId: string, rawInput: string | null) =
       map[item.botId] = item
     }
     botWorkspacesByBotId.value = map
+    botWorkspacesLoaded.value = true
     freshCurrent = map[botId]
-  } catch {
+  } catch (error) {
     if (!stillCurrent()) return
+    botCwdError.value = formatTopicError(error)
+    savingBotCwd.value = false
+    return
   }
 
-  const authoritativeCwd = freshCurrent?.customCwd ?? currentCwd
+  const authoritativeCwd = freshCurrent?.customCwd ?? null
   const hasConversation = Boolean(freshCurrent?.hasConversation) || hasLocalBotConversation(capturedTopicId, botId)
   if (authoritativeCwd !== normalized && hasConversation) {
     savingBotCwd.value = false
@@ -1507,6 +1514,7 @@ const resetBotWorkspaceState = () => {
   workspaceLoadSeq += 1
   workspaceSaveSeq += 1
   botWorkspacesByBotId.value = {}
+  botWorkspacesLoaded.value = false
   botCwdDraft.value = ''
   botCwdError.value = null
   pendingCwdConfirm.value = null

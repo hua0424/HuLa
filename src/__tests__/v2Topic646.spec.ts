@@ -3,7 +3,7 @@ import { basename, resolve } from 'node:path'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { nextTick } from 'vue'
+import { nextTick, watch } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import {
   makeBotDetail,
@@ -1703,6 +1703,514 @@ describe('v2/#646 Topic frontend & unified 7-day history adaptation', () => {
         expect(calibrateSpy).toHaveBeenCalledTimes(2)
       } finally {
         wrapper.unmount()
+      }
+    })
+  })
+
+  describe('Group 6: R2 Boundary Must-Fix Regressions (MF-1 / MF-4 / MF-5)', () => {
+    it('MF-1 R2: aborts without PUT on pre-check GET failure and runs GET pre-check on unknown current workspace even for reset-to-default', async () => {
+      const platform = createPlatformContainer({ mode: 'mock', runtimePlatform: 'web' })
+      const sessionStore = useV2SessionStore()
+      const chatStore = useV2ChatStore()
+      const botAdminStore = useV2BotAdminStore()
+      sessionStore.bindPlatform(platform)
+
+      const myBot = makePublicUser({ id: 'bot_r2_01', username: 'mybot', displayName: 'MyBot', accountType: 'BOT' })
+      const dmRoom = makeRoomView({
+        roomId: 'dm_r2_bot',
+        roomType: 'DIRECT',
+        peerUserId: myBot.id,
+        name: 'MyBot',
+        displayName: 'MyBot'
+      })
+      const topicR2 = makeTopicSummary({
+        topicId: 'top_r2_bot',
+        parentRoomId: 'dm_r2_bot',
+        parentRoomType: 'DIRECT',
+        name: '目录预检边界话题',
+        joined: true
+      })
+
+      let getMode: 'fail' | 'non_default_with_conv' = 'fail'
+      let getCount = 0
+      let putCount = 0
+
+      platform.mockControls!.setHttpHandler((req) => {
+        if (req.method === 'GET' && req.path === '/api/v2/rooms') {
+          return {
+            items: [makeRoomSummary({ roomId: 'dm_r2_bot', roomType: 'DIRECT', peerUserId: myBot.id, name: 'MyBot' })],
+            nextCursor: null,
+            botMode: 'ALL'
+          }
+        }
+        if (req.method === 'GET' && req.path === '/api/v2/hosts') {
+          return { items: [makeHostSummary({ hostId: 'host_r2', online: true })] }
+        }
+        if (req.method === 'GET' && req.path === '/api/v2/bots') {
+          return {
+            items: [makeBotDetail({ botId: myBot.id, hostId: 'host_r2', displayName: 'MyBot', enabled: true })]
+          }
+        }
+        if (req.method === 'GET' && req.path === '/api/v2/rooms/dm_r2_bot/topics') {
+          return { parentRoomId: 'dm_r2_bot', items: [topicR2] }
+        }
+        if (req.method === 'GET' && req.path === '/api/v2/topics/top_r2_bot/bot-workspaces') {
+          getCount += 1
+          if (getMode === 'fail') {
+            throw new V2HttpError(503, 'WORKSPACE_UNAVAILABLE', '宿主机离线，无法查询工作目录', 'req_ws_get_fail')
+          }
+          return {
+            topicId: 'top_r2_bot',
+            items: [
+              {
+                botId: myBot.id,
+                customCwd: 'D:/work/existing-project',
+                workspaceGeneration: '3',
+                hasConversation: true,
+                updatedAt: '2026-12-30T12:00:00.000Z'
+              }
+            ]
+          }
+        }
+        if (req.method === 'PUT' && req.path.includes('/bot-workspaces/')) {
+          putCount += 1
+          return {
+            topicId: 'top_r2_bot',
+            botId: myBot.id,
+            customCwd: (req.body as { customCwd: string | null }).customCwd,
+            workspaceGeneration: '4',
+            updatedAt: '2026-12-30T12:05:00.000Z'
+          }
+        }
+        return { items: [], nextCursor: null, users: {} }
+      })
+
+      await sessionStore.login({ username: 'alice', password: 'password123' })
+      await botAdminStore.loadHostsAndBots()
+      await chatStore.syncRooms()
+
+      // 初始 GET 失败 -> 当前工作目录状态未知
+      const rail = mount(V2RoomRightRail, {
+        attachTo: document.body,
+        props: {
+          parentRoom: dmRoom,
+          activeTopic: topicR2,
+          desktopLayout: true
+        }
+      })
+      await flushPromises()
+      const getsAfterMount = getCount
+      expect(getsAfterMount).toBeGreaterThanOrEqual(1)
+
+      try {
+        // 1) 前置 GET 预检失败 -> 显示报错、复位 saving（按钮可再次点击），绝不发起 PUT
+        await rail.get('[data-testid="v2-topic-bot-cwd-input"]').setValue('D:/work/new-dir')
+        await rail.get('[data-testid="v2-topic-bot-cwd-save"]').trigger('click')
+        await flushPromises()
+
+        expect(getCount).toBe(getsAfterMount + 1)
+        expect(putCount).toBe(0)
+        expect(rail.find('[data-testid="v2-topic-bot-cwd-error"]').exists()).toBe(true)
+        expect(rail.get('[data-testid="v2-topic-bot-cwd-error"]').text()).toContain('WORKSPACE_UNAVAILABLE')
+        expect((rail.get('[data-testid="v2-topic-bot-cwd-save"]').element as HTMLButtonElement).disabled).toBe(false)
+        expect((rail.get('[data-testid="v2-topic-bot-cwd-reset"]').element as HTMLButtonElement).disabled).toBe(false)
+        expect(rail.find('[data-testid="v2-topic-cwd-confirm-dialog"]').exists()).toBe(false)
+
+        // 2) 当前值仍未知时点击「恢复默认」：必走 GET 预检；服务端返回非默认目录且 hasConversation=true -> 必须弹出确认弹窗而非静默 PUT
+        getMode = 'non_default_with_conv'
+        await rail.get('[data-testid="v2-topic-bot-cwd-reset"]').trigger('click')
+        await flushPromises()
+
+        expect(getCount).toBe(getsAfterMount + 2)
+        expect(putCount).toBe(0)
+        expect(rail.find('[data-testid="v2-topic-cwd-confirm-dialog"]').exists()).toBe(true)
+      } finally {
+        rail.unmount()
+      }
+    })
+
+    it('MF-4 R2: writes effectiveLastSeq back to roomLastSeq, triggers epoch-guarded syncRooms on unknown-parent cold-start read, resolves parent via WS mapping, and keeps parent mention lit when second topic stays unread', async () => {
+      const platform = createPlatformContainer({ mode: 'mock', runtimePlatform: 'web' })
+      const sessionStore = useV2SessionStore()
+      const chatStore = useV2ChatStore()
+      sessionStore.bindPlatform(platform)
+
+      let roomsSyncCalls = 0
+      let grp1ServerMention = true
+      const grp2ServerMention = false
+      let grp1Topics: V2TopicSummary[] = []
+      let grp2Topics: V2TopicSummary[] = []
+      const topicListCalls: string[] = []
+
+      platform.mockControls!.setHttpHandler((req) => {
+        if (req.method === 'GET' && req.path === '/api/v2/rooms') {
+          roomsSyncCalls += 1
+          return {
+            items: [
+              makeRoomSummary({
+                roomId: 'grp_mf4_1',
+                roomType: 'GROUP',
+                name: '提醒群一',
+                roomLastSeq: '10',
+                readSeq: '10',
+                hasTopicUnreadMention: grp1ServerMention
+              }),
+              makeRoomSummary({
+                roomId: 'grp_mf4_2',
+                roomType: 'GROUP',
+                name: '提醒群二',
+                roomLastSeq: '5',
+                readSeq: '5',
+                hasTopicUnreadMention: grp2ServerMention
+              })
+            ],
+            nextCursor: null,
+            botMode: 'ALL'
+          }
+        }
+        if (req.method === 'GET' && req.path === '/api/v2/rooms/grp_mf4_1/topics') {
+          topicListCalls.push('grp_mf4_1')
+          return { parentRoomId: 'grp_mf4_1', items: grp1Topics }
+        }
+        if (req.method === 'GET' && req.path === '/api/v2/rooms/grp_mf4_2/topics') {
+          topicListCalls.push('grp_mf4_2')
+          return { parentRoomId: 'grp_mf4_2', items: grp2Topics }
+        }
+        return { items: [], nextCursor: null, users: {} }
+      })
+
+      await sessionStore.login({ username: 'alice', password: 'password123' })
+      await chatStore.syncRooms()
+      const epoch = sessionStore.sessionEpoch
+      expect(chatStore.sortedRooms.find((r) => r.roomId === 'grp_mf4_1')?.hasTopicUnreadMention).toBe(true)
+
+      // 1) 冷启动未知父房收到未加载话题 chat.read.updated（且存在父房聚合提醒）：以 sessionEpoch 守卫触发一次权威 syncRooms
+      roomsSyncCalls = 0
+      // 过期 epoch 不得触发 syncRooms
+      await chatStore.handleReadUpdated({ roomId: 'top_cold_unknown', memberEpoch: '1', readSeq: '6' }, epoch - 1)
+      expect(roomsSyncCalls).toBe(0)
+
+      grp1ServerMention = false
+      await chatStore.handleReadUpdated({ roomId: 'top_cold_unknown', memberEpoch: '1', readSeq: '6' }, epoch)
+      expect(roomsSyncCalls).toBe(1)
+      expect(chatStore.sortedRooms.find((r) => r.roomId === 'grp_mf4_1')?.hasTopicUnreadMention).toBe(false)
+
+      // 2) 仅收到 WS 话题 @我 chat.message 且从未打开该话题/未加载话题列表 -> 通过映射定位父房并在 chat.read.updated 后轻刷列表消提醒
+      expect(chatStore.topicsByParentRoom.grp_mf4_2).toBeUndefined()
+      expect(chatStore.roomsById.top_ws_only).toBeUndefined()
+      await chatStore.handleIncomingMessage(
+        {
+          roomId: 'top_ws_only',
+          parentRoomId: 'grp_mf4_2',
+          memberEpoch: '1',
+          message: makeServerMessage({
+            messageId: 'm_ws_only_1',
+            seq: '7',
+            senderId: 'usr_bob_02',
+            mentions: ['usr_alice_01'],
+            body: { text: '@Alice 请看这条' }
+          })
+        },
+        epoch
+      )
+      expect(chatStore.sortedRooms.find((r) => r.roomId === 'grp_mf4_2')?.hasTopicUnreadMention).toBe(true)
+      expect(chatStore.topicsByParentRoom.grp_mf4_2).toBeUndefined()
+
+      grp2Topics = [
+        makeTopicSummary({
+          topicId: 'top_ws_only',
+          parentRoomId: 'grp_mf4_2',
+          parentRoomType: 'GROUP',
+          name: 'WS仅提醒话题',
+          joined: true,
+          roomLastSeq: '7',
+          readSeq: '7',
+          lastMentionSeq: '7',
+          hasUnreadMention: false
+        })
+      ]
+      topicListCalls.length = 0
+      roomsSyncCalls = 0
+      await chatStore.handleReadUpdated({ roomId: 'top_ws_only', memberEpoch: '1', readSeq: '7' }, epoch)
+      expect(topicListCalls).toEqual(['grp_mf4_2'])
+      expect(roomsSyncCalls).toBe(0)
+      expect(chatStore.sortedRooms.find((r) => r.roomId === 'grp_mf4_2')?.hasTopicUnreadMention).toBe(false)
+
+      // 3) 同一父房下双话题均有 @我 提醒时，仅已读其中一条后父房聚合提醒仍保持点亮
+      grp1Topics = [
+        makeTopicSummary({
+          topicId: 'top_dual_1',
+          parentRoomId: 'grp_mf4_1',
+          parentRoomType: 'GROUP',
+          name: '双提醒话题一',
+          joined: true,
+          roomLastSeq: '8',
+          readSeq: '2',
+          lastMentionSeq: '8',
+          hasUnreadMention: true
+        }),
+        makeTopicSummary({
+          topicId: 'top_dual_2',
+          parentRoomId: 'grp_mf4_1',
+          parentRoomType: 'GROUP',
+          name: '双提醒话题二',
+          joined: true,
+          roomLastSeq: '9',
+          readSeq: '3',
+          lastMentionSeq: '9',
+          hasUnreadMention: true
+        })
+      ]
+      await chatStore.loadTopics('grp_mf4_1', { expectedEpoch: epoch })
+      expect(chatStore.sortedRooms.find((r) => r.roomId === 'grp_mf4_1')?.hasTopicUnreadMention).toBe(true)
+
+      await chatStore.handleReadUpdated({ roomId: 'top_dual_1', memberEpoch: '1', readSeq: '8' }, epoch)
+      expect(chatStore.topicsByParentRoom.grp_mf4_1?.find((t) => t.topicId === 'top_dual_1')?.hasUnreadMention).toBe(
+        false
+      )
+      expect(chatStore.topicsByParentRoom.grp_mf4_1?.find((t) => t.topicId === 'top_dual_2')?.hasUnreadMention).toBe(
+        true
+      )
+      expect(chatStore.sortedRooms.find((r) => r.roomId === 'grp_mf4_1')?.hasTopicUnreadMention).toBe(true)
+
+      // 4) handleReadUpdated 将单调上界 effectiveLastSeq 写回房间 roomLastSeq（含内存与存储）
+      expect(chatStore.roomsById.grp_mf4_1?.roomLastSeq).toBe('10')
+      await chatStore.handleReadUpdated({ roomId: 'grp_mf4_1', memberEpoch: '1', readSeq: '15' }, epoch)
+      expect(chatStore.roomsById.grp_mf4_1?.roomLastSeq).toBe('15')
+      expect(chatStore.readPositionsByRoom.grp_mf4_1?.readSeq).toBe('15')
+      const persistedRooms = await platform.storage.listRooms(epoch)
+      expect(persistedRooms.find((r) => r.roomId === 'grp_mf4_1')?.roomLastSeq).toBe('15')
+    })
+
+    it('MF-5 R2: 404 eviction downgrades topic & reloads parent once, missing parent clears dual focus, and delete/leave/WS paths never duplicate fallback or notice', async () => {
+      const platform = createPlatformContainer({ mode: 'mock', runtimePlatform: 'web' })
+      const sessionStore = useV2SessionStore()
+      const chatStore = useV2ChatStore()
+      sessionStore.bindPlatform(platform)
+
+      let grpTopics: V2TopicSummary[] = [
+        makeTopicSummary({
+          topicId: 'top_404',
+          parentRoomId: 'grp_mf5',
+          parentRoomType: 'GROUP',
+          name: '404话题',
+          joined: true,
+          roomLastSeq: '5',
+          readSeq: '1',
+          lastMentionSeq: '5',
+          hasUnreadMention: true
+        }),
+        makeTopicSummary({
+          topicId: 'top_del',
+          parentRoomId: 'grp_mf5',
+          parentRoomType: 'GROUP',
+          name: '主动删除话题',
+          joined: true
+        }),
+        makeTopicSummary({
+          topicId: 'top_leave',
+          parentRoomId: 'grp_mf5',
+          parentRoomType: 'GROUP',
+          name: '主动退出话题',
+          joined: true
+        }),
+        makeTopicSummary({
+          topicId: 'top_ws_del',
+          parentRoomId: 'grp_mf5',
+          parentRoomType: 'GROUP',
+          name: 'WS删除话题',
+          joined: true
+        }),
+        makeTopicSummary({
+          topicId: 'top_ws_kick',
+          parentRoomId: 'grp_mf5',
+          parentRoomType: 'GROUP',
+          name: 'WS移出话题',
+          joined: true
+        }),
+        makeTopicSummary({
+          topicId: 'top_orphan',
+          parentRoomId: 'grp_orphan',
+          parentRoomType: 'GROUP',
+          name: '孤儿话题',
+          joined: true
+        })
+      ]
+      let failTop404Messages = false
+      let parentMsgLoadCount = 0
+      let parentTopicLoadCount = 0
+
+      platform.mockControls!.setHttpHandler((req) => {
+        if (req.method === 'GET' && req.path === '/api/v2/rooms') {
+          return {
+            items: [
+              makeRoomSummary({ roomId: 'grp_mf5', roomType: 'GROUP', name: 'MF5主群' }),
+              makeRoomSummary({ roomId: 'grp_orphan', roomType: 'GROUP', name: '待失联群' })
+            ],
+            nextCursor: null,
+            botMode: 'ALL'
+          }
+        }
+        if (req.method === 'GET' && req.path === '/api/v2/rooms/grp_mf5/topics') {
+          parentTopicLoadCount += 1
+          return { parentRoomId: 'grp_mf5', items: grpTopics.filter((t) => t.parentRoomId === 'grp_mf5') }
+        }
+        if (req.method === 'GET' && req.path === '/api/v2/rooms/grp_orphan/topics') {
+          return { parentRoomId: 'grp_orphan', items: grpTopics.filter((t) => t.parentRoomId === 'grp_orphan') }
+        }
+        if (req.method === 'GET' && req.path.endsWith('/messages')) {
+          const rid = req.path.split('/')[4]
+          if (rid === 'top_404' && failTop404Messages) {
+            throw new V2HttpError(404, 'ROOM_FORBIDDEN', '话题不可访问', 'req_top_404')
+          }
+          if (rid === 'grp_mf5') {
+            parentMsgLoadCount += 1
+          }
+          return {
+            roomId: rid,
+            memberEpoch: '1',
+            membershipVersion: '1',
+            roomLastSeq: '2',
+            readSeq: '2',
+            messages: [
+              makeServerMessage({
+                messageId: `m_${rid}_1`,
+                seq: '1',
+                senderId: 'usr_bob_02',
+                body: { text: `parent-or-topic-${rid}` }
+              })
+            ],
+            activeRuns: [],
+            hasMore: false
+          }
+        }
+        if (req.method === 'GET' && req.path.endsWith('/members')) {
+          return { roomId: req.path.split('/')[4], membershipVersion: '1', items: [], nextCursor: null }
+        }
+        if (req.method === 'DELETE' && req.path === '/api/v2/topics/top_del') {
+          grpTopics = grpTopics.filter((t) => t.topicId !== 'top_del')
+          return { topicId: 'top_del', parentRoomId: 'grp_mf5', deleted: true }
+        }
+        if (req.method === 'POST' && req.path === '/api/v2/topics/top_leave/leave') {
+          grpTopics = grpTopics.map((t) => (t.topicId === 'top_leave' ? { ...t, joined: false } : t))
+          return { topicId: 'top_leave', parentRoomId: 'grp_mf5', left: true }
+        }
+        return { items: [], nextCursor: null, users: {} }
+      })
+
+      await sessionStore.login({ username: 'alice', password: 'password123' })
+      await chatStore.syncRooms()
+      const epoch = sessionStore.sessionEpoch
+      await chatStore.loadTopics('grp_mf5', { expectedEpoch: epoch })
+
+      const noticeLog: string[] = []
+      const stopNoticeWatch = watch(
+        () => chatStore.topicNotice,
+        (next) => {
+          if (next) noticeLog.push(next)
+        },
+        { flush: 'sync' }
+      )
+
+      try {
+        // 1) 404 驱逐路径：降级右栏话题条目（joined: false, hasUnreadMention: false）+ 重算父房聚合提醒 + 通过 selectRoom 加载父房并刷新话题列表（仅 1 次回退、1 次提示）
+        await chatStore.selectTopic('grp_mf5', 'top_404')
+        await flushPromises()
+        expect(chatStore.sortedRooms.find((r) => r.roomId === 'grp_mf5')?.hasTopicUnreadMention).toBe(true)
+
+        // 让服务端话题列表同步反映 top_404 已被降级，验证 404 后立即降级 + selectRoom 加载父房消息 & 刷新话题
+        grpTopics = grpTopics.map((t) =>
+          t.topicId === 'top_404' ? { ...t, joined: false, hasUnreadMention: false } : t
+        )
+        failTop404Messages = true
+        parentMsgLoadCount = 0
+        parentTopicLoadCount = 0
+        noticeLog.length = 0
+        chatStore.setTopicNotice(null)
+
+        await expect(chatStore.loadRoomMessagesPage('top_404', { limit: 50, expectedEpoch: epoch })).rejects.toThrow()
+        await flushPromises()
+
+        expect(chatStore.activeRoomId).toBe('grp_mf5')
+        expect(chatStore.activeParentRoomId).toBe('grp_mf5')
+        expect(chatStore.topicsByParentRoom.grp_mf5?.find((t) => t.topicId === 'top_404')?.joined).toBe(false)
+        expect(chatStore.topicsByParentRoom.grp_mf5?.find((t) => t.topicId === 'top_404')?.hasUnreadMention).toBe(false)
+        expect(chatStore.sortedRooms.find((r) => r.roomId === 'grp_mf5')?.hasTopicUnreadMention).toBe(false)
+        expect(parentMsgLoadCount).toBe(1)
+        expect(parentTopicLoadCount).toBe(1)
+        expect(noticeLog).toEqual(['当前话题已不可访问，已返回主对话'])
+
+        // 2) 父房缺失时驱逐当前话题 -> 双焦点（activeRoomId 与 activeParentRoomId）同步清空
+        await chatStore.loadTopics('grp_orphan', { expectedEpoch: epoch })
+        await chatStore.selectTopic('grp_orphan', 'top_orphan')
+        await flushPromises()
+        expect(chatStore.activeRoomId).toBe('top_orphan')
+        expect(chatStore.activeParentRoomId).toBe('grp_orphan')
+        const withoutOrphanParent = { ...chatStore.roomsById }
+        delete withoutOrphanParent.grp_orphan
+        chatStore.roomsById = withoutOrphanParent
+
+        await chatStore.evictRoomLocalState('top_orphan', epoch)
+        expect(chatStore.activeRoomId).toBeNull()
+        expect(chatStore.activeParentRoomId).toBeNull()
+
+        // 3a) 主动删除话题：严格 1 次回退（selectRoom）、1 次提示
+        await chatStore.selectTopic('grp_mf5', 'top_del')
+        await flushPromises()
+        parentMsgLoadCount = 0
+        noticeLog.length = 0
+        chatStore.setTopicNotice(null)
+        await chatStore.deleteTopic('top_del')
+        await flushPromises()
+        expect(chatStore.activeRoomId).toBe('grp_mf5')
+        expect(parentMsgLoadCount).toBe(1)
+        expect(noticeLog).toEqual(['话题已删除，已返回主对话'])
+
+        // 3b) 主动退出话题：严格 1 次回退、1 次提示
+        await chatStore.selectTopic('grp_mf5', 'top_leave')
+        await flushPromises()
+        parentMsgLoadCount = 0
+        noticeLog.length = 0
+        chatStore.setTopicNotice(null)
+        await chatStore.leaveTopic('top_leave')
+        await flushPromises()
+        expect(chatStore.activeRoomId).toBe('grp_mf5')
+        expect(parentMsgLoadCount).toBe(1)
+        expect(noticeLog).toEqual(['已退出话题，已返回主对话'])
+
+        // 3c) WS TOPIC_DELETED：严格 1 次回退、1 次提示
+        await chatStore.selectTopic('grp_mf5', 'top_ws_del')
+        await flushPromises()
+        parentMsgLoadCount = 0
+        noticeLog.length = 0
+        chatStore.setTopicNotice(null)
+        grpTopics = grpTopics.filter((t) => t.topicId !== 'top_ws_del')
+        await chatStore.handleRoomsChanged(
+          { roomId: 'top_ws_del', parentRoomId: 'grp_mf5', topicId: 'top_ws_del', reason: 'TOPIC_DELETED' },
+          epoch
+        )
+        await flushPromises()
+        expect(chatStore.activeRoomId).toBe('grp_mf5')
+        expect(parentMsgLoadCount).toBe(1)
+        expect(noticeLog).toEqual(['当前话题已被删除，已返回主对话'])
+
+        // 3d) WS TOPIC_MEMBER_CHANGED 被移出：严格 1 次回退、1 次提示
+        await chatStore.selectTopic('grp_mf5', 'top_ws_kick')
+        await flushPromises()
+        parentMsgLoadCount = 0
+        noticeLog.length = 0
+        chatStore.setTopicNotice(null)
+        grpTopics = grpTopics.map((t) => (t.topicId === 'top_ws_kick' ? { ...t, joined: false } : t))
+        await chatStore.handleRoomsChanged(
+          { roomId: 'top_ws_kick', parentRoomId: 'grp_mf5', topicId: 'top_ws_kick', reason: 'TOPIC_MEMBER_CHANGED' },
+          epoch
+        )
+        await flushPromises()
+        expect(chatStore.activeRoomId).toBe('grp_mf5')
+        expect(parentMsgLoadCount).toBe(1)
+        expect(noticeLog).toEqual(['你已离开该话题，已返回主对话'])
+      } finally {
+        stopNoticeWatch()
       }
     })
   })

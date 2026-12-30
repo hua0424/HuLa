@@ -45,7 +45,12 @@ export interface ChatTopicHost {
     epoch: number,
     roomLastSeq?: string | null
   ) => Promise<string>
-  evictRoomLocalState: (roomId: string, epoch: number) => Promise<void>
+  evictRoomLocalState: (
+    roomId: string,
+    epoch: number,
+    revokedMemberEpoch?: string,
+    options?: { skipActiveFallback?: boolean }
+  ) => Promise<void>
   selectRoom: (roomId: string) => Promise<void>
   selectTopic: (parentRoomId: string, topicId: string) => Promise<void>
   setTopicNotice: (message: string | null) => void
@@ -240,7 +245,7 @@ export function createTopicActions(host: ChatTopicHost) {
           currentList.filter((t) => t.topicId !== topicId)
         )
       }
-      await host.evictRoomLocalState(topicId, epoch)
+      await host.evictRoomLocalState(topicId, epoch, undefined, { skipActiveFallback: true })
       if (wasActive && parentRoomId && ctx.platform.sessionEpoch.isCurrent(epoch)) {
         host.setTopicNotice('话题已删除，已返回主对话')
         await host.selectRoom(parentRoomId)
@@ -254,7 +259,7 @@ export function createTopicActions(host: ChatTopicHost) {
             host.getTopicsForParent(knownParentId).filter((t) => t.topicId !== topicId)
           )
         }
-        await host.evictRoomLocalState(topicId, epoch)
+        await host.evictRoomLocalState(topicId, epoch, undefined, { skipActiveFallback: true })
         if (wasActive && knownParentId) {
           host.setTopicNotice('当前话题已不存在，已返回主对话')
           await host.selectRoom(knownParentId)
@@ -348,7 +353,7 @@ export function createTopicActions(host: ChatTopicHost) {
           .map((t) => (t.topicId === topicId ? { ...t, joined: false, hasUnreadMention: false } : t))
       )
     }
-    await host.evictRoomLocalState(topicId, epoch)
+    await host.evictRoomLocalState(topicId, epoch, undefined, { skipActiveFallback: true })
     if (wasActive && parentRoomId && ctx.platform.sessionEpoch.isCurrent(epoch)) {
       host.setTopicNotice('已退出话题，已返回主对话')
       await host.selectRoom(parentRoomId)
