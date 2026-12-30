@@ -189,6 +189,14 @@
                     {{ room.displayName }}
                   </span>
                   <div class="flex items-center gap-4px shrink-0">
+                    <span
+                      v-if="room.hasTopicUnreadMention"
+                      class="px-5px py-1px rounded-4px bg-v2-active border border-solid border-v2-ai-border text-10px font-600 text-v2-accent leading-none shrink-0"
+                      :data-testid="`v2-room-topic-mention-${room.roomId}`"
+                      aria-label="话题内有提及我的消息"
+                      title="话题中有人 @我">
+                      @
+                    </span>
                     <BellOff v-if="room.muted" :size="12" class="text-v2-muted" />
                     <span
                       v-if="room.unreadCount > 0"

@@ -707,7 +707,11 @@ describe('v2 #553/#602 Contract botMode policy gates & 403 denial handling', () 
     // 5) Manual group invite 403 BOT_POLICY_DENIED (both non-empty server message and empty fallback)
     await chatStore.selectRoom('grp_policy')
     await flushPromises()
-    await shell.get('[data-testid="v2-chat-settings-toggle"]').trigger('click')
+    if (shell.find('[data-testid="v2-chat-settings-toggle"]').exists()) {
+      await shell.get('[data-testid="v2-chat-settings-toggle"]').trigger('click')
+      await flushPromises()
+    }
+    await shell.get('[data-testid="v2-rail-tab-settings"]').trigger('click')
     await flushPromises()
     await shell.get('[data-testid="v2-group-invite-input"]').setValue('bot_unknown_id')
     await shell.get('[data-testid="v2-group-invite-submit"]').trigger('click')

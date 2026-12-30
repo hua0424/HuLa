@@ -197,6 +197,7 @@
 
   <!-- 群成员列表 -->
   <V2GroupMemberList
+    v-if="!hideMemberList"
     :room-id="room.roomId"
     :my-role="myRole"
     :current-user-id="currentUserId"
@@ -296,9 +297,11 @@ const props = withDefaults(
     room: V2RoomView
     botMode?: BotMode
     desktopLayout?: boolean
+    hideMemberList?: boolean
   }>(),
   {
-    desktopLayout: true
+    desktopLayout: true,
+    hideMemberList: false
   }
 )
 

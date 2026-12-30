@@ -539,7 +539,7 @@ describe('v2 #640 mobile alignment P0', () => {
         await flushPromises()
 
         expect(blurSpy).toHaveBeenCalledTimes(1)
-        const settingsPanel = wrapper.get('[data-testid="v2-room-settings-panel"]')
+        const settingsPanel = wrapper.get('[data-testid="v2-room-right-rail"]')
         expect(settingsPanel.classes()).toContain('absolute')
         expect(settingsPanel.classes()).toContain('inset-0')
         expect(settingsPanel.classes()).toContain('z-30')
@@ -551,7 +551,7 @@ describe('v2 #640 mobile alignment P0', () => {
         // 关闭房间设置 -> 草稿与引用完整保留
         await wrapper.get('[data-testid="v2-settings-close"]').trigger('click')
         await flushPromises()
-        expect(wrapper.find('[data-testid="v2-room-settings-panel"]').exists()).toBe(false)
+        expect(wrapper.find('[data-testid="v2-room-right-rail"]').exists()).toBe(false)
         expect((wrapper.get('[data-testid="v2-composer-input"]').element as HTMLTextAreaElement).value).toBe(
           '未发送草稿内容'
         )

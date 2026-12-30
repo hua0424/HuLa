@@ -71,7 +71,7 @@
     </div>
 
     <div
-      v-if="showMentionPicker && room.roomType === 'GROUP'"
+      v-if="showMentionPicker && isGroupScopedRoom(room)"
       class="flex flex-wrap gap-6px p-8px rounded-8px bg-v2-sidebar border border-solid border-v2-border"
       data-testid="v2-mention-picker">
       <span v-if="mentionableMembers.length === 0" class="text-12px text-v2-muted">暂无可 @ 的群成员</span>
@@ -218,7 +218,7 @@
             <ImageIcon :size="16" />
           </button>
           <button
-            v-if="room.roomType === 'GROUP'"
+            v-if="isGroupScopedRoom(room)"
             type="button"
             class="w-32px h-32px rounded-8px border-0 bg-transparent text-v2-muted hover:bg-v2-sidebar hover:text-v2-ink flex items-center justify-center cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
             data-testid="v2-mention-toggle"
@@ -254,6 +254,7 @@ import { getV2CoreContext } from '@/core/context'
 import { formatChatSendError } from '@/core/errorMessages'
 import { createImeComposerGuard } from '@/core/ime'
 import { isSupportedImageMime, MAX_ATTACHMENTS_PER_MESSAGE, validateHumanTextLimit } from '@/core/messageBody'
+import { isGroupScopedRoom } from '@/core/roomScope'
 import type { V2RoomBusyEntry } from '@/core/stores/bot'
 import type { V2InFlightUpload } from '@/core/stores/chat'
 import {
@@ -458,7 +459,7 @@ const maybeRequestBotNotifyPermission = (mentions?: string[]) => {
     return
   }
   if (
-    props.room.roomType === 'GROUP' &&
+    isGroupScopedRoom(props.room) &&
     Array.isArray(mentions) &&
     mentions.some((uid) => props.isPositiveBotUser(uid))
   ) {
@@ -600,8 +601,8 @@ const submitDraft = () => {
   }
 
   const inReplyTo = props.activeReplyTarget?.messageId ?? undefined
-  // 私聊免 @ 直发即触发；仅群聊携带显式 mentions
-  const mentions = props.room.roomType === 'GROUP' ? normalizeMentions(selectedMentions.value) : []
+  // 私聊免 @ 直发即触发；仅群聊与群话题携带显式 mentions
+  const mentions = isGroupScopedRoom(props.room) ? normalizeMentions(selectedMentions.value) : []
   maybeRequestBotNotifyPermission(mentions)
   localError.value = null
 

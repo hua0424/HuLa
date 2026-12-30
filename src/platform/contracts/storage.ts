@@ -1,6 +1,7 @@
 import type { AccountType } from '@/platform/contracts/auth'
 
-export type RoomType = 'DIRECT' | 'GROUP'
+export type RoomType = 'DIRECT' | 'GROUP' | 'TOPIC'
+export type ParentRoomType = 'DIRECT' | 'GROUP'
 export type MessageKind = 'TEXT' | 'IMAGE' | 'FILE' | 'MIXED'
 export type OutboxStatus = 'SENDING' | 'FAILED'
 export type LocalRoomMemberRole = 'OWNER' | 'ADMIN' | 'MEMBER' | 'BOT' | (string & {})
@@ -15,6 +16,10 @@ export interface StorageScope {
 export interface LocalRoomRecord {
   roomId: string
   roomType: RoomType
+  parentRoomId?: string | null
+  parentRoomType?: ParentRoomType | null
+  creatorId?: string | null
+  lastMentionSeq?: string | null
   name: string
   avatarUrl: string | null
   peerUserId: string | null

@@ -664,11 +664,11 @@ describe('v2 #642 mobile alignment P2: back-stack navigation, unified search & r
         expect(document.body.querySelector('[data-testid="v2-image-lightbox"]')).toBeNull()
         expect(wrapper.find('[data-testid="v2-chat-pane"]').exists()).toBe(true)
 
-        // 4) Chat (with unsent draft) -> Room Settings (depth 2) -> Group Confirm Modal (depth 3)
+        // 4) Chat (with unsent draft) -> Room Right Rail Drawer (depth 2) -> Group Confirm Modal (depth 3)
         await wrapper.get('[data-testid="v2-composer-input"]').setValue('返回后保留草稿')
         await wrapper.get('[data-testid="v2-chat-settings-toggle"]').trigger('click')
         await flushPromises()
-        expect(wrapper.find('[data-testid="v2-room-settings-panel"]').exists()).toBe(true)
+        expect(wrapper.find('[data-testid="v2-room-right-rail"]').exists()).toBe(true)
 
         await wrapper.get('[data-testid="v2-group-remove-usr_bob_02"]').trigger('click')
         await flushPromises()
@@ -680,26 +680,28 @@ describe('v2 #642 mobile alignment P2: back-stack navigation, unified search & r
         window.history.go(-1)
         await flushPromises()
         expect(wrapper.find('[data-testid="v2-group-confirm-dialog"]').exists()).toBe(true)
-        expect(wrapper.find('[data-testid="v2-room-settings-panel"]').exists()).toBe(true)
+        expect(wrapper.find('[data-testid="v2-room-right-rail"]').exists()).toBe(true)
 
-        // Release busy request -> confirm closes cleanly; reopen confirm to verify 3-step back cascade
+        // Release busy request -> confirm closes cleanly; switch to 设置 tab & reopen confirm to verify 3-step back cascade
         holdRemoveRef.release?.()
         await flushPromises()
         expect(wrapper.find('[data-testid="v2-group-confirm-dialog"]').exists()).toBe(false)
 
+        await wrapper.get('[data-testid="v2-rail-tab-settings"]').trigger('click')
+        await flushPromises()
         await wrapper.get('[data-testid="v2-group-dissolve"]').trigger('click')
         await flushPromises()
         expect(wrapper.find('[data-testid="v2-group-confirm-dialog"]').exists()).toBe(true)
 
-        // 3 consecutive browser backs: Confirm -> Settings (draft preserved) -> Room List
+        // 3 consecutive browser backs: Confirm -> Drawer (draft preserved) -> Room List
         window.history.go(-1)
         await flushPromises()
         expect(wrapper.find('[data-testid="v2-group-confirm-dialog"]').exists()).toBe(false)
-        expect(wrapper.find('[data-testid="v2-room-settings-panel"]').exists()).toBe(true)
+        expect(wrapper.find('[data-testid="v2-room-right-rail"]').exists()).toBe(true)
 
         window.history.go(-1)
         await flushPromises()
-        expect(wrapper.find('[data-testid="v2-room-settings-panel"]').exists()).toBe(false)
+        expect(wrapper.find('[data-testid="v2-room-right-rail"]').exists()).toBe(false)
         expect(wrapper.find('[data-testid="v2-chat-pane"]').exists()).toBe(true)
         expect((wrapper.get('[data-testid="v2-composer-input"]').element as HTMLTextAreaElement).value).toBe(
           '返回后保留草稿'

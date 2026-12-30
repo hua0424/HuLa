@@ -95,6 +95,10 @@ async fn run_smoke_body(
         &[V2RoomRecord {
             room_id: "diag_room_a".into(),
             room_type: "DIRECT".into(),
+            parent_room_id: None,
+            parent_room_type: None,
+            creator_id: None,
+            last_mention_seq: None,
             name: "Diag Room A".into(),
             avatar_url: None,
             peer_user_id: Some(acc_b.into()),

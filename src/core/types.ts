@@ -34,6 +34,7 @@ import type {
   LocalRoomRecord,
   MessageKind,
   OutboxStatus,
+  ParentRoomType,
   RoomType
 } from '@/platform/contracts/storage'
 
@@ -146,6 +147,10 @@ export interface ActiveRunSummaryDto {
 export interface RoomSummaryDto {
   roomId: string
   roomType: RoomType
+  parentRoomId?: string | null
+  parentRoomType?: ParentRoomType | null
+  creatorId?: string | null
+  lastMentionSeq?: string | null
   peerUserId: string | null
   name?: string | null
   avatarUrl?: string | null
@@ -164,6 +169,105 @@ export interface RoomSummaryDto {
   remark: string | null
   previewMessage: ServerMessageDto | null
   visibleUnreadCount: number
+  hasTopicUnreadMention?: boolean
+}
+
+export interface TopicSummaryDto {
+  topicId: string
+  parentRoomId: string
+  parentRoomType: ParentRoomType
+  name: string
+  creatorId: string | null
+  joined: boolean
+  roomLastSeq?: string
+  readSeq?: string
+  lastMentionSeq?: string
+  hasUnreadMention: boolean
+  updatedAt: string
+  createdAt: string
+}
+
+export type V2TopicSummary = TopicSummaryDto
+
+export interface TopicListResponseDto {
+  parentRoomId: string
+  items: TopicSummaryDto[]
+}
+
+export interface TopicCreateBotWorkspaceInput {
+  botId: string
+  customCwd?: string | null
+}
+
+export interface CreateTopicPayload {
+  name: string
+  memberIds?: string[]
+  botWorkspaces?: TopicCreateBotWorkspaceInput[]
+}
+
+export interface CreateTopicResponseDto {
+  topic: TopicSummaryDto
+}
+
+export interface RenameTopicResponseDto {
+  topicId: string
+  parentRoomId: string
+  name: string
+  updatedAt: string
+}
+
+export interface DeleteTopicResponseDto {
+  topicId: string
+  parentRoomId: string
+  dissolved: boolean
+}
+
+export interface JoinTopicResponseDto {
+  topicId: string
+  parentRoomId: string
+  joined: true
+  memberEpoch: string
+  readSeq: string
+}
+
+export interface AddTopicMembersResponseDto {
+  topicId: string
+  parentRoomId: string
+  addedUserIds: string[]
+  membershipVersion: string
+}
+
+export interface LeaveTopicResponseDto {
+  topicId: string
+  parentRoomId: string
+  active: false
+}
+
+export interface RemoveTopicMemberResponseDto {
+  topicId: string
+  parentRoomId: string
+  removedUserId: string
+}
+
+export interface TopicBotWorkspaceItemDto {
+  botId: string
+  customCwd: string | null
+  workspaceGeneration: string
+  hasConversation: boolean
+  updatedAt?: string | null
+}
+
+export interface TopicBotWorkspacesResponseDto {
+  topicId: string
+  items: TopicBotWorkspaceItemDto[]
+}
+
+export interface UpdateTopicBotWorkspaceResponseDto {
+  topicId: string
+  botId: string
+  customCwd: string | null
+  workspaceGeneration: string
+  updatedAt?: string | null
 }
 
 export type BotMode = 'DIRECT_ONLY' | 'OFF' | 'ALL'
@@ -180,11 +284,17 @@ export {
   formatBotPolicyDeniedError,
   formatBotShareAuthError,
   formatGroupMuteOrPermissionError,
+  formatTopicError,
+  formatTopicErrorCode,
   GROUP_PERMISSION_DENIED_ERROR_MESSAGE,
   isNonRetryableBotAuthErrorCode,
   isNonRetryableGroupMuteErrorCode,
   MEMBER_MUTED_ERROR_MESSAGE,
-  ROOM_MUTED_ERROR_MESSAGE
+  ROOM_MUTED_ERROR_MESSAGE,
+  TOPIC_NOT_FOUND_ERROR_MESSAGE,
+  TOPIC_PERMISSION_DENIED_ERROR_MESSAGE,
+  WORKSPACE_PATH_INVALID_ERROR_MESSAGE,
+  WORKSPACE_UNAVAILABLE_ERROR_MESSAGE
 } from './errorMessages'
 
 export interface RoomListPageDto {
@@ -464,6 +574,7 @@ export interface NicknameInRoomPatchPayload {
 
 export interface ChatMessageFramePayload {
   roomId: string
+  parentRoomId?: string | null
   memberEpoch: string
   message: ServerMessageDto
 }
@@ -485,10 +596,16 @@ export type RoomsChangedReason =
   | 'SELF_PREFERENCES_CHANGED'
   | 'USER_BLOCKED'
   | 'USER_UNBLOCKED'
+  | 'TOPIC_CREATED'
+  | 'TOPIC_UPDATED'
+  | 'TOPIC_DELETED'
+  | 'TOPIC_MEMBER_CHANGED'
   | (string & {})
 
 export interface RoomsChangedFramePayload {
   roomId: string
+  parentRoomId?: string | null
+  topicId?: string | null
   reason: RoomsChangedReason
   membershipVersion?: string
 }
@@ -818,6 +935,7 @@ export interface V2RoomView extends LocalRoomRecord {
   displayAvatarUrl: string | null
   previewText: string
   unreadCount: number
+  hasTopicUnreadMention?: boolean
 }
 
 export interface V2TimelineItem {
@@ -929,6 +1047,87 @@ export function buildProfilePatchPayload(input: {
  * - name 必填且非空白（<= 64 字符）
  * - avatarUrl 未设置或为 null 时直接省略，非空必须通过持久头像白名单校验，严禁发送 ""
  */
+export const MAX_TOPIC_NAME_LENGTH = 64
+export const MAX_TOPIC_CUSTOM_CWD_LENGTH = 1024
+
+function hasUnicodeControlChar(raw: string): boolean {
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i)
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) {
+      return true
+    }
+  }
+  return false
+}
+
+export function normalizeTopicName(raw: string): string {
+  if (typeof raw !== 'string' || !raw.trim()) {
+    throw new Error('话题名称不能为空')
+  }
+  const trimmed = raw.trim()
+  if (Array.from(trimmed).length > MAX_TOPIC_NAME_LENGTH) {
+    throw new Error(`话题名称长度不能超过 ${MAX_TOPIC_NAME_LENGTH} 个字符`)
+  }
+  return trimmed
+}
+
+export function normalizeTopicCustomCwd(raw: string | null | undefined): string | null {
+  if (raw === null || raw === undefined) return null
+  if (typeof raw !== 'string') {
+    throw new Error('工作目录必须为字符串或 null')
+  }
+  if (hasUnicodeControlChar(raw)) {
+    throw new Error('工作目录路径不能包含控制字符')
+  }
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  if (Array.from(trimmed).length > MAX_TOPIC_CUSTOM_CWD_LENGTH) {
+    throw new Error(`工作目录路径长度不能超过 ${MAX_TOPIC_CUSTOM_CWD_LENGTH} 个字符`)
+  }
+  return trimmed
+}
+
+export function buildCreateTopicPayload(input: {
+  name: string
+  memberIds?: string[]
+  botWorkspaces?: TopicCreateBotWorkspaceInput[]
+}): CreateTopicPayload {
+  const payload: CreateTopicPayload = {
+    name: normalizeTopicName(input.name)
+  }
+  if (Array.isArray(input.memberIds) && input.memberIds.length > 0) {
+    const uniqueIds = Array.from(new Set(input.memberIds.map((id) => id.trim()).filter(Boolean)))
+    if (uniqueIds.length > 0) {
+      payload.memberIds = uniqueIds
+    }
+  }
+  if (Array.isArray(input.botWorkspaces) && input.botWorkspaces.length > 0) {
+    const normalizedWorkspaces: TopicCreateBotWorkspaceInput[] = []
+    for (const entry of input.botWorkspaces) {
+      const botId = entry.botId?.trim()
+      if (!botId) continue
+      const customCwd = normalizeTopicCustomCwd(entry.customCwd)
+      if (customCwd !== null) {
+        normalizedWorkspaces.push({ botId, customCwd })
+      }
+    }
+    if (normalizedWorkspaces.length > 0) {
+      payload.botWorkspaces = normalizedWorkspaces
+    }
+  }
+  return payload
+}
+
+export function buildRenameTopicPayload(name: string): { name: string } {
+  return { name: normalizeTopicName(name) }
+}
+
+export function buildUpdateTopicBotWorkspacePayload(customCwd: string | null | undefined): {
+  customCwd: string | null
+} {
+  return { customCwd: normalizeTopicCustomCwd(customCwd) }
+}
+
 export function buildCreateGroupPayload(input: { name: string; avatarUrl?: string | null }): CreateGroupPayload {
   if (typeof input.name !== 'string' || !input.name.trim()) {
     throw new Error('群名称不能为空')

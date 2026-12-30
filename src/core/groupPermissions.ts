@@ -1,3 +1,4 @@
+import { isGroupScopedRoom } from '@/core/roomScope'
 import {
   isBotAccount,
   type RoomMemberDto,
@@ -5,6 +6,8 @@ import {
   type RoomSummaryDto,
   type V2RoomView
 } from '@/core/types'
+
+export { isDirectScopedRoom, isGroupScopedRoom, isTopicRoom, resolveGovernanceRoomId } from '@/core/roomScope'
 
 export type GroupMemberRole = 'OWNER' | 'ADMIN' | 'MEMBER' | 'BOT'
 
@@ -171,14 +174,14 @@ export function isMemberCurrentlyMuted(speakMutedUntil?: string | null, nowMs = 
 
 export function deriveCurrentUserMuteState(
   room:
-    | Pick<RoomSummaryDto, 'roomType' | 'allMuted' | 'mySpeakMutedUntil'>
-    | Pick<V2RoomView, 'roomType' | 'allMuted' | 'mySpeakMutedUntil'>
+    | Pick<RoomSummaryDto, 'roomType' | 'parentRoomType' | 'allMuted' | 'mySpeakMutedUntil'>
+    | Pick<V2RoomView, 'roomType' | 'parentRoomType' | 'allMuted' | 'mySpeakMutedUntil'>
     | null
     | undefined,
   role: GroupMemberRole,
   nowMs = Date.now()
 ): CurrentUserMuteState {
-  if (!room || room.roomType !== 'GROUP') {
+  if (!room || !isGroupScopedRoom(room)) {
     return { blocked: false, reason: null, until: null, isPermanent: false }
   }
 

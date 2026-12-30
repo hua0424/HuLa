@@ -1,6 +1,7 @@
 import { resolveV2ApiUrl } from '@/config/deployment'
 import { type M1EvidenceRecorder, sharedM1EvidenceRecorder } from '@/core/m1Evidence'
 import {
+  type AddTopicMembersResponseDto,
   type BatchUsersResponseDto,
   type BlockItemDto,
   type BlockListResponseDto,
@@ -16,20 +17,25 @@ import {
   buildCreateBotPayload,
   buildCreateGroupPayload,
   buildCreateHostPayload,
+  buildCreateTopicPayload,
   buildNicknameInRoomPatchPayload,
   buildPatchBotPayload,
   buildPatchHostPayload,
   buildProfilePatchPayload,
   buildRemarkPatchPayload,
+  buildRenameTopicPayload,
   buildRoomPreferencesPayload,
   buildSendMessagePayload,
   buildUpdateRoomPayload,
+  buildUpdateTopicBotWorkspacePayload,
   type CancelBotTaskResponseDto,
   type ContactListPageDto,
   type ContactRequestCreateResponseDto,
   type ContactRequestDecision,
   type ContactRequestDto,
   type CreateGroupResponseDto,
+  type CreateTopicResponseDto,
+  type DeleteTopicResponseDto,
   type DirectRoomResponseDto,
   type GroupAdminRoleResponseDto,
   type GroupDissolveResponseDto,
@@ -41,7 +47,9 @@ import {
   type HostPatchResponseDto,
   type HostRotateSecretResponseDto,
   type HostScanResponseDto,
+  type JoinTopicResponseDto,
   type LeaveRoomResponseDto,
+  type LeaveTopicResponseDto,
   type NicknameInRoomResponseDto,
   type NotificationListPageDto,
   type NotificationSeenResponseDto,
@@ -51,6 +59,8 @@ import {
   type ReadPositionResponseDto,
   type RemarkPatchResponseDto,
   type RemoveRoomMemberResponseDto,
+  type RemoveTopicMemberResponseDto,
+  type RenameTopicResponseDto,
   type RoomInviteDecision,
   type RoomInviteDecisionResponseDto,
   type RoomInviteResponseDto,
@@ -60,7 +70,11 @@ import {
   type RoomPreferencesResponseDto,
   type SendMessagePayload,
   type SendMessageResponseDto,
+  type TopicBotWorkspacesResponseDto,
+  type TopicCreateBotWorkspaceInput,
+  type TopicListResponseDto,
   type UpdateRoomResponseDto,
+  type UpdateTopicBotWorkspaceResponseDto,
   type UserSearchPageDto
 } from '@/core/types'
 import type { HttpPort, HttpRequestOptions, HttpResponse } from '@/platform/contracts/http'
@@ -881,6 +895,128 @@ export function createV2ApiClient(options: V2ApiClientOptions) {
         method: 'POST',
         path: `/api/v2/rooms/${encodeURIComponent(roomId)}/messages/${encodeURIComponent(messageId)}/bot-tasks/${encodeURIComponent(botId)}/cancel`,
         body: {},
+        sessionEpoch
+      })
+    },
+
+    // === 话题（Topic）子房间端点（#645 / #646） ===
+
+    async listRoomTopics(roomId: string, sessionEpoch?: number): Promise<HttpResponse<TopicListResponseDto>> {
+      return await request<TopicListResponseDto>({
+        method: 'GET',
+        path: `/api/v2/rooms/${encodeURIComponent(roomId)}/topics`,
+        sessionEpoch
+      })
+    },
+
+    async createRoomTopic(
+      roomId: string,
+      input: {
+        name: string
+        memberIds?: string[]
+        botWorkspaces?: TopicCreateBotWorkspaceInput[]
+      },
+      sessionEpoch?: number
+    ): Promise<HttpResponse<CreateTopicResponseDto>> {
+      const body = buildCreateTopicPayload(input)
+      return await request<CreateTopicResponseDto>({
+        method: 'POST',
+        path: `/api/v2/rooms/${encodeURIComponent(roomId)}/topics`,
+        body,
+        sessionEpoch
+      })
+    },
+
+    async renameTopic(
+      topicId: string,
+      name: string,
+      sessionEpoch?: number
+    ): Promise<HttpResponse<RenameTopicResponseDto>> {
+      const body = buildRenameTopicPayload(name)
+      return await request<RenameTopicResponseDto>({
+        method: 'PATCH',
+        path: `/api/v2/topics/${encodeURIComponent(topicId)}`,
+        body,
+        sessionEpoch
+      })
+    },
+
+    async deleteTopic(topicId: string, sessionEpoch?: number): Promise<HttpResponse<DeleteTopicResponseDto>> {
+      return await request<DeleteTopicResponseDto>({
+        method: 'DELETE',
+        path: `/api/v2/topics/${encodeURIComponent(topicId)}`,
+        sessionEpoch
+      })
+    },
+
+    async joinTopic(topicId: string, sessionEpoch?: number): Promise<HttpResponse<JoinTopicResponseDto>> {
+      return await request<JoinTopicResponseDto>({
+        method: 'POST',
+        path: `/api/v2/topics/${encodeURIComponent(topicId)}/join`,
+        body: {},
+        sessionEpoch
+      })
+    },
+
+    async addTopicMembers(
+      topicId: string,
+      userIds: string[],
+      sessionEpoch?: number
+    ): Promise<HttpResponse<AddTopicMembersResponseDto>> {
+      const unique = Array.from(new Set(userIds.map((id) => id.trim()).filter(Boolean)))
+      if (unique.length === 0) {
+        throw new Error('请至少选择一名成员')
+      }
+      return await request<AddTopicMembersResponseDto>({
+        method: 'POST',
+        path: `/api/v2/topics/${encodeURIComponent(topicId)}/members`,
+        body: { userIds: unique },
+        sessionEpoch
+      })
+    },
+
+    async leaveTopic(topicId: string, sessionEpoch?: number): Promise<HttpResponse<LeaveTopicResponseDto>> {
+      return await request<LeaveTopicResponseDto>({
+        method: 'DELETE',
+        path: `/api/v2/topics/${encodeURIComponent(topicId)}/members/me`,
+        sessionEpoch
+      })
+    },
+
+    async removeTopicMember(
+      topicId: string,
+      userId: string,
+      sessionEpoch?: number
+    ): Promise<HttpResponse<RemoveTopicMemberResponseDto>> {
+      return await request<RemoveTopicMemberResponseDto>({
+        method: 'DELETE',
+        path: `/api/v2/topics/${encodeURIComponent(topicId)}/members/${encodeURIComponent(userId)}`,
+        sessionEpoch
+      })
+    },
+
+    async listTopicBotWorkspaces(
+      topicId: string,
+      sessionEpoch?: number
+    ): Promise<HttpResponse<TopicBotWorkspacesResponseDto>> {
+      return await request<TopicBotWorkspacesResponseDto>({
+        method: 'GET',
+        path: `/api/v2/topics/${encodeURIComponent(topicId)}/bot-workspaces`,
+        sessionEpoch
+      })
+    },
+
+    async updateTopicBotWorkspace(
+      topicId: string,
+      botId: string,
+      customCwd: string | null,
+      sessionEpoch?: number
+    ): Promise<HttpResponse<UpdateTopicBotWorkspaceResponseDto>> {
+      const body = buildUpdateTopicBotWorkspacePayload(customCwd)
+      return await request<UpdateTopicBotWorkspaceResponseDto>({
+        method: 'PUT',
+        path: `/api/v2/topics/${encodeURIComponent(topicId)}/bot-workspaces/${encodeURIComponent(botId)}`,
+        body,
         sessionEpoch
       })
     }

@@ -845,6 +845,10 @@ mod tests {
             &[V2RoomRecord {
                 room_id: "room_a1".into(),
                 room_type: "DIRECT".into(),
+                parent_room_id: None,
+                parent_room_type: None,
+                creator_id: None,
+                last_mention_seq: None,
                 name: "Alice Private".into(),
                 avatar_url: None,
                 peer_user_id: Some("usr_bob_02".into()),
@@ -1143,6 +1147,7 @@ mod tests {
             vec![
                 "m20261210_000001_v2_init",
                 "m20261212_000002_v2_room_join_after_seq",
+                "m20261231_000003_v2_room_topic_fields",
             ]
         );
     }
@@ -1231,25 +1236,16 @@ mod tests {
         )
         .await
         .unwrap();
-        storage::upsert_rooms_db(
-            &db,
-            &[V2RoomRecord {
-                room_id: "room_existing".into(),
-                room_type: "GROUP".into(),
-                name: "Existing Room".into(),
-                avatar_url: None,
-                peer_user_id: None,
-                owner_id: Some("usr_legacy_01".into()),
-                member_epoch: "2".into(),
-                membership_version: "3".into(),
-                join_after_seq: Some("5".into()),
-                pinned: true,
-                muted: false,
-                room_last_seq: "12".into(),
-                server_unread_count: 2,
-                preview_json: None,
-                updated_at: "2026-12-12T01:00:00.000Z".into(),
-            }],
+        db.execute_unprepared(
+            "INSERT INTO v2_rooms (
+                room_id, room_type, name, avatar_url, peer_user_id, owner_id,
+                member_epoch, membership_version, pinned, muted, room_last_seq,
+                server_unread_count, preview_json, updated_at, join_after_seq
+            ) VALUES (
+                'room_existing', 'GROUP', 'Existing Room', NULL, NULL, 'usr_legacy_01',
+                '2', '3', 1, 0, '12',
+                2, NULL, '2026-12-12T01:00:00.000Z', '5'
+            );",
         )
         .await
         .unwrap();
@@ -1272,7 +1268,7 @@ mod tests {
         .await
         .unwrap();
 
-        // 对既有库执行归位后的 V2Migrator::up：应完全跳过已应用迁移，不重复插入记录，也不破坏既有数据
+        // 对既有库执行归位后的 V2Migrator::up：应完全跳过已应用迁移，仅增量应用话题字段迁移，且不破坏既有数据
         migration::V2Migrator::up(&db, None).await.unwrap();
 
         let mig_rows = db
@@ -1291,16 +1287,19 @@ mod tests {
                 )
             })
             .collect();
+        assert_eq!(mig_records.len(), 3);
         assert_eq!(
-            mig_records,
-            vec![
-                ("m20261210_000001_v2_init".to_string(), 1765324800_i64),
-                (
-                    "m20261212_000002_v2_room_join_after_seq".to_string(),
-                    1765497600_i64
-                ),
-            ]
+            mig_records[0],
+            ("m20261210_000001_v2_init".to_string(), 1765324800_i64)
         );
+        assert_eq!(
+            mig_records[1],
+            (
+                "m20261212_000002_v2_room_join_after_seq".to_string(),
+                1765497600_i64
+            )
+        );
+        assert_eq!(mig_records[2].0, "m20261231_000003_v2_room_topic_fields");
 
         assert_eq!(
             storage::get_meta_db(&db, "session_token").await.unwrap(),
@@ -1380,6 +1379,7 @@ mod tests {
             vec![
                 "m20261210_000001_v2_init",
                 "m20261212_000002_v2_room_join_after_seq",
+                "m20261231_000003_v2_room_topic_fields",
             ]
         );
 
@@ -1395,6 +1395,10 @@ mod tests {
             &[V2RoomRecord {
                 room_id: "room_fresh_1".into(),
                 room_type: "DIRECT".into(),
+                parent_room_id: None,
+                parent_room_type: None,
+                creator_id: None,
+                last_mention_seq: None,
                 name: "Fresh Room".into(),
                 avatar_url: None,
                 peer_user_id: Some("usr_peer".into()),
