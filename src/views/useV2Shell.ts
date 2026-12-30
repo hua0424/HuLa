@@ -39,6 +39,7 @@ export function useV2Shell() {
   const creatingGroup = ref(false)
   const createGroupError = ref<string | null>(null)
   const settingsOpen = ref(false)
+  const quickSearchOpen = ref(false)
   const quotaWarning = ref<string | null>(null)
   const incomingToast = ref<string | null>(null)
   let incomingToastTimer: ReturnType<typeof setTimeout> | null = null
@@ -120,6 +121,7 @@ export function useV2Shell() {
       creatingGroup.value = false
       createGroupError.value = null
       settingsOpen.value = false
+      quickSearchOpen.value = false
       quotaWarning.value = null
       incomingToast.value = null
       activeTab.value = 'chat'
@@ -229,6 +231,11 @@ export function useV2Shell() {
       return
     }
     await chatStore.markRoomRead(roomId).catch(() => {})
+  }
+
+  const handleQuickSelectRoom = async (roomId: string) => {
+    activeTab.value = 'chat'
+    await handleSelectRoom(roomId)
   }
 
   const handleMobileBack = () => {
@@ -480,6 +487,7 @@ export function useV2Shell() {
     creatingGroup,
     createGroupError,
     settingsOpen,
+    quickSearchOpen,
     quotaWarning,
     incomingToast,
     activeRoomHasMore,
@@ -496,6 +504,7 @@ export function useV2Shell() {
     chatPaneProps,
     chatPaneListeners,
     handleSelectRoom,
+    handleQuickSelectRoom,
     handleMobileBack,
     handleStartDirect,
     handleCreateGroup,

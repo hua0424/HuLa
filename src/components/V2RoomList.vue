@@ -2,7 +2,17 @@
   <section class="flex flex-col h-full bg-v2-sidebar select-none" data-testid="v2-room-list" @click="closeRoomMenu">
     <!-- 顶部检索与建群条 -->
     <header class="p-12px border-b border-solid border-v2-border flex items-center gap-8px shrink-0">
-      <div class="relative flex-1 flex items-center min-w-0">
+      <button
+        v-if="!desktopLayout"
+        type="button"
+        class="flex-1 min-w-0 h-34px px-10px rounded-8px border border-solid border-v2-border bg-v2-canvas text-13px text-v2-muted hover:border-v2-accent flex items-center gap-8px cursor-pointer transition-colors text-left"
+        data-testid="v2-quick-search-trigger"
+        aria-label="搜索会话、群聊或账号 ID"
+        @click="$emit('open-quick-search')">
+        <Search :size="15" class="text-v2-muted shrink-0" />
+        <span class="truncate">搜索会话、群聊或账号 ID</span>
+      </button>
+      <div v-else class="relative flex-1 flex items-center min-w-0">
         <Search :size="15" class="text-v2-muted absolute left-10px pointer-events-none" />
         <input
           v-model="searchQuery"

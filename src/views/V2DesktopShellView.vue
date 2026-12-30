@@ -249,12 +249,14 @@ const {
   creatingGroup,
   createGroupError,
   settingsOpen,
+  quickSearchOpen,
   quotaWarning,
   incomingToast,
   ownedBotIds,
   chatPaneProps,
   chatPaneListeners,
   handleSelectRoom,
+  handleQuickSelectRoom,
   handleStartDirect,
   handleCreateGroup,
   handleTogglePin,
@@ -264,7 +266,6 @@ const {
 } = useV2Shell()
 
 const botStore = useV2BotStore()
-const quickSearchOpen = ref(false)
 const profileModalOpen = ref(false)
 
 watch(
@@ -280,7 +281,6 @@ watch(
 watch(
   () => sessionStore.sessionEpoch,
   () => {
-    quickSearchOpen.value = false
     profileModalOpen.value = false
   }
 )
@@ -317,11 +317,6 @@ const handleModalLogout = async () => {
 const handleModalPasswordChanged = async () => {
   profileModalOpen.value = false
   await handlePasswordChanged()
-}
-
-const handleQuickSelectRoom = async (roomId: string) => {
-  activeTab.value = 'chat'
-  await handleSelectRoom(roomId)
 }
 
 const handleGlobalShortcut = (event: KeyboardEvent) => {

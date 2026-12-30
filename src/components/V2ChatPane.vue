@@ -574,6 +574,7 @@ import {
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import V2FilePreviewDialog from '@/components/chat-render/V2FilePreviewDialog.vue'
 import V2ImageLightbox from '@/components/chat-render/V2ImageLightbox.vue'
+import { useMobileBackEntry } from '@/components/useMobileBackStack'
 import { useV2RoomAttachments } from '@/components/useV2RoomAttachments'
 import V2ChatComposer from '@/components/V2ChatComposer.vue'
 import V2MessageActionSheet, {
@@ -1027,6 +1028,27 @@ const closeActionSheet = () => {
   actionSheetItem.value = null
   messageLongPress.clearClickSwallow()
 }
+
+useMobileBackEntry(
+  () => actionSheetItem.value !== null,
+  () => {
+    closeActionSheet()
+  }
+)
+
+useMobileBackEntry(
+  () => previewAttachment.value !== null,
+  () => {
+    previewAttachment.value = null
+  }
+)
+
+useMobileBackEntry(
+  () => lightboxState.value !== null,
+  () => {
+    lightboxState.value = null
+  }
+)
 
 const handleActionSheetSelect = (actionId: string) => {
   const item = actionSheetItem.value

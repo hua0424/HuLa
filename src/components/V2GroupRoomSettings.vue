@@ -278,6 +278,7 @@
 <script setup lang="ts">
 import { Bot, Copy, Hash, LogOut, Plus, Trash2, Upload, UserPlus, VolumeX } from 'lucide-vue-next'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useMobileBackEntry } from '@/components/useMobileBackStack'
 import V2GroupMemberList from '@/components/V2GroupMemberList.vue'
 import { copyTextToClipboard } from '@/core/clipboard'
 import { getV2CoreContext } from '@/core/context'
@@ -452,6 +453,14 @@ const closePendingConfirm = () => {
   pendingConfirm.value = null
   confirmError.value = null
 }
+
+useMobileBackEntry(
+  () => pendingConfirm.value !== null,
+  () => {
+    if (confirmBusy.value) return false
+    closePendingConfirm()
+  }
+)
 
 const handleConfirmKeydown = (event: KeyboardEvent) => {
   if (event.key === 'Escape' && pendingConfirm.value && !confirmBusy.value) {

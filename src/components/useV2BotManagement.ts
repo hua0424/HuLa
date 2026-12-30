@@ -1,4 +1,5 @@
 import { computed, onBeforeUnmount, onMounted, type Ref, ref, watch } from 'vue'
+import { useMobileBackEntry } from '@/components/useMobileBackStack'
 import { resolveV2Endpoints } from '@/config/deployment'
 import { resolveAvatarDisplayUrl } from '@/core/api'
 import { copyTextToClipboard } from '@/core/clipboard'
@@ -114,6 +115,32 @@ export function useV2BotManagement(desktopLayout: Ref<boolean>) {
     activeMobileHostId.value = null
     mobileStage.value = 'hosts'
   }
+
+  useMobileBackEntry(
+    () => !desktopLayout.value && mobileStage.value === 'bots',
+    () => {
+      returnToMobileHosts()
+    }
+  )
+
+  useMobileBackEntry(
+    () =>
+      !desktopLayout.value &&
+      (configTarget.value !== null || Boolean(botAdminStore.accessBotId) || Boolean(botAdminStore.historyBotId)),
+    () => {
+      if (configTarget.value !== null) {
+        closeBotConfig()
+        return
+      }
+      if (botAdminStore.accessBotId) {
+        botAdminStore.clearBotAccess()
+        return
+      }
+      if (botAdminStore.historyBotId) {
+        botAdminStore.clearHistory()
+      }
+    }
+  )
 
   const resetLocalUiState = () => {
     feedback.value = null
