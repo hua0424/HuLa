@@ -1238,7 +1238,9 @@ export const useV2ChatStore = defineStore('v2-chat', () => {
   const evictRoomLocalState = async (roomId: string, epoch: number, revokedMemberEpoch?: string): Promise<void> => {
     const ctx = getV2CoreContext()
     const targetRoom = roomsById.value[roomId]
-    const isTargetTopic = isTopicRoom(targetRoom)
+    const cachedTopic = findTopicById(roomId)
+    const isTargetTopic = isTopicRoom(targetRoom) || Boolean(cachedTopic)
+    const targetParentId = targetRoom?.parentRoomId ?? cachedTopic?.parentRoomId ?? null
     const prevEpoch = revokedMemberEpoch ?? targetRoom?.memberEpoch
 
     // 若驱逐的是父房（如解散群/退群/被踢），先收集全部子话题 ID 同步联动清理缓存
@@ -1290,7 +1292,13 @@ export const useV2ChatStore = defineStore('v2-chat', () => {
         activeRoomId.value = null
       }
     } else if (activeRoomId.value === roomId) {
-      activeRoomId.value = null
+      if (targetParentId && nextRooms[targetParentId]) {
+        activeParentRoomId.value = targetParentId
+        activeRoomId.value = targetParentId
+        setTopicNotice('当前话题已不可访问，已返回主对话')
+      } else {
+        activeRoomId.value = null
+      }
     }
 
     if (ctx.platform.sessionEpoch.isCurrent(epoch)) {
@@ -1344,6 +1352,7 @@ export const useV2ChatStore = defineStore('v2-chat', () => {
       const toPersist: LocalRoomRecord[] = []
       const peerIds: string[] = []
       const nextServerTopicMentions = { ...serverTopicUnreadMentionByRoom.value }
+      const rejoinedParentIds = new Set<string>()
 
       for (const dto of fetched) {
         const existingRoom = roomsById.value[dto.roomId]
@@ -1356,10 +1365,36 @@ export const useV2ChatStore = defineStore('v2-chat', () => {
         }
         const isRejoin = Boolean(existingRoom) && dtoEpochNum > existingEpochNum
         if (isRejoin) {
-          // 重新入群（新 memberEpoch）：原子清理旧代次本地消息/已读/outbox/附件/blobs 与内存投影
+          rejoinedParentIds.add(dto.roomId)
+          // 重新入群（新 memberEpoch）：原子清理旧代次本地消息/已读/outbox/附件/blobs 与内存投影，及关联旧子话题
           await purgeRoomForEpochAdvance(dto.roomId, epoch, dto.memberEpoch)
           if (gen !== syncRoomsGen || !ctx.platform.sessionEpoch.isCurrent(epoch)) {
             return []
+          }
+          const staleChildTopicIds = new Set<string>()
+          for (const topic of topicsByParentRoom.value[dto.roomId] ?? []) {
+            staleChildTopicIds.add(topic.topicId)
+          }
+          for (const prevRec of Object.values(prevRoomsSnapshot)) {
+            if (isTopicRoom(prevRec) && prevRec.parentRoomId === dto.roomId) {
+              staleChildTopicIds.add(prevRec.roomId)
+            }
+          }
+          for (const childId of staleChildTopicIds) {
+            const childEpoch = prevRoomsSnapshot[childId]?.memberEpoch
+            clearRoomScopedMemoryProjections(childId, childEpoch ? { revokedMemberEpoch: childEpoch } : undefined)
+            delete nextRoomsMap[childId]
+            if (activeRoomId.value === childId) {
+              activeParentRoomId.value = dto.roomId
+              activeRoomId.value = dto.roomId
+              setTopicNotice('已重新加入群聊，已返回主群聊')
+            }
+            if (ctx.platform.sessionEpoch.isCurrent(epoch)) {
+              await ctx.platform.storage.deleteRoom(childId, epoch).catch(() => {})
+            }
+            if (gen !== syncRoomsGen || !ctx.platform.sessionEpoch.isCurrent(epoch)) {
+              return []
+            }
           }
         }
         const effectiveLastSeq = isRejoin
@@ -1379,21 +1414,18 @@ export const useV2ChatStore = defineStore('v2-chat', () => {
         nextRoomsMap[dto.roomId] = localRec
         toPersist.push(localRec)
         if (dto.hasTopicUnreadMention !== undefined) {
-          const loadedTopics = topicsByParentRoom.value[dto.roomId]
-          nextServerTopicMentions[dto.roomId] = loadedTopics
-            ? Boolean(dto.hasTopicUnreadMention) || loadedTopics.some((t) => t.hasUnreadMention)
-            : Boolean(dto.hasTopicUnreadMention)
+          nextServerTopicMentions[dto.roomId] = Boolean(dto.hasTopicUnreadMention)
         }
         if (dto.peerUserId) {
           peerIds.push(dto.peerUserId)
         }
       }
 
-      // 保留仍归属于有效父房的已加入子话题（GET /api/v2/rooms 仅返回主房），并同步父房治理属性
+      // 保留仍归属于有效父房（且未发生 memberEpoch 递增重入）的已加入子话题，并同步父房治理属性
       for (const existing of Object.values(prevRoomsSnapshot)) {
         if (!isTopicRoom(existing)) continue
         const parentId = existing.parentRoomId
-        if (!parentId) continue
+        if (!parentId || rejoinedParentIds.has(parentId)) continue
         const parentRec = nextRoomsMap[parentId]
         if (!parentRec) continue
         const syncedTopic: LocalRoomRecord = {
@@ -1414,6 +1446,17 @@ export const useV2ChatStore = defineStore('v2-chat', () => {
       if (gen !== syncRoomsGen || !ctx.platform.sessionEpoch.isCurrent(epoch)) {
         return []
       }
+      const currentActiveParentId = effectiveActiveParentRoomId.value
+      const nextTopicsCache: Record<string, V2TopicSummary[]> = {}
+      if (
+        currentActiveParentId &&
+        !rejoinedParentIds.has(currentActiveParentId) &&
+        topicsByParentRoom.value[currentActiveParentId] !== undefined &&
+        nextRoomsMap[currentActiveParentId]
+      ) {
+        nextTopicsCache[currentActiveParentId] = topicsByParentRoom.value[currentActiveParentId]
+      }
+      topicsByParentRoom.value = nextTopicsCache
       serverTopicUnreadMentionByRoom.value = nextServerTopicMentions
       roomsById.value = nextRoomsMap
       await ctx.platform.storage.upsertRooms(toPersist, epoch).catch(() => {})
@@ -1424,13 +1467,31 @@ export const useV2ChatStore = defineStore('v2-chat', () => {
       if (completedAuthoritatively) {
         for (const oldId of prevIds) {
           const oldRec = prevRoomsSnapshot[oldId]
-          if (isTopicRoom(oldRec) && oldRec.parentRoomId && fetchedIds.has(oldRec.parentRoomId)) {
+          if (
+            isTopicRoom(oldRec) &&
+            oldRec.parentRoomId &&
+            fetchedIds.has(oldRec.parentRoomId) &&
+            !rejoinedParentIds.has(oldRec.parentRoomId)
+          ) {
             continue
           }
           if (!fetchedIds.has(oldId)) {
             await evictRoomLocalState(oldId, epoch, oldRec?.memberEpoch)
             if (!ctx.platform.sessionEpoch.isCurrent(epoch)) return []
           }
+        }
+      }
+
+      const activeParentToRefresh = effectiveActiveParentRoomId.value
+      if (
+        activeParentToRefresh &&
+        roomsById.value[activeParentToRefresh] &&
+        gen === syncRoomsGen &&
+        ctx.platform.sessionEpoch.isCurrent(epoch)
+      ) {
+        await topicActions.loadTopics(activeParentToRefresh, { expectedEpoch: epoch }).catch(() => {})
+        if (gen !== syncRoomsGen || !ctx.platform.sessionEpoch.isCurrent(epoch)) {
+          return []
         }
       }
 
@@ -2457,6 +2518,10 @@ export const useV2ChatStore = defineStore('v2-chat', () => {
   const topicActions = createTopicActions({
     getRoomLifecycleGen,
     getRoom: (roomId) => roomsStore.get(roomId),
+    getLocalTopicIdsForParent: (parentRoomId) =>
+      Object.values(roomsById.value)
+        .filter((rec) => isTopicRoom(rec) && rec.parentRoomId === parentRoomId)
+        .map((rec) => rec.roomId),
     getActiveRoomId: () => activeRoomId.value,
     getTopicsForParent: (parentRoomId) => topicsByParentRoom.value[parentRoomId] ?? [],
     setTopicsForParent,
@@ -2839,27 +2904,39 @@ export const useV2ChatStore = defineStore('v2-chat', () => {
     if (room && parseSeqBigInt(payload.memberEpoch || '0') < parseSeqBigInt(room.memberEpoch || '0')) {
       return
     }
+    const readUpperBound = maxSeq(room?.roomLastSeq || '0', payload.readSeq || '0')
     const nextRead = await applyReadPositionMonotonic(
       payload.roomId,
       payload.readSeq,
       payload.memberEpoch,
       epoch,
-      room?.roomLastSeq
+      readUpperBound
     )
     if (!ctx.platform.sessionEpoch.isCurrent(epoch) || getRoomLifecycleGen(payload.roomId) !== capturedLifecycleGen) {
       return
     }
     const latestRoom = roomsById.value[payload.roomId]
     if (latestRoom) {
+      const effectiveLastSeq = maxSeq(latestRoom.roomLastSeq || '0', nextRead)
       roomsById.value = {
         ...roomsById.value,
         [payload.roomId]: {
           ...latestRoom,
           serverUnreadCount: isTopicRoom(latestRoom)
             ? 0
-            : clampServerUnreadCount(latestRoom.serverUnreadCount, nextRead, latestRoom.roomLastSeq || '0')
+            : clampServerUnreadCount(latestRoom.serverUnreadCount, nextRead, effectiveLastSeq)
         }
       }
+    }
+    const parentId = latestRoom?.parentRoomId ?? findTopicById(payload.roomId)?.parentRoomId ?? null
+    if (
+      parentId &&
+      roomsById.value[parentId] &&
+      topicsByParentRoom.value[parentId] === undefined &&
+      Boolean(serverTopicUnreadMentionByRoom.value[parentId]) &&
+      ctx.platform.sessionEpoch.isCurrent(epoch)
+    ) {
+      await topicActions.loadTopics(parentId, { expectedEpoch: epoch }).catch(() => {})
     }
   }
 
@@ -2900,16 +2977,26 @@ export const useV2ChatStore = defineStore('v2-chat', () => {
         return
       }
 
-      const wasActiveTopic = Boolean(topicId && activeRoomId.value === topicId)
-      const hadLocalTopic = Boolean(topicId && roomsById.value[topicId])
-      const updatedTopics = await topicActions.loadTopics(parentId, { expectedEpoch: epoch }).catch(() => null)
+      const prevTopicSummary = topicId
+        ? (topicsByParentRoom.value[parentId]?.find((t) => t.topicId === topicId) ?? null)
+        : null
+      const wasJoinedBefore = Boolean(
+        topicId && (prevTopicSummary ? prevTopicSummary.joined : Boolean(roomsById.value[topicId]))
+      )
+      const updatedTopics = await topicActions
+        .loadTopics(parentId, {
+          expectedEpoch: epoch,
+          ...(topicId && reason === 'TOPIC_MEMBER_CHANGED' ? { deferPruneTopicId: topicId } : {})
+        })
+        .catch(() => null)
       if (!ctx.platform.sessionEpoch.isCurrent(epoch)) return
 
       if (topicId && reason === 'TOPIC_MEMBER_CHANGED' && updatedTopics) {
         const matched = updatedTopics.find((t) => t.topicId === topicId)
-        if ((!matched || !matched.joined) && (wasActiveTopic || hadLocalTopic)) {
+        if (wasJoinedBefore && (!matched || !matched.joined)) {
+          const stillActiveTopic = activeRoomId.value === topicId
           await evictRoomLocalState(topicId, epoch)
-          if (wasActiveTopic && roomsById.value[parentId] && ctx.platform.sessionEpoch.isCurrent(epoch)) {
+          if (stillActiveTopic && roomsById.value[parentId] && ctx.platform.sessionEpoch.isCurrent(epoch)) {
             setTopicNotice('你已离开该话题，已返回主对话')
             await selectRoom(parentId)
           }

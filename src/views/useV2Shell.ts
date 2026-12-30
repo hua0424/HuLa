@@ -134,13 +134,18 @@ export function useV2Shell() {
   )
 
   watch(
-    () => chatStore.activeRoomId,
-    (nextId) => {
+    () => [chatStore.activeRoomId, chatStore.isActiveTopicUnjoined] as const,
+    ([nextId, isUnjoined], prev) => {
       joinTopicError.value = null
       if (!nextId && !chatStore.activeParentRoomId) {
         settingsOpen.value = false
       }
-      botStore.startRoomTaskPolling(chatStore.isActiveTopicUnjoined ? null : nextId)
+      botStore.startRoomTaskPolling(isUnjoined ? null : nextId)
+      const prevId = prev?.[0] ?? null
+      const wasUnjoined = prev?.[1] ?? false
+      if (nextId && !isUnjoined && wasUnjoined && prevId === nextId && sessionStore.isAuthenticated) {
+        void botStore.calibrateActiveRoomTasks()
+      }
     },
     { immediate: true }
   )
@@ -164,7 +169,7 @@ export function useV2Shell() {
 
   const handleForegroundCalibrate = () => {
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
-    if (sessionStore.isAuthenticated && chatStore.activeRoomId) {
+    if (sessionStore.isAuthenticated && chatStore.activeRoomId && !chatStore.isActiveTopicUnjoined) {
       void botStore.calibrateActiveRoomTasks()
     }
   }

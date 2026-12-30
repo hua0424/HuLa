@@ -162,6 +162,7 @@ import { useMobileBackEntry } from '@/components/useMobileBackStack'
 import { formatTopicError } from '@/core/errorMessages'
 import { sortGroupMembersForDisplay } from '@/core/groupPermissions'
 import { useV2ChatStore } from '@/core/stores/chat'
+import { useV2SessionStore } from '@/core/stores/session'
 import {
   isBotAccount,
   type RoomMemberDto,
@@ -191,6 +192,7 @@ const emit = defineEmits<{
 }>()
 
 const chatStore = useV2ChatStore()
+const sessionStore = useV2SessionStore()
 const nameInputRef = ref<HTMLInputElement | null>(null)
 const topicName = ref('')
 const selectedMemberIds = ref<string[]>([])
@@ -245,6 +247,11 @@ watch(
   { immediate: true }
 )
 
+watch([() => props.parentRoom.roomId, () => props.currentUserId, () => sessionStore.sessionEpoch], () => {
+  submitting.value = false
+  resetForm()
+})
+
 const isMemberSelected = (userId: string): boolean => selectedMemberIds.value.includes(userId)
 
 const toggleMember = (userId: string) => {
@@ -291,8 +298,15 @@ onBeforeUnmount(() => {
 const submit = async () => {
   const trimmedName = topicName.value.trim()
   if (!trimmedName || submitting.value) return
+  const capturedParentId = props.parentRoom.roomId
+  const capturedUserId = props.currentUserId
+  const capturedEpoch = sessionStore.sessionEpoch
   submitting.value = true
   errorMessage.value = null
+  const isCurrentContext = () =>
+    props.parentRoom.roomId === capturedParentId &&
+    props.currentUserId === capturedUserId &&
+    sessionStore.sessionEpoch === capturedEpoch
   try {
     const botWorkspaces: TopicCreateBotWorkspaceInput[] = []
     for (const bot of selectedOwnedBots.value) {
@@ -301,17 +315,21 @@ const submit = async () => {
         botWorkspaces.push({ botId: bot.botId, customCwd: raw })
       }
     }
-    const created = await chatStore.createTopic(props.parentRoom.roomId, {
+    const created = await chatStore.createTopic(capturedParentId, {
       name: trimmedName,
       ...(props.parentRoom.roomType === 'GROUP' ? { memberIds: selectedMemberIds.value } : {}),
       ...(botWorkspaces.length > 0 ? { botWorkspaces } : {})
     })
+    if (!isCurrentContext()) return
     emit('created', created)
     emit('close')
   } catch (error) {
+    if (!isCurrentContext()) return
     errorMessage.value = formatTopicError(error)
   } finally {
-    submitting.value = false
+    if (isCurrentContext()) {
+      submitting.value = false
+    }
   }
 }
 </script>

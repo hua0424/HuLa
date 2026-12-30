@@ -29,6 +29,7 @@ export function sortTopics(items: readonly V2TopicSummary[]): V2TopicSummary[] {
 export interface ChatTopicHost {
   getRoomLifecycleGen: (roomId: string) => number
   getRoom: (roomId: string) => LocalRoomRecord | undefined
+  getLocalTopicIdsForParent: (parentRoomId: string) => string[]
   getActiveRoomId: () => string | null
   getTopicsForParent: (parentRoomId: string) => V2TopicSummary[]
   setTopicsForParent: (parentRoomId: string, topics: V2TopicSummary[]) => void
@@ -75,7 +76,7 @@ export function createTopicActions(host: ChatTopicHost) {
 
   const loadTopics = async (
     parentRoomId: string,
-    options: { expectedEpoch?: number } = {}
+    options: { expectedEpoch?: number; deferPruneTopicId?: string } = {}
   ): Promise<V2TopicSummary[]> => {
     const ctx = getV2CoreContext()
     const epoch = options.expectedEpoch ?? ctx.platform.sessionEpoch.current
@@ -98,6 +99,22 @@ export function createTopicActions(host: ChatTopicHost) {
 
       const sorted = sortTopics(resp.data.items ?? [])
       host.setTopicsForParent(parentRoomId, sorted)
+
+      // 按服务端权威话题列表清理已消失或未加入的本地话题缓存
+      const joinedServerTopicIds = new Set(sorted.filter((item) => item.joined).map((item) => item.topicId))
+      for (const localTopicId of host.getLocalTopicIdsForParent(parentRoomId)) {
+        if (localTopicId === options.deferPruneTopicId) continue
+        if (!joinedServerTopicIds.has(localTopicId)) {
+          await host.evictRoomLocalState(localTopicId, epoch)
+          if (
+            !ctx.platform.sessionEpoch.isCurrent(epoch) ||
+            topicsLoadGenByParent.get(parentRoomId) !== reqGen ||
+            host.getRoomLifecycleGen(parentRoomId) !== capturedLifecycleGen
+          ) {
+            return host.getTopicsForParent(parentRoomId)
+          }
+        }
+      }
 
       // 同步已落本地的已加入话题元数据（名称、活跃时间、lastMentionSeq），未加入话题绝不落盘
       for (const item of sorted) {

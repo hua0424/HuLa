@@ -868,6 +868,7 @@ import V2TopicCreateModal from '@/components/V2TopicCreateModal.vue'
 import { formatRoomSettingsError, formatTopicError } from '@/core/errorMessages'
 import { deriveGroupPermissions, resolveMyGroupRole, sortGroupMembersForDisplay } from '@/core/groupPermissions'
 import { useV2BotAdminStore } from '@/core/stores/botAdmin'
+import { useV2BotRuntimeStore } from '@/core/stores/botRuntime'
 import { useV2ChatStore } from '@/core/stores/chat'
 import { useV2SessionStore } from '@/core/stores/session'
 import {
@@ -904,6 +905,7 @@ const emit = defineEmits<{
 const chatStore = useV2ChatStore()
 const sessionStore = useV2SessionStore()
 const botAdminStore = useV2BotAdminStore()
+const botRuntimeStore = useV2BotRuntimeStore()
 
 const activeGroupTab = ref<'topics' | 'settings'>('topics')
 const feedback = ref<string | null>(null)
@@ -932,6 +934,8 @@ const botCwdDraft = ref('')
 const savingBotCwd = ref(false)
 const botCwdError = ref<string | null>(null)
 const pendingCwdConfirm = ref<{ botId: string; nextCwd: string | null } | null>(null)
+let workspaceLoadSeq = 0
+let workspaceSaveSeq = 0
 
 // 主群成员移出/转让群主确认状态
 type RailGroupConfirmAction =
@@ -1155,8 +1159,51 @@ const handleRemoveTopicMember = async (userId: string) => {
 
 // === 本人 Bot 工作目录加载、确认与保存 ===
 
+const mentionsIncludeBot = (mentionsJson: string | null | undefined, botId: string): boolean => {
+  if (!mentionsJson) return false
+  try {
+    const parsed = JSON.parse(mentionsJson)
+    return Array.isArray(parsed) && parsed.includes(botId)
+  } catch {
+    return false
+  }
+}
+
+const hasLocalBotConversation = (topicId: string, botId: string): boolean => {
+  const msgs = chatStore.messagesByRoom[topicId] ?? []
+  const outbox = chatStore.outboxByRoom[topicId] ?? []
+  if (props.parentRoom.roomType === 'DIRECT' && props.parentRoom.peerUserId === botId) {
+    if (msgs.length > 0 || outbox.length > 0) return true
+  } else {
+    if (msgs.some((m) => m.senderId === botId || mentionsIncludeBot(m.mentionsJson, botId))) return true
+    if (outbox.some((item) => mentionsIncludeBot(item.mentionsJson, botId))) return true
+  }
+  if (botRuntimeStore.getBusyRunsForRoom(topicId).some((run) => run.targetBotId === botId)) return true
+  const tasksByMsg = botRuntimeStore.getTasksByMessageForRoom(topicId)
+  for (const tasks of Object.values(tasksByMsg)) {
+    if (tasks.some((task) => task.targetBotId === botId)) return true
+  }
+  return false
+}
+
+const isWorkspaceContextCurrent = (
+  seq: number,
+  expectedSeq: () => number,
+  capturedEpoch: number,
+  capturedTopicId: string | null,
+  capturedParentId: string
+): boolean =>
+  seq === expectedSeq() &&
+  sessionStore.sessionEpoch === capturedEpoch &&
+  (props.activeTopic?.topicId ?? null) === capturedTopicId &&
+  props.parentRoom.roomId === capturedParentId
+
 const loadBotWorkspacesForActiveTopic = async () => {
+  const reqSeq = ++workspaceLoadSeq
   const topic = props.activeTopic
+  const capturedTopicId = topic?.topicId ?? null
+  const capturedParentId = props.parentRoom.roomId
+  const capturedEpoch = sessionStore.sessionEpoch
   botCwdError.value = null
   if (!topic || !topic.joined) {
     botWorkspacesByBotId.value = {}
@@ -1172,6 +1219,9 @@ const loadBotWorkspacesForActiveTopic = async () => {
   }
   try {
     const items = await chatStore.loadTopicBotWorkspaces(topic.topicId)
+    if (!isWorkspaceContextCurrent(reqSeq, () => workspaceLoadSeq, capturedEpoch, capturedTopicId, capturedParentId)) {
+      return
+    }
     const map: Record<string, TopicBotWorkspaceItemDto> = {}
     for (const item of items) {
       map[item.botId] = item
@@ -1201,14 +1251,31 @@ const toggleGroupBotWorkspace = (botId: string) => {
   }
 }
 
-const performSaveBotWorkspace = async (botId: string, nextCwd: string | null) => {
+const performSaveBotWorkspace = async (
+  botId: string,
+  nextCwd: string | null,
+  existingGuard?: {
+    reqSeq: number
+    capturedEpoch: number
+    capturedTopicId: string
+    capturedParentId: string
+  }
+) => {
   const topic = props.activeTopic
-  if (!topic || savingBotCwd.value) return
+  if (!topic) return
+  if (!existingGuard && savingBotCwd.value) return
+  const reqSeq = existingGuard ? existingGuard.reqSeq : ++workspaceSaveSeq
+  const capturedEpoch = existingGuard ? existingGuard.capturedEpoch : sessionStore.sessionEpoch
+  const capturedTopicId = existingGuard ? existingGuard.capturedTopicId : topic.topicId
+  const capturedParentId = existingGuard ? existingGuard.capturedParentId : props.parentRoom.roomId
   savingBotCwd.value = true
   botCwdError.value = null
   handleFeedback(null)
+  const stillCurrent = () =>
+    isWorkspaceContextCurrent(reqSeq, () => workspaceSaveSeq, capturedEpoch, capturedTopicId, capturedParentId)
   try {
-    const updated = await chatStore.updateTopicBotWorkspace(topic.topicId, botId, nextCwd)
+    const updated = await chatStore.updateTopicBotWorkspace(capturedTopicId, botId, nextCwd)
+    if (!stillCurrent()) return
     const existing = botWorkspacesByBotId.value[botId]
     botWorkspacesByBotId.value = {
       ...botWorkspacesByBotId.value,
@@ -1226,13 +1293,18 @@ const performSaveBotWorkspace = async (botId: string, nextCwd: string | null) =>
       kind: 'info'
     })
   } catch (error) {
+    if (!stillCurrent()) return
     botCwdError.value = formatTopicError(error)
   } finally {
-    savingBotCwd.value = false
+    if (stillCurrent()) {
+      savingBotCwd.value = false
+    }
   }
 }
 
-const requestSaveBotWorkspace = (botId: string, rawInput: string | null) => {
+const requestSaveBotWorkspace = async (botId: string, rawInput: string | null) => {
+  const topic = props.activeTopic
+  if (!topic || savingBotCwd.value) return
   botCwdError.value = null
   let normalized: string | null
   try {
@@ -1243,11 +1315,47 @@ const requestSaveBotWorkspace = (botId: string, rawInput: string | null) => {
   }
   const current = botWorkspacesByBotId.value[botId]
   const currentCwd = current?.customCwd ?? null
-  if (current?.hasConversation && currentCwd !== normalized) {
+  if (currentCwd === normalized) {
+    await performSaveBotWorkspace(botId, normalized)
+    return
+  }
+
+  const reqSeq = ++workspaceSaveSeq
+  const capturedEpoch = sessionStore.sessionEpoch
+  const capturedTopicId = topic.topicId
+  const capturedParentId = props.parentRoom.roomId
+  savingBotCwd.value = true
+  const stillCurrent = () =>
+    isWorkspaceContextCurrent(reqSeq, () => workspaceSaveSeq, capturedEpoch, capturedTopicId, capturedParentId)
+
+  let freshCurrent = current
+  try {
+    const items = await chatStore.loadTopicBotWorkspaces(capturedTopicId)
+    if (!stillCurrent()) return
+    const map: Record<string, TopicBotWorkspaceItemDto> = {}
+    for (const item of items) {
+      map[item.botId] = item
+    }
+    botWorkspacesByBotId.value = map
+    freshCurrent = map[botId]
+  } catch {
+    if (!stillCurrent()) return
+  }
+
+  const authoritativeCwd = freshCurrent?.customCwd ?? currentCwd
+  const hasConversation = Boolean(freshCurrent?.hasConversation) || hasLocalBotConversation(capturedTopicId, botId)
+  if (authoritativeCwd !== normalized && hasConversation) {
+    savingBotCwd.value = false
     pendingCwdConfirm.value = { botId, nextCwd: normalized }
     return
   }
-  void performSaveBotWorkspace(botId, normalized)
+
+  await performSaveBotWorkspace(botId, normalized, {
+    reqSeq,
+    capturedEpoch,
+    capturedTopicId,
+    capturedParentId
+  })
 }
 
 const closeCwdConfirmDialog = () => {
@@ -1374,22 +1482,49 @@ useMobileBackEntry(
   }
 )
 
-// === 监听父房 / 当前话题变化 ===
+// === 监听父房 / 账号 / 当前话题变化 ===
+
+const resetTopicDialogStates = () => {
+  closeDesktopMenu()
+  mobileActionTopic.value = null
+  createModalOpen.value = false
+  renamingTopic.value = null
+  renameInput.value = ''
+  renameBusy.value = false
+  renameError.value = null
+  pendingTopicAction.value = null
+  topicConfirmBusy.value = false
+  topicConfirmError.value = null
+  pendingCwdConfirm.value = null
+  pendingGroupConfirm.value = null
+  groupConfirmBusy.value = false
+  groupConfirmError.value = null
+  showAddMemberPicker.value = false
+  expandedGroupBotId.value = null
+}
+
+const resetBotWorkspaceState = () => {
+  workspaceLoadSeq += 1
+  workspaceSaveSeq += 1
+  botWorkspacesByBotId.value = {}
+  botCwdDraft.value = ''
+  botCwdError.value = null
+  pendingCwdConfirm.value = null
+  savingBotCwd.value = false
+}
 
 watch(
-  () => props.parentRoom.roomId,
-  (nextParentId) => {
+  [() => props.parentRoom.roomId, () => sessionStore.sessionEpoch, () => currentUserId.value],
+  ([nextParentId]) => {
     activeGroupTab.value = 'topics'
     feedback.value = null
-    closeDesktopMenu()
-    mobileActionTopic.value = null
-    showAddMemberPicker.value = false
-    expandedGroupBotId.value = null
-    pendingGroupConfirm.value = null
-    groupConfirmError.value = null
-    void chatStore.loadTopics(nextParentId).catch(() => {})
-    if (props.parentRoom.roomType === 'GROUP' && !chatStore.membersByRoom[nextParentId]) {
-      void chatStore.loadRoomMembers(nextParentId, { reset: true }).catch(() => {})
+    resetTopicDialogStates()
+    resetBotWorkspaceState()
+    if (nextParentId) {
+      void chatStore.loadTopics(nextParentId).catch(() => {})
+      if (props.parentRoom.roomType === 'GROUP' && !chatStore.membersByRoom[nextParentId]) {
+        void chatStore.loadRoomMembers(nextParentId, { reset: true }).catch(() => {})
+      }
     }
   },
   { immediate: true }
@@ -1398,15 +1533,17 @@ watch(
 watch(
   () =>
     [
+      props.parentRoom.roomId,
       props.activeTopic?.topicId ?? null,
       props.activeTopic?.joined ?? false,
-      ownedEnabledBotIds.value.join(',')
+      ownedEnabledBotIds.value.join(','),
+      sessionStore.sessionEpoch,
+      currentUserId.value
     ] as const,
   () => {
     showAddMemberPicker.value = false
     expandedGroupBotId.value = null
-    pendingCwdConfirm.value = null
-    botCwdError.value = null
+    resetBotWorkspaceState()
     void loadBotWorkspacesForActiveTopic()
   },
   { immediate: true }

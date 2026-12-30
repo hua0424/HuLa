@@ -19,6 +19,8 @@ import {
 } from '@/__tests__/helpers/v2Fixtures'
 import V2ChatPane from '@/components/V2ChatPane.vue'
 import V2RoomList from '@/components/V2RoomList.vue'
+import V2RoomRightRail from '@/components/V2RoomRightRail.vue'
+import V2TopicCreateModal from '@/components/V2TopicCreateModal.vue'
 import { resetV2CoreContextForTest } from '@/core/context'
 import { useV2BotStore } from '@/core/stores/bot'
 import { useV2BotAdminStore } from '@/core/stores/botAdmin'
@@ -793,7 +795,7 @@ describe('v2/#646 Topic frontend & unified 7-day history adaptation', () => {
         // 已有对话记录修改路径 -> 弹出确认重置上下文弹窗，确认后提交 PUT
         await wrapper.get('[data-testid="v2-topic-bot-cwd-input"]').setValue('D:\\projects\\topic-646')
         await wrapper.get('[data-testid="v2-topic-bot-cwd-save"]').trigger('click')
-        await nextTick()
+        await flushPromises()
         expect(wrapper.find('[data-testid="v2-topic-cwd-confirm-dialog"]').exists()).toBe(true)
         expect(workspacePutCalls).toEqual([])
 
@@ -1036,6 +1038,669 @@ describe('v2/#646 Topic frontend & unified 7-day history adaptation', () => {
         await flushPromises()
         expect(chatStore.activeRoomId).toBeNull()
         expect(wrapper.find('[data-testid="v2-room-list"]').exists()).toBe(true)
+      } finally {
+        wrapper.unmount()
+      }
+    })
+  })
+
+  describe('Group 5: R1 Must-Fix Regressions (MF-1 ~ MF-9)', () => {
+    it('MF-2 / MF-3 / MF-4 / MF-5 / MF-6: guards TOPIC_MEMBER_CHANGED, syncRooms mention & epoch rejoin, readSeq upper bound & lazy topic load, direct eviction fallback, and loadTopics prune', async () => {
+      const platform = createPlatformContainer({ mode: 'mock', runtimePlatform: 'web' })
+      const sessionStore = useV2SessionStore()
+      const chatStore = useV2ChatStore()
+      sessionStore.bindPlatform(platform)
+
+      let grp1Epoch = '1'
+      let grp2ServerMention = true
+      let grp1Topics: V2TopicSummary[] = [
+        makeTopicSummary({
+          topicId: 'top_joined',
+          parentRoomId: 'grp_1',
+          parentRoomType: 'GROUP',
+          name: '已加入话题',
+          joined: true,
+          roomLastSeq: '10',
+          readSeq: '5',
+          lastMentionSeq: '8',
+          hasUnreadMention: true,
+          updatedAt: '2026-12-30T10:00:00.000Z'
+        }),
+        makeTopicSummary({
+          topicId: 'top_unjoined',
+          parentRoomId: 'grp_1',
+          parentRoomType: 'GROUP',
+          name: '未加入话题',
+          joined: false,
+          roomLastSeq: '3',
+          readSeq: '0',
+          hasUnreadMention: false,
+          updatedAt: '2026-12-30T09:00:00.000Z'
+        }),
+        makeTopicSummary({
+          topicId: 'top_stale',
+          parentRoomId: 'grp_1',
+          parentRoomType: 'GROUP',
+          name: '将被清理话题',
+          joined: true,
+          roomLastSeq: '2',
+          readSeq: '2',
+          hasUnreadMention: false,
+          updatedAt: '2026-12-30T08:00:00.000Z'
+        })
+      ]
+      let grp2Topics: V2TopicSummary[] = [
+        makeTopicSummary({
+          topicId: 'top_g2',
+          parentRoomId: 'grp_2',
+          parentRoomType: 'GROUP',
+          name: '群2话题',
+          joined: true,
+          roomLastSeq: '10',
+          readSeq: '4',
+          lastMentionSeq: '9',
+          hasUnreadMention: true,
+          updatedAt: '2026-12-30T10:00:00.000Z'
+        })
+      ]
+      const topicLoadCalls: string[] = []
+      let holdNextGrp1TopicsLoad: (() => void) | null = null
+
+      platform.mockControls!.setHttpHandler(async (req) => {
+        if (req.method === 'GET' && req.path === '/api/v2/rooms') {
+          return {
+            items: [
+              makeRoomSummary({
+                roomId: 'grp_1',
+                roomType: 'GROUP',
+                name: '主群一',
+                memberEpoch: grp1Epoch,
+                hasTopicUnreadMention: grp1Topics.some((t) => t.hasUnreadMention)
+              }),
+              makeRoomSummary({
+                roomId: 'grp_2',
+                roomType: 'GROUP',
+                name: '主群二',
+                memberEpoch: '1',
+                hasTopicUnreadMention: grp2ServerMention
+              })
+            ],
+            nextCursor: null,
+            botMode: 'ALL'
+          }
+        }
+        if (req.method === 'GET' && req.path === '/api/v2/rooms/grp_1/topics') {
+          topicLoadCalls.push('grp_1')
+          if (holdNextGrp1TopicsLoad) {
+            const waitPromise = new Promise<void>((resolveWait) => {
+              holdNextGrp1TopicsLoad = resolveWait
+            })
+            await waitPromise
+          }
+          return { parentRoomId: 'grp_1', items: grp1Topics }
+        }
+        if (req.method === 'GET' && req.path === '/api/v2/rooms/grp_2/topics') {
+          topicLoadCalls.push('grp_2')
+          return { parentRoomId: 'grp_2', items: grp2Topics }
+        }
+        if (req.method === 'GET' && req.path.endsWith('/messages')) {
+          const rid = req.path.split('/')[4]
+          return {
+            roomId: rid,
+            memberEpoch: rid === 'grp_1' ? grp1Epoch : '1',
+            membershipVersion: '1',
+            roomLastSeq: '10',
+            readSeq: '4',
+            messages: [
+              makeServerMessage({
+                messageId: `m_${rid}_1`,
+                seq: '1',
+                senderId: 'usr_bob_02',
+                body: { text: `msg-${rid}` }
+              })
+            ],
+            activeRuns: [],
+            hasMore: false
+          }
+        }
+        if (req.method === 'GET' && req.path.endsWith('/members')) {
+          const rid = req.path.split('/')[4]
+          return { roomId: rid, membershipVersion: '1', items: [], nextCursor: null }
+        }
+        if (req.method === 'PUT' && req.path.endsWith('/read-position')) {
+          return { roomId: req.path.split('/')[4], readSeq: '10' }
+        }
+        return { items: [], nextCursor: null, users: {} }
+      })
+
+      await sessionStore.login({ username: 'alice', password: 'password123' })
+      await chatStore.syncRooms()
+      const epoch = sessionStore.sessionEpoch
+
+      // 预加载 grp_1 与 grp_2 的话题并进入本地房间缓存
+      await chatStore.loadTopics('grp_1')
+      await chatStore.selectTopic('grp_1', 'top_joined')
+      await chatStore.selectTopic('grp_1', 'top_stale')
+      await chatStore.loadTopics('grp_2')
+      await chatStore.selectTopic('grp_2', 'top_g2')
+      expect(chatStore.roomsById.top_joined).toBeDefined()
+      expect(chatStore.roomsById.top_stale).toBeDefined()
+      expect(chatStore.roomsById.top_g2).toBeDefined()
+
+      // MF-2a: 浏览未加入话题时，他人进出话题触发 TOPIC_MEMBER_CHANGED 绝不驱逐或踢回父房
+      await chatStore.selectTopic('grp_1', 'top_unjoined')
+      expect(chatStore.activeRoomId).toBe('top_unjoined')
+      expect(chatStore.isActiveTopicUnjoined).toBe(true)
+      chatStore.setTopicNotice(null)
+      await chatStore.handleRoomsChanged(
+        { roomId: 'top_unjoined', parentRoomId: 'grp_1', topicId: 'top_unjoined', reason: 'TOPIC_MEMBER_CHANGED' },
+        epoch
+      )
+      expect(chatStore.activeRoomId).toBe('top_unjoined')
+      expect(chatStore.topicNotice).toBeNull()
+
+      // MF-2b: 原先已加入的话题被移出，但用户在 await 刷新期间已切去其他房间，仅静默驱逐本地缓存，不弹窗不强拉回父房
+      await chatStore.selectTopic('grp_1', 'top_joined')
+      expect(chatStore.activeRoomId).toBe('top_joined')
+      chatStore.setTopicNotice(null)
+      let releaseHold: (() => void) | null = null
+      holdNextGrp1TopicsLoad = () => {}
+      const memberChangedPromise = (async () => {
+        grp1Topics = grp1Topics.map((t) => (t.topicId === 'top_joined' ? { ...t, joined: false } : t))
+        await chatStore.handleRoomsChanged(
+          { roomId: 'top_joined', parentRoomId: 'grp_1', topicId: 'top_joined', reason: 'TOPIC_MEMBER_CHANGED' },
+          epoch
+        )
+      })()
+      await flushPromises()
+      releaseHold = holdNextGrp1TopicsLoad
+      holdNextGrp1TopicsLoad = null
+      // 在刷新返回前切往 grp_2
+      await chatStore.selectRoom('grp_2')
+      expect(chatStore.activeRoomId).toBe('grp_2')
+      releaseHold?.()
+      await memberChangedPromise
+      expect(chatStore.roomsById.top_joined).toBeUndefined()
+      expect(chatStore.activeRoomId).toBe('grp_2')
+      expect(chatStore.topicNotice).toBeNull()
+
+      // MF-5: 直接驱逐当前正在浏览的话题且父房仍可用 -> activeRoomId 与 activeParentRoomId 同步回退到父房并给轻提示
+      await chatStore.selectTopic('grp_2', 'top_g2')
+      expect(chatStore.activeRoomId).toBe('top_g2')
+      expect(chatStore.activeParentRoomId).toBe('grp_2')
+      chatStore.setTopicNotice(null)
+      await chatStore.evictRoomLocalState('top_g2', epoch)
+      expect(chatStore.activeRoomId).toBe('grp_2')
+      expect(chatStore.activeParentRoomId).toBe('grp_2')
+      expect(chatStore.topicNotice).toContain('已返回主对话')
+
+      // 重新让 top_g2 落盘，验证 MF-3 + MF-4
+      await chatStore.selectTopic('grp_2', 'top_g2')
+      await chatStore.selectRoom('grp_1')
+      expect(chatStore.effectiveActiveParentRoomId).toBe('grp_1')
+
+      // MF-3: syncRooms 直接采信服务端 hasTopicUnreadMention（grp_2 改为 false），清理非当前父房 grp_2 的旧 topicsByParentRoom，并刷新当前父房 grp_1
+      grp2ServerMention = false
+      topicLoadCalls.length = 0
+      await chatStore.syncRooms(epoch)
+      expect(chatStore.topicsByParentRoom.grp_2).toBeUndefined()
+      expect(chatStore.sortedRooms.find((r) => r.roomId === 'grp_2')?.hasTopicUnreadMention).toBe(false)
+      expect(topicLoadCalls).toContain('grp_1')
+
+      // MF-4: chat.read.updated 保持服务端 readSeq 不被较小的本地 roomLastSeq 截断回退，并在父房话题未加载且服务端存在聚合提醒时轻量拉取父房话题列表
+      grp2ServerMention = true
+      await chatStore.syncRooms(epoch)
+      expect(chatStore.topicsByParentRoom.grp_2).toBeUndefined()
+      expect(chatStore.sortedRooms.find((r) => r.roomId === 'grp_2')?.hasTopicUnreadMention).toBe(true)
+      grp2Topics = grp2Topics.map((t) => ({ ...t, readSeq: '12', hasUnreadMention: false }))
+      topicLoadCalls.length = 0
+      await chatStore.handleReadUpdated({ roomId: 'top_g2', memberEpoch: '1', readSeq: '12' }, epoch)
+      expect(chatStore.readPositionsByRoom.top_g2?.readSeq).toBe('12')
+      expect(topicLoadCalls).toContain('grp_2')
+      expect(chatStore.sortedRooms.find((r) => r.roomId === 'grp_2')?.hasTopicUnreadMention).toBe(false)
+
+      // MF-6a: loadTopics 按服务端权威话题列表清理已消失或未加入的本地话题（移除 top_stale）
+      expect(chatStore.roomsById.top_stale).toBeDefined()
+      grp1Topics = grp1Topics.filter((t) => t.topicId !== 'top_stale')
+      await chatStore.loadTopics('grp_1', { expectedEpoch: epoch })
+      expect(chatStore.roomsById.top_stale).toBeUndefined()
+
+      // MF-6b: syncRooms 父房 memberEpoch 递增重入时清理旧子话题，绝不将旧子话题状态拷回
+      grp1Topics = [
+        makeTopicSummary({
+          topicId: 'top_rejoin_old',
+          parentRoomId: 'grp_1',
+          parentRoomType: 'GROUP',
+          name: '旧代次话题',
+          joined: true,
+          roomLastSeq: '3',
+          readSeq: '3'
+        })
+      ]
+      await chatStore.loadTopics('grp_1', { expectedEpoch: epoch })
+      await chatStore.selectTopic('grp_1', 'top_rejoin_old')
+      expect(chatStore.roomsById.top_rejoin_old).toBeDefined()
+      expect((await platform.storage.listRoomMessages({ roomId: 'top_rejoin_old', limit: 10 }, epoch)).length).toBe(1)
+
+      grp1Epoch = '2'
+      grp1Topics = []
+      await chatStore.syncRooms(epoch)
+      expect(chatStore.roomsById.top_rejoin_old).toBeUndefined()
+      expect((await platform.storage.listRoomMessages({ roomId: 'top_rejoin_old', limit: 10 }, epoch)).length).toBe(0)
+      expect(chatStore.activeRoomId).toBe('grp_1')
+      expect(chatStore.activeParentRoomId).toBe('grp_1')
+    })
+
+    it('MF-1 / MF-7 / MF-8: enforces authoritative hasConversation + local state check, workspace request-seq/topic/parent/epoch guards, and dialog/form reset on parent or account switch', async () => {
+      const platform = createPlatformContainer({ mode: 'mock', runtimePlatform: 'web' })
+      const sessionStore = useV2SessionStore()
+      const chatStore = useV2ChatStore()
+      const botAdminStore = useV2BotAdminStore()
+      sessionStore.bindPlatform(platform)
+
+      const alice = makePublicUser({ id: 'usr_alice_01', username: 'alice', displayName: 'Alice' })
+      const myBot = makePublicUser({ id: 'bot_mine_01', username: 'mybot', displayName: 'MyBot', accountType: 'BOT' })
+      const dmRoom1 = makeRoomView({
+        roomId: 'dm_bot_1',
+        roomType: 'DIRECT',
+        peerUserId: myBot.id,
+        name: 'MyBot',
+        displayName: 'MyBot'
+      })
+      const dmRoom2 = makeRoomView({
+        roomId: 'dm_bot_2',
+        roomType: 'DIRECT',
+        peerUserId: myBot.id,
+        name: 'MyBot-2',
+        displayName: 'MyBot-2'
+      })
+      const topicA = makeTopicSummary({
+        topicId: 'top_a',
+        parentRoomId: 'dm_bot_1',
+        parentRoomType: 'DIRECT',
+        name: '话题A',
+        joined: true
+      })
+      const topicB = makeTopicSummary({
+        topicId: 'top_b',
+        parentRoomId: 'dm_bot_1',
+        parentRoomType: 'DIRECT',
+        name: '话题B',
+        joined: true
+      })
+
+      let serverHasConversationA = false
+      let currentCwdA: string | null = 'D:/work/init'
+      let wsGetCountA = 0
+      const putCalls: Array<{ topicId: string; customCwd: string | null }> = []
+      let holdNextLoadA = false
+      let resolveDelayedLoadA: ((items: TopicBotWorkspaceItemDto[]) => void) | null = null
+      let resolveDelayedPutA:
+        | ((res: {
+            topicId: string
+            botId: string
+            customCwd: string | null
+            workspaceGeneration: string
+            updatedAt: string
+          }) => void)
+        | null = null
+
+      platform.mockControls!.setHttpHandler(async (req) => {
+        if (req.method === 'GET' && req.path === '/api/v2/rooms') {
+          return {
+            items: [
+              makeRoomSummary({ roomId: 'dm_bot_1', roomType: 'DIRECT', peerUserId: myBot.id, name: 'MyBot' }),
+              makeRoomSummary({ roomId: 'dm_bot_2', roomType: 'DIRECT', peerUserId: myBot.id, name: 'MyBot-2' })
+            ],
+            nextCursor: null,
+            botMode: 'ALL'
+          }
+        }
+        if (req.method === 'GET' && req.path === '/api/v2/hosts') {
+          return { items: [makeHostSummary({ hostId: 'host_1', online: true })] }
+        }
+        if (req.method === 'GET' && req.path === '/api/v2/bots') {
+          return {
+            items: [makeBotDetail({ botId: myBot.id, hostId: 'host_1', displayName: 'MyBot', enabled: true })]
+          }
+        }
+        if (req.method === 'GET' && req.path === '/api/v2/rooms/dm_bot_1/topics') {
+          return { parentRoomId: 'dm_bot_1', items: [topicA, topicB] }
+        }
+        if (req.method === 'GET' && req.path === '/api/v2/rooms/dm_bot_2/topics') {
+          return { parentRoomId: 'dm_bot_2', items: [] }
+        }
+        if (req.method === 'GET' && req.path === '/api/v2/topics/top_a/bot-workspaces') {
+          wsGetCountA += 1
+          if (holdNextLoadA) {
+            holdNextLoadA = false
+            const items = await new Promise<TopicBotWorkspaceItemDto[]>((res) => {
+              resolveDelayedLoadA = res
+            })
+            return { topicId: 'top_a', items }
+          }
+          return {
+            topicId: 'top_a',
+            items: [
+              {
+                botId: myBot.id,
+                customCwd: currentCwdA,
+                workspaceGeneration: '1',
+                hasConversation: serverHasConversationA,
+                updatedAt: '2026-12-30T10:00:00.000Z'
+              }
+            ]
+          }
+        }
+        if (req.method === 'GET' && req.path === '/api/v2/topics/top_b/bot-workspaces') {
+          return {
+            topicId: 'top_b',
+            items: [
+              {
+                botId: myBot.id,
+                customCwd: 'D:/work/topic-b',
+                workspaceGeneration: '1',
+                hasConversation: false,
+                updatedAt: '2026-12-30T10:00:00.000Z'
+              }
+            ]
+          }
+        }
+        if (req.method === 'PUT' && req.path.includes('/bot-workspaces/')) {
+          const tid = req.path.split('/')[4]
+          const body = req.body as { customCwd: string | null }
+          putCalls.push({ topicId: tid, customCwd: body.customCwd })
+          if (tid === 'top_a' && body.customCwd === 'D:/work/slow-put') {
+            return await new Promise((res) => {
+              resolveDelayedPutA = res
+            })
+          }
+          if (tid === 'top_a') currentCwdA = body.customCwd
+          return {
+            topicId: tid,
+            botId: myBot.id,
+            customCwd: body.customCwd,
+            workspaceGeneration: '2',
+            updatedAt: '2026-12-30T10:15:00.000Z'
+          }
+        }
+        return { items: [], nextCursor: null, users: {} }
+      })
+
+      await sessionStore.login({ username: 'alice', password: 'password123' })
+      await botAdminStore.loadHostsAndBots()
+      await chatStore.syncRooms()
+
+      const rail = mount(V2RoomRightRail, {
+        attachTo: document.body,
+        props: {
+          parentRoom: dmRoom1,
+          activeTopic: topicA,
+          desktopLayout: true
+        }
+      })
+      await flushPromises()
+      expect((rail.get('[data-testid="v2-topic-bot-cwd-input"]').element as HTMLInputElement).value).toBe(
+        'D:/work/init'
+      )
+      const getsAfterMount = wsGetCountA
+
+      // MF-1a: 新旧路径无有效差异时，不重拉 hasConversation、不弹重置确认弹窗，直接保存
+      await rail.get('[data-testid="v2-topic-bot-cwd-save"]').trigger('click')
+      await flushPromises()
+      expect(wsGetCountA).toBe(getsAfterMount)
+      expect(rail.find('[data-testid="v2-topic-cwd-confirm-dialog"]').exists()).toBe(false)
+      expect(putCalls.length).toBe(1)
+
+      // MF-1b: 新旧路径有差异时，先重拉服务端权威 hasConversation（服务端从 false -> true），弹出重置确认弹窗
+      serverHasConversationA = true
+      await rail.get('[data-testid="v2-topic-bot-cwd-input"]').setValue('D:/work/changed-1')
+      await rail.get('[data-testid="v2-topic-bot-cwd-save"]').trigger('click')
+      await flushPromises()
+      expect(wsGetCountA).toBe(getsAfterMount + 1)
+      expect(rail.find('[data-testid="v2-topic-cwd-confirm-dialog"]').exists()).toBe(true)
+      expect(putCalls.length).toBe(1)
+      await rail.get('[data-testid="v2-topic-cwd-confirm-cancel"]').trigger('click')
+      await flushPromises()
+
+      // MF-1c: 即使服务端 hasConversation=false，但当前话题本地已有与该 Bot 的消息，仍须弹出重置确认弹窗
+      serverHasConversationA = false
+      chatStore.messagesByRoom.top_a = [
+        makeLocalMessage({
+          roomId: 'top_a',
+          messageId: 'm_local_bot_1',
+          seq: '1',
+          senderId: myBot.id,
+          bodyJson: JSON.stringify({ text: 'bot local reply' })
+        })
+      ]
+      await rail.get('[data-testid="v2-topic-bot-cwd-input"]').setValue('D:/work/changed-2')
+      await rail.get('[data-testid="v2-topic-bot-cwd-save"]').trigger('click')
+      await flushPromises()
+      expect(rail.find('[data-testid="v2-topic-cwd-confirm-dialog"]').exists()).toBe(true)
+      await rail.get('[data-testid="v2-topic-cwd-confirm-cancel"]').trigger('click')
+      await flushPromises()
+
+      // MF-7a: 切换话题同步清空草稿，且旧话题迟到的加载/预检回包被丢弃不污染新话题
+      chatStore.messagesByRoom.top_a = []
+      serverHasConversationA = false
+      holdNextLoadA = true
+      await rail.get('[data-testid="v2-topic-bot-cwd-input"]').setValue('D:/work/pending-check')
+      await rail.get('[data-testid="v2-topic-bot-cwd-save"]').trigger('click')
+      await flushPromises()
+      expect(resolveDelayedLoadA).not.toBeNull()
+
+      // 切至 topicB：草稿先同步清空，然后加载 topicB
+      await rail.setProps({ activeTopic: topicB })
+      expect((rail.get('[data-testid="v2-topic-bot-cwd-input"]').element as HTMLInputElement).value).toBe('')
+      await flushPromises()
+      expect((rail.get('[data-testid="v2-topic-bot-cwd-input"]').element as HTMLInputElement).value).toBe(
+        'D:/work/topic-b'
+      )
+      // 迟到的 topicA 回包返回，绝不能污染 topicB 或弹出确认框
+      resolveDelayedLoadA!([
+        {
+          botId: myBot.id,
+          customCwd: 'D:/work/stale-a',
+          workspaceGeneration: '9',
+          hasConversation: true,
+          updatedAt: '2026-12-30T11:00:00.000Z'
+        }
+      ])
+      resolveDelayedLoadA = null
+      await flushPromises()
+      expect((rail.get('[data-testid="v2-topic-bot-cwd-input"]').element as HTMLInputElement).value).toBe(
+        'D:/work/topic-b'
+      )
+      expect(rail.find('[data-testid="v2-topic-cwd-confirm-dialog"]').exists()).toBe(false)
+
+      // MF-7b: 切回 topicA 发起慢保存 PUT，在回包前切往 topicB，迟到的 PUT 回包必须丢弃不污染 topicB
+      await rail.setProps({ activeTopic: topicA })
+      await flushPromises()
+      await rail.get('[data-testid="v2-topic-bot-cwd-input"]').setValue('D:/work/slow-put')
+      await rail.get('[data-testid="v2-topic-bot-cwd-save"]').trigger('click')
+      await flushPromises()
+      expect(resolveDelayedPutA).not.toBeNull()
+
+      await rail.setProps({ activeTopic: topicB })
+      expect((rail.get('[data-testid="v2-topic-bot-cwd-input"]').element as HTMLInputElement).value).toBe('')
+      await flushPromises()
+      expect((rail.get('[data-testid="v2-topic-bot-cwd-input"]').element as HTMLInputElement).value).toBe(
+        'D:/work/topic-b'
+      )
+      resolveDelayedPutA!({
+        topicId: 'top_a',
+        botId: myBot.id,
+        customCwd: 'D:/work/slow-put',
+        workspaceGeneration: '99',
+        updatedAt: '2026-12-30T11:05:00.000Z'
+      })
+      resolveDelayedPutA = null
+      await flushPromises()
+      expect((rail.get('[data-testid="v2-topic-bot-cwd-input"]').element as HTMLInputElement).value).toBe(
+        'D:/work/topic-b'
+      )
+
+      // MF-8a: 切换父房与切换账号时，同步关闭新建、重命名、删除/退出、目录重置确认弹窗
+      await rail.get('[data-testid="v2-topic-create-open"]').trigger('click')
+      await flushPromises()
+      expect(rail.find('[data-testid="v2-topic-create-modal"]').exists()).toBe(true)
+      await rail.setProps({ parentRoom: dmRoom2, activeTopic: null })
+      await flushPromises()
+      expect(rail.find('[data-testid="v2-topic-create-modal"]').exists()).toBe(false)
+
+      // 切回 dmRoom1，打开重命名弹窗后模拟切换账号（sessionEpoch 递增）
+      await rail.setProps({ parentRoom: dmRoom1, activeTopic: topicA })
+      await flushPromises()
+      await rail.get('[data-testid="v2-topic-item-top_a"]').trigger('contextmenu', { clientX: 200, clientY: 200 })
+      await flushPromises()
+      await rail.get('[data-testid="v2-topic-action-rename"]').trigger('click')
+      await flushPromises()
+      expect(rail.find('[data-testid="v2-topic-rename-dialog"]').exists()).toBe(true)
+      sessionStore.sessionEpoch += 1
+      await flushPromises()
+      expect(rail.find('[data-testid="v2-topic-rename-dialog"]').exists()).toBe(false)
+
+      rail.unmount()
+
+      // MF-8b: V2TopicCreateModal 监听父房和账号变更并重置表单状态
+      const createModal = mount(V2TopicCreateModal, {
+        props: {
+          open: true,
+          parentRoom: dmRoom1,
+          parentMembers: [],
+          currentUserId: alice.id,
+          ownedEnabledBotIds: [myBot.id],
+          desktopLayout: true
+        }
+      })
+      await flushPromises()
+      await createModal.get('[data-testid="v2-topic-create-name"]').setValue('未提交草稿')
+      await createModal.get(`[data-testid="v2-topic-create-bot-cwd-${myBot.id}"]`).setValue('D:/work/draft')
+      expect((createModal.get('[data-testid="v2-topic-create-name"]').element as HTMLInputElement).value).toBe(
+        '未提交草稿'
+      )
+
+      await createModal.setProps({ parentRoom: dmRoom2 })
+      await flushPromises()
+      expect((createModal.get('[data-testid="v2-topic-create-name"]').element as HTMLInputElement).value).toBe('')
+      expect(
+        (createModal.get(`[data-testid="v2-topic-create-bot-cwd-${myBot.id}"]`).element as HTMLInputElement).value
+      ).toBe('')
+
+      await createModal.get('[data-testid="v2-topic-create-name"]').setValue('另一草稿')
+      await createModal.setProps({ currentUserId: 'usr_other_99' })
+      await flushPromises()
+      expect((createModal.get('[data-testid="v2-topic-create-name"]').element as HTMLInputElement).value).toBe('')
+      createModal.unmount()
+    })
+
+    it('MF-9: skips foreground calibration while viewing unjoined topic and resumes task polling + calibration immediately after in-place join', async () => {
+      const platform = createPlatformContainer({ mode: 'mock', runtimePlatform: 'web' })
+      const sessionStore = useV2SessionStore()
+      const chatStore = useV2ChatStore()
+      const botStore = useV2BotStore()
+      sessionStore.bindPlatform(platform)
+
+      const groupRoom = makeRoomSummary({ roomId: 'grp_mf9', roomType: 'GROUP', name: '轮询群' })
+      const unjoinedTopic = makeTopicSummary({
+        topicId: 'top_mf9_unjoined',
+        parentRoomId: 'grp_mf9',
+        parentRoomType: 'GROUP',
+        name: '待加入话题',
+        joined: false
+      })
+
+      platform.mockControls!.setHttpHandler((req) => {
+        if (req.method === 'GET' && req.path === '/api/v2/rooms') {
+          return { items: [groupRoom], nextCursor: null, botMode: 'ALL' }
+        }
+        if (req.method === 'GET' && req.path === '/api/v2/rooms/grp_mf9/topics') {
+          return { parentRoomId: 'grp_mf9', items: [unjoinedTopic] }
+        }
+        if (req.method === 'POST' && req.path === '/api/v2/topics/top_mf9_unjoined/join') {
+          return {
+            topicId: 'top_mf9_unjoined',
+            parentRoomId: 'grp_mf9',
+            joined: true,
+            memberEpoch: '1',
+            readSeq: '1'
+          }
+        }
+        if (req.method === 'GET' && req.path.endsWith('/messages')) {
+          const rid = req.path.split('/')[4]
+          return {
+            roomId: rid,
+            memberEpoch: '1',
+            membershipVersion: '1',
+            roomLastSeq: '1',
+            readSeq: '1',
+            messages: [],
+            activeRuns: [],
+            hasMore: false
+          }
+        }
+        if (req.method === 'GET' && req.path.endsWith('/members')) {
+          return { roomId: req.path.split('/')[4], membershipVersion: '1', items: [], nextCursor: null }
+        }
+        if (req.method === 'PUT' && req.path.endsWith('/read-position')) {
+          return { roomId: req.path.split('/')[4], readSeq: '1' }
+        }
+        return { items: [], nextCursor: null, users: {} }
+      })
+
+      await sessionStore.login({ username: 'alice', password: 'password123' })
+      await chatStore.syncRooms()
+
+      const startPollingSpy = vi.spyOn(botStore, 'startRoomTaskPolling')
+      const calibrateSpy = vi.spyOn(botStore, 'calibrateActiveRoomTasks').mockResolvedValue(undefined)
+
+      const router = createRouter({
+        history: createMemoryHistory(),
+        routes: [
+          { path: '/v2/chat', meta: { layoutMode: 'desktop' }, component: V2DesktopShellView },
+          { path: '/v2/login', meta: { layoutMode: 'desktop' }, component: { template: '<div />' } }
+        ]
+      })
+      await router.push('/v2/chat')
+      await router.isReady()
+
+      const wrapper = mount(V2DesktopShellView, {
+        attachTo: document.body,
+        global: { plugins: [router] }
+      })
+      await flushPromises()
+
+      try {
+        await wrapper.get('[data-testid="v2-room-item-grp_mf9"]').trigger('click')
+        await flushPromises()
+        await wrapper.get('[data-testid="v2-topic-item-top_mf9_unjoined"] button').trigger('click')
+        await flushPromises()
+
+        expect(chatStore.activeRoomId).toBe('top_mf9_unjoined')
+        expect(chatStore.isActiveTopicUnjoined).toBe(true)
+        expect(startPollingSpy).toHaveBeenLastCalledWith(null)
+
+        // 未加入态下触发前台 focus 校准事件 -> 必须跳过 calibrateActiveRoomTasks
+        calibrateSpy.mockClear()
+        window.dispatchEvent(new Event('focus'))
+        await flushPromises()
+        expect(calibrateSpy).not.toHaveBeenCalled()
+
+        // 原地点击「加入话题」：activeRoomId 不变，isActiveTopicUnjoined true -> false，立即恢复轮询并触发前台校准
+        startPollingSpy.mockClear()
+        await wrapper.get('[data-testid="v2-topic-join-btn"]').trigger('click')
+        await flushPromises()
+
+        expect(chatStore.activeRoomId).toBe('top_mf9_unjoined')
+        expect(chatStore.isActiveTopicUnjoined).toBe(false)
+        expect(startPollingSpy).toHaveBeenCalledWith('top_mf9_unjoined')
+        expect(calibrateSpy).toHaveBeenCalledTimes(1)
+
+        // 加入后再次 focus 前台校准恢复正常执行
+        window.dispatchEvent(new Event('focus'))
+        await flushPromises()
+        expect(calibrateSpy).toHaveBeenCalledTimes(2)
       } finally {
         wrapper.unmount()
       }
