@@ -3,7 +3,8 @@ import { ref } from 'vue'
 import { formatBotTerminalTitle, resolveAccountLabel } from '@/core/accountLabel'
 import { notifyBotTerminal } from '@/core/botTerminalNotifier'
 import { getV2CoreContext, registerV2EpochResetHandler } from '@/core/context'
-import { formatBotRefreshError } from '@/core/errorMessages'
+import { formatBotRefreshError, WORKSPACE_UNAVAILABLE_ERROR_MESSAGE } from '@/core/errorMessages'
+import { isDirectScopedRoom, isGroupScopedRoom } from '@/core/roomScope'
 import { parseSeqBigInt } from '@/core/seq'
 import { useV2BotAdminStore } from '@/core/stores/botAdmin'
 import { useV2ChatStore } from '@/core/stores/chat'
@@ -218,6 +219,14 @@ export function describeBotTaskState(task: V2BotTaskEntry, nowMs: number = Date.
     case 'NO_REPLY':
       return { label: '无回复', tone: 'neutral' }
     case 'FAILED': {
+      if (task.failureCode === 'WORKSPACE_UNAVAILABLE') {
+        const summary = task.failureSummary?.trim()
+        return {
+          label: '工作目录不可用',
+          tone: 'danger',
+          detail: summary ? `WORKSPACE_UNAVAILABLE: ${summary}` : WORKSPACE_UNAVAILABLE_ERROR_MESSAGE
+        }
+      }
       const detail = [task.failureCode, task.failureSummary].filter(Boolean).join(': ')
       return { label: '执行失败', tone: 'danger', ...(detail ? { detail } : {}) }
     }
@@ -852,21 +861,24 @@ export const useV2BotRuntimeStore = defineStore('v2-bot-runtime', () => {
     )
     if (prevState !== 'FAILED' && merged?.state === 'FAILED' && !chatStore.roomsById[payload.roomId]?.muted) {
       const room = chatStore.roomsById[payload.roomId]
+      const parentRoom = room?.parentRoomId ? chatStore.roomsById[room.parentRoomId] : undefined
+      const effectiveGroup = isGroupScopedRoom(room)
+      const effectiveDirect = isDirectScopedRoom(room)
       const contactsStore = useV2ContactsStore()
-      const member =
-        room?.roomType === 'GROUP'
-          ? (chatStore.membersByRoom[payload.roomId] ?? []).find((m) => m.userId === merged.targetBotId)
-          : null
-      const remark =
-        room?.roomType === 'GROUP'
-          ? null
-          : contactsStore.contactByUserId[merged.targetBotId]?.remark || readStoredRoomRemark(room?.previewJson)
+      const member = effectiveGroup
+        ? (chatStore.membersByRoom[payload.roomId] ?? []).find((m) => m.userId === merged.targetBotId)
+        : null
+      const remark = effectiveGroup
+        ? null
+        : contactsStore.contactByUserId[merged.targetBotId]?.remark ||
+          readStoredRoomRemark(room?.previewJson) ||
+          readStoredRoomRemark(parentRoom?.previewJson)
       const botName = resolveAccountLabel(merged.targetBotId, {
         member,
         remark,
         user: contactsStore.usersById[merged.targetBotId],
         botDisplayName: useV2BotAdminStore().bots.find((b) => b.botId === merged.targetBotId)?.displayName,
-        directRoomName: room?.roomType === 'DIRECT' ? room.name : null
+        directRoomName: effectiveDirect ? (parentRoom?.name ?? room?.name ?? null) : null
       })
       const title = formatBotTerminalTitle(room, botName)
       const summary = merged.failureSummary?.trim()
@@ -1432,9 +1444,11 @@ export const useV2BotRuntimeStore = defineStore('v2-bot-runtime', () => {
     const currentUserId = getCurrentAccountId() ?? ''
     const chatStore = useV2ChatStore()
     const roomSnapshot = chatStore.roomsById[roomId]
-    const peerUser = roomSnapshot?.peerUserId ? useV2ContactsStore().usersById[roomSnapshot.peerUserId] : null
+    const parentSnapshot = roomSnapshot?.parentRoomId ? chatStore.roomsById[roomSnapshot.parentRoomId] : undefined
+    const effectivePeerId = roomSnapshot?.peerUserId ?? parentSnapshot?.peerUserId ?? null
+    const peerUser = effectivePeerId ? useV2ContactsStore().usersById[effectivePeerId] : null
     const isDirectBot =
-      roomSnapshot?.roomType === 'DIRECT' && (isBotAccount(peerUser) || isBotAccount({ id: roomSnapshot.peerUserId }))
+      isDirectScopedRoom(roomSnapshot) && (isBotAccount(peerUser) || isBotAccount({ id: effectivePeerId }))
     const activeRunMsgIds = new Set(activeRuns.map((r) => r.messageId))
     const trackedRoomTasks = tasksByRoom.value[roomId]
     const trackedNonTerminalMsgIds = trackedRoomTasks

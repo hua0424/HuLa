@@ -24,7 +24,7 @@
           type="button"
           class="inline-flex items-center gap-4px px-8px py-4px rounded-8px border border-solid border-v2-border bg-v2-canvas text-12px text-v2-muted hover:text-v2-ink cursor-pointer shrink-0"
           data-testid="v2-chat-back"
-          aria-label="返回会话列表"
+          :aria-label="isCurrentTopic ? '返回主对话' : '返回会话列表'"
           @click="$emit('back')">
           <ArrowLeft :size="15" />
           <span>返回</span>
@@ -34,17 +34,23 @@
             <h2
               class="text-16px font-600 m-0 text-v2-ink truncate flex items-center gap-5px tracking-[-0.015em]"
               data-testid="v2-chat-title">
-              <Hash v-if="room?.roomType === 'GROUP'" :size="16" class="text-v2-muted shrink-0" />
+              <Hash v-if="isGroupScoped || isCurrentTopic" :size="16" class="text-v2-muted shrink-0" />
               <span class="truncate">{{ room ? room.displayName : '请选择一个会话' }}</span>
             </h2>
             <span
-              v-if="desktopLayout && headerMetaBadge"
+              v-if="desktopLayout && topicParentBadge"
+              class="hidden sm:inline-flex items-center text-12px text-v2-muted bg-v2-sidebar px-8px py-2px rounded-6px border border-solid border-v2-border shrink-0"
+              data-testid="v2-topic-parent-badge">
+              {{ topicParentBadge }}
+            </span>
+            <span
+              v-else-if="desktopLayout && headerMetaBadge"
               class="hidden sm:inline-flex items-center text-12px text-v2-muted bg-v2-sidebar px-8px py-2px rounded-6px border border-solid border-v2-border shrink-0">
               {{ headerMetaBadge }}
             </span>
           </div>
           <p
-            v-if="desktopLayout && room && (showMessageSeq || room.muted)"
+            v-if="desktopLayout && room && !isUnjoinedTopic && (showMessageSeq || room.muted)"
             class="text-11px text-v2-muted m-0 mt-2px font-v2-mono">
             <span v-if="showMessageSeq" data-testid="v2-chat-header-seq">
               已读 seq={{ room.readSeq }} / 最新 seq={{ room.roomLastSeq }}
@@ -52,6 +58,20 @@
             <span v-if="room.muted" :class="showMessageSeq ? 'ml-6px' : ''">
               {{ showMessageSeq ? '· 已免打扰' : '已免打扰' }}
             </span>
+          </p>
+          <p
+            v-else-if="!desktopLayout && room && isCurrentTopic"
+            class="text-11px text-v2-muted m-0 mt-1px truncate flex items-center gap-4px"
+            data-testid="v2-chat-header-meta">
+            <span v-if="parentRoom" class="truncate">{{ parentRoom.displayName }}</span>
+            <span v-if="parentRoom" aria-hidden="true">·</span>
+            <button
+              type="button"
+              class="border-0 bg-transparent p-0 text-11px text-v2-accent cursor-pointer shrink-0"
+              data-testid="v2-topic-return-main"
+              @click="$emit('return-to-parent')">
+              返回主对话
+            </button>
           </p>
           <p
             v-else-if="!desktopLayout && room && (headerMetaBadge || room.muted || showMessageSeq)"
@@ -76,6 +96,17 @@
 
       <div v-if="room" class="flex items-center gap-6px shrink-0">
         <button
+          v-if="desktopLayout && isCurrentTopic"
+          type="button"
+          class="inline-flex items-center gap-5px px-10px py-5px rounded-8px border border-solid border-v2-border bg-v2-canvas text-12px text-v2-ink hover:border-v2-accent hover:text-v2-accent cursor-pointer transition-colors"
+          data-testid="v2-topic-return-main"
+          aria-label="返回主对话"
+          @click="$emit('return-to-parent')">
+          <ArrowLeft :size="13" />
+          <span>返回主对话</span>
+        </button>
+        <button
+          v-if="!isUnjoinedTopic"
           type="button"
           class="w-32px h-32px rounded-8px border border-solid border-transparent bg-transparent text-v2-muted hover:bg-v2-sidebar hover:text-v2-ink flex items-center justify-center cursor-pointer transition-colors"
           data-testid="v2-chat-mark-read"
@@ -85,16 +116,24 @@
           <CheckCheck :size="16" />
         </button>
         <button
+          v-if="!desktopLayout"
           type="button"
           class="w-32px h-32px rounded-8px border border-solid border-transparent bg-transparent text-v2-muted hover:bg-v2-sidebar hover:text-v2-ink flex items-center justify-center cursor-pointer transition-colors"
           data-testid="v2-chat-settings-toggle"
           aria-label="打开或关闭会话设置"
-          :title="room.roomType === 'GROUP' ? '群聊设置' : '会话设置'"
+          :title="isGroupScoped ? '话题与群聊设置' : '话题与会话设置'"
           @click="$emit('toggle-settings')">
           <SlidersHorizontal :size="16" />
         </button>
       </div>
     </header>
+
+    <div
+      v-if="topicNotice"
+      class="px-16px py-8px bg-v2-ai-bg text-v2-ai-ink text-12px border-b border-solid border-v2-ai-border shrink-0"
+      data-testid="v2-topic-notice">
+      {{ topicNotice }}
+    </div>
 
     <div
       v-if="!room"
@@ -104,6 +143,34 @@
         <MessageSquare :size="20" />
       </div>
       <span>选择左侧会话开始对话</span>
+    </div>
+
+    <!-- 未加入群话题引导态（不暴露正文与输入框，免审核自助加入，对齐 Stitch 屏 17） -->
+    <div
+      v-else-if="isUnjoinedTopic && activeTopic"
+      class="flex-1 flex flex-col items-center justify-center gap-12px p-24px bg-v2-canvas text-center"
+      data-testid="v2-topic-unjoined-guide">
+      <div
+        class="w-48px h-48px rounded-12px bg-v2-active text-v2-accent border border-solid border-v2-ai-border flex items-center justify-center">
+        <Hash :size="22" />
+      </div>
+      <div class="text-18px font-600 text-v2-ink">{{ activeTopic.name }}</div>
+      <div class="text-14px text-v2-ink">加入后可查看话题内容并参与讨论</div>
+      <div class="text-12px text-v2-muted">免审核自助加入，默认拉取最近 7 天历史消息</div>
+      <div
+        v-if="joinTopicError"
+        class="px-12px py-7px rounded-8px bg-#fef2f2 border border-solid border-#fecaca text-12px text-v2-danger max-w-360px break-words"
+        data-testid="v2-topic-join-error">
+        {{ joinTopicError }}
+      </div>
+      <button
+        type="button"
+        class="mt-4px px-20px py-9px rounded-8px bg-v2-accent hover:bg-v2-accent-hover text-white border-0 text-13px font-600 cursor-pointer disabled:opacity-50 transition-colors"
+        data-testid="v2-topic-join-btn"
+        :disabled="joiningTopic"
+        @click="$emit('join-topic', activeTopic.topicId)">
+        {{ joiningTopic ? '加入中...' : '加入话题' }}
+      </button>
     </div>
 
     <template v-else>
@@ -591,7 +658,8 @@ import { copyTextToClipboard } from '@/core/clipboard'
 import { getV2CoreContext } from '@/core/context'
 import { formatOutboxError } from '@/core/errorMessages'
 import { deriveCurrentUserMuteState, formatMuteUntilLabel, resolveMyGroupRole } from '@/core/groupPermissions'
-import { isSeqAfterJoinBoundary, resolveQuotedMessagePreview } from '@/core/seq'
+import { isDirectScopedRoom, isGroupScopedRoom, isTopicRoom } from '@/core/roomScope'
+import { resolveQuotedMessagePreview } from '@/core/seq'
 import { describeRunPhase, type V2BotTaskEntry, type V2RoomBusyEntry, type V2RunProgressEntry } from '@/core/stores/bot'
 import type { V2InFlightUpload } from '@/core/stores/chat'
 import {
@@ -603,7 +671,8 @@ import {
   type RoomMemberDto,
   resolveRoomDisplayName,
   type V2RoomView,
-  type V2TimelineItem
+  type V2TimelineItem,
+  type V2TopicSummary
 } from '@/core/types'
 import type { PublicUser } from '@/platform/contracts/auth'
 import type { PickedFile } from '@/platform/contracts/file'
@@ -612,6 +681,11 @@ import type { NativeFileDropEvent } from '@/platform/contracts/window'
 const props = withDefaults(
   defineProps<{
     room: V2RoomView | null
+    parentRoom?: V2RoomView | null
+    activeTopic?: V2TopicSummary | null
+    joiningTopic?: boolean
+    joinTopicError?: string | null
+    topicNotice?: string | null
     timeline: V2TimelineItem[]
     hasMore: boolean
     loadingHistory: boolean
@@ -635,12 +709,19 @@ const props = withDefaults(
     nowMs?: number
   }>(),
   {
-    desktopLayout: true
+    desktopLayout: true,
+    parentRoom: null,
+    activeTopic: null,
+    joiningTopic: false,
+    joinTopicError: null,
+    topicNotice: null
   }
 )
 
 const emit = defineEmits<{
   (e: 'back'): void
+  (e: 'return-to-parent'): void
+  (e: 'join-topic', topicId: string): void
   (e: 'send', text: string, meta?: { inReplyTo?: string | null; mentions?: string[] }): void
   (
     e: 'send-composed',
@@ -686,14 +767,15 @@ const copiedKey = ref<string | null>(null)
 let copiedTimer: ReturnType<typeof setTimeout> | null = null
 
 const blockedSet = computed(() => new Set(props.blockedUserIds ?? []))
+const isCurrentTopic = computed(() => isTopicRoom(props.room))
+const isGroupScoped = computed(() => isGroupScopedRoom(props.room))
+const isDirectScoped = computed(() => isDirectScopedRoom(props.room))
+const isUnjoinedTopic = computed(() => Boolean(props.activeTopic && !props.activeTopic.joined))
 
 const visibleTimeline = computed<V2TimelineItem[]>(() => {
-  const joinAfterSeq = props.room?.joinAfterSeq
+  if (isUnjoinedTopic.value) return []
   return props.timeline.filter((item) => {
     if (blockedSet.value.size > 0 && blockedSet.value.has(item.senderId)) {
-      return false
-    }
-    if (item.seq && !isSeqAfterJoinBoundary(item.seq, joinAfterSeq)) {
       return false
     }
     return true
@@ -835,8 +917,16 @@ const isPositiveBotUser = (userId: string | null | undefined, user?: PublicUser 
 }
 
 const isDirectBotRoom = computed(() => {
-  if (!props.room || props.room.roomType !== 'DIRECT' || !props.room.peerUserId) return false
+  if (!props.room || !isDirectScoped.value || !props.room.peerUserId) return false
   return isPositiveBotUser(props.room.peerUserId, props.room.peerUser)
+})
+
+const topicParentBadge = computed<string | null>(() => {
+  if (!isCurrentTopic.value || !props.parentRoom) return null
+  if (props.parentRoom.roomType === 'GROUP') {
+    return `所属群：${props.parentRoom.displayName}`
+  }
+  return `私聊：${props.parentRoom.displayName}`
 })
 
 const myGroupRole = computed(() => resolveMyGroupRole(props.room, props.currentUserId, props.members))
@@ -861,7 +951,7 @@ const canUploadAttachment = computed(() => canShowAttachmentButtons.value && !cu
 
 const headerMetaBadge = computed<string | null>(() => {
   if (!props.room) return null
-  if (props.room.roomType === 'GROUP') {
+  if (isGroupScoped.value) {
     const memberList = props.members ?? []
     if (memberList.length === 0) return '群聊'
     const firstBot = memberList.find((m) => isPositiveBotUser(m.userId, m.user))
@@ -877,7 +967,10 @@ const headerMetaBadge = computed<string | null>(() => {
 
 const composerPlaceholder = computed(() => {
   if (!props.room) return '输入消息'
-  if (props.room.roomType === 'GROUP') {
+  if (isCurrentTopic.value) {
+    return `在 #${props.room.displayName} 中发送消息…`
+  }
+  if (isGroupScoped.value) {
     const groupBot = (props.members ?? []).find((m) => isPositiveBotUser(m.userId, m.user))
     if (groupBot && effectiveBotMode.value === 'ALL') {
       const botName = resolveRoomDisplayName(groupBot.nicknameInRoom, groupBot.user.displayName)
@@ -1065,7 +1158,7 @@ const handleContinueFollowup = (item: V2TimelineItem) => {
   if (isBotDirectOff.value || currentMuteState.value.blocked) return
   selectReplyTarget(item)
   if (
-    props.room?.roomType === 'GROUP' &&
+    isGroupScoped.value &&
     effectiveBotMode.value === 'ALL' &&
     item.senderId &&
     !blockedSet.value.has(item.senderId)
@@ -1080,7 +1173,6 @@ const formatQuotedMessage = (replyToId: string): string => {
     replyToMessageId: replyToId,
     visibleTimelineById: timelineByMessageId.value,
     blockedUserIds: blockedSet.value,
-    joinAfterSeq: props.room?.joinAfterSeq,
     resolveSenderLabel
   })
 }

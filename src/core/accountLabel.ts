@@ -1,6 +1,7 @@
+import { isGroupScopedRoom } from '@/core/roomScope'
 import { type RoomMemberDto, resolveRoomDisplayName } from '@/core/types'
 import type { PublicUser } from '@/platform/contracts/auth'
-import type { RoomType } from '@/platform/contracts/storage'
+import type { ParentRoomType, RoomType } from '@/platform/contracts/storage'
 
 export interface ResolveAccountLabelOptions {
   member?: Pick<RoomMemberDto, 'nicknameInRoom' | 'user'> | null
@@ -40,8 +41,11 @@ export function resolveAccountLabel(userId: string, opts: ResolveAccountLabelOpt
 }
 
 export function formatBotTerminalTitle(
-  room: { roomId: string; roomType: RoomType; name?: string | null } | null | undefined,
+  room:
+    | { roomId: string; roomType: RoomType; parentRoomType?: ParentRoomType | null; name?: string | null }
+    | null
+    | undefined,
   botLabel: string
 ): string {
-  return room?.roomType === 'GROUP' ? `${room.name || room.roomId} · ${botLabel}` : botLabel
+  return isGroupScopedRoom(room) ? `${room?.name || room?.roomId} · ${botLabel}` : botLabel
 }

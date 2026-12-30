@@ -822,14 +822,14 @@ describe('v2 #579 Redis history window (historyStartSeq) adaptation & local hist
     await chatStore.syncRooms()
     await chatStore.selectRoom(roomId)
 
-    // joinAfterSeq=9007199254740991 剔除 s91；[s94, s95] 区间仅隐藏 s94 (usr_bob_02)，s92/s93/s95 保持可见
-    expect(chatStore.activeTimeline.map((m) => m.seq)).toEqual([s92, s93, s95])
+    // #646 统一 7 天历史下不再按 joinAfterSeq 剔除本地缓存 s91；[s94, s95] 区间仅隐藏 s94 (usr_bob_02)，s91/s92/s93/s95 保持可见
+    expect(chatStore.activeTimeline.map((m) => m.seq)).toEqual([s91, s92, s93, s95])
     expect(chatStore.getEffectiveBlockedUserIds(roomId)).toEqual(['usr_bob_02'])
 
     // 向上翻页 beforeSeq=s94, historyStartSeq=s93 -> 精确覆盖 [s93, s93]，绝不因 Number 精度丢失误伤 s92
     phase = 'before94'
     await chatStore.loadRoomMessagesPage(roomId, { beforeSeq: s94, limit: 10 })
-    expect(chatStore.activeTimeline.map((m) => m.seq)).toEqual([s92, s95])
+    expect(chatStore.activeTimeline.map((m) => m.seq)).toEqual([s91, s92, s95])
     expect(chatStore.getEffectiveBlockedUserIds(roomId).sort()).toEqual(['usr_bob_02', 'usr_charlie_03'])
   })
 
@@ -923,16 +923,17 @@ describe('v2 #579 Redis history window (historyStartSeq) adaptation & local hist
     const persistedRoom = (await platform.storage.listRooms(epoch))[0]
     expect(persistedRoom.previewJson ?? '').not.toContain('STALE-OLD-PREVIEW-TEXT')
 
-    // 2) 绝不删除本地已保存消息（joinAfterSeq=1 之后的 2..4 完好保留），绝不误推断 usr_bob_02 被屏蔽；群聊不受 user_block 过滤 (#616)
+    // 2) 绝不删除本地已保存消息（#646 统一 7 天历史下 1..4 全部完好保留），绝不误推断 usr_bob_02 被屏蔽；群聊不受 user_block 过滤 (#616)
     const storedBeforeOpen = await platform.storage.listRoomMessages({ roomId, limit: 50 }, epoch)
-    expect(storedBeforeOpen.map((m) => m.seq)).toEqual(['2', '3', '4'])
+    expect(storedBeforeOpen.map((m) => m.seq)).toEqual(['1', '2', '3', '4'])
     expect(contactsStore.blockedUserIds).toEqual(['usr_charlie_03'])
     expect(chatStore.getEffectiveBlockedUserIds(roomId)).toEqual([])
 
-    // 3) 打开群聊后，仅按 joinAfterSeq=1 过滤展示本地记录（被拉黑的 usr_charlie_03 群消息保持可见）
+    // 3) 打开群聊后，展示完整本地记录（被拉黑的 usr_charlie_03 群消息保持可见）
     await chatStore.selectRoom(roomId)
-    expect(chatStore.activeTimeline.map((m) => m.seq)).toEqual(['2', '3', '4'])
+    expect(chatStore.activeTimeline.map((m) => m.seq)).toEqual(['1', '2', '3', '4'])
     expect(chatStore.activeTimeline.map((m) => m.text)).toEqual([
+      'before-join-1',
       'alice-visible-2',
       'charlie-blocked-3',
       'STALE-OLD-PREVIEW-TEXT'
@@ -1260,9 +1261,9 @@ describe('v2 #579 Redis history window (historyStartSeq) adaptation & local hist
     await chatStore.syncRooms()
     chatStore.activeRoomId = roomInvalid
 
-    // 测试所有非法 / 越界 historyStartSeq 值：0、负数、非数字、非字符串(number 12)、<= joinAfterSeq (10 / 9)、> upperBound (14)
-    // 均须等同显式 null：严禁钳位到 joinAfterSeq + 1、严禁崩溃、零隐藏消息/发送者
-    const badValues: unknown[] = ['0', '-1', 'abc', 12, '10', '9', '14']
+    // 测试所有非法 / 越界 historyStartSeq 值：0、负数、非数字、非字符串(number 12)、> upperBound (14)
+    // 均须等同显式 null：严禁崩溃、零隐藏消息/发送者
+    const badValues: unknown[] = ['0', '-1', 'abc', 12, '14']
     for (const bad of badValues) {
       invalidHistoryStartSeq = bad
       await chatStore.loadRoomMessagesPage(roomInvalid, { limit: 50 })
@@ -1270,7 +1271,7 @@ describe('v2 #579 Redis history window (historyStartSeq) adaptation & local hist
       expect(chatStore.getEffectiveBlockedUserIds(roomInvalid)).toEqual([])
     }
 
-    // upperBound <= joinAfterSeq（joinAfterSeq=18, roomLastSeq=18, beforeSeq=19 => min(18, 18)=18 <= 18）
+    // beforeSeq=19, roomLastSeq=18 => upperBound=18；本地消息在 seq=19 (高于 upperBound)
     // 无论服务端返回 null 还是错误字符串 historyStartSeq，均不得隐藏任何本地消息或发送者
     chatStore.activeRoomId = roomJoinBound
     chatStore.messagesByRoom[roomJoinBound] = [makeLocalMessage(roomJoinBound, 19, 'usr_bob_02', 'm19')]

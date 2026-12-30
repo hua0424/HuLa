@@ -22,6 +22,14 @@ pub struct V2KvMeta {
 pub struct V2RoomRecord {
     pub room_id: String,
     pub room_type: String,
+    #[serde(default)]
+    pub parent_room_id: Option<String>,
+    #[serde(default)]
+    pub parent_room_type: Option<String>,
+    #[serde(default)]
+    pub creator_id: Option<String>,
+    #[serde(default)]
+    pub last_mention_seq: Option<String>,
     pub name: String,
     pub avatar_url: Option<String>,
     pub peer_user_id: Option<String>,

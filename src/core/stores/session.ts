@@ -202,7 +202,12 @@ export const useV2SessionStore = defineStore('v2-session', () => {
 
     if (frame.type === 'rooms.changed') {
       const payload = frame.payload as RoomsChangedFramePayload
-      if (payload?.roomId || payload?.reason === 'USER_BLOCKED' || payload?.reason === 'USER_UNBLOCKED') {
+      if (
+        payload?.roomId ||
+        payload?.parentRoomId ||
+        payload?.reason === 'USER_BLOCKED' ||
+        payload?.reason === 'USER_UNBLOCKED'
+      ) {
         void useV2ChatStore().handleRoomsChanged(payload, epoch)
       }
       return

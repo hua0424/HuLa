@@ -2,7 +2,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { setBotTerminalSelectRoomHandler } from '@/core/botTerminalNotifier'
 import { getV2CoreContext } from '@/core/context'
-import { formatCancelBotTaskError, formatChatSendError } from '@/core/errorMessages'
+import { formatCancelBotTaskError, formatChatSendError, formatTopicError } from '@/core/errorMessages'
 import { useV2BotStore } from '@/core/stores/bot'
 import { useV2ChatStore } from '@/core/stores/chat'
 import { useV2ContactsStore } from '@/core/stores/contacts'
@@ -38,11 +38,14 @@ export function useV2Shell() {
   const cancellingKeys = ref<Record<string, boolean>>({})
   const creatingGroup = ref(false)
   const createGroupError = ref<string | null>(null)
+  const joiningTopic = ref(false)
+  const joinTopicError = ref<string | null>(null)
   const settingsOpen = ref(false)
   const quickSearchOpen = ref(false)
   const quotaWarning = ref<string | null>(null)
   const incomingToast = ref<string | null>(null)
   let incomingToastTimer: ReturnType<typeof setTimeout> | null = null
+  let topicNoticeTimer: ReturnType<typeof setTimeout> | null = null
   let cancelErrorTimer: ReturnType<typeof setTimeout> | null = null
   let unsubQuotaWarning: (() => void) | null = null
 
@@ -120,6 +123,8 @@ export function useV2Shell() {
       cancellingKeys.value = {}
       creatingGroup.value = false
       createGroupError.value = null
+      joiningTopic.value = false
+      joinTopicError.value = null
       settingsOpen.value = false
       quickSearchOpen.value = false
       quotaWarning.value = null
@@ -129,19 +134,42 @@ export function useV2Shell() {
   )
 
   watch(
-    () => chatStore.activeRoomId,
-    (nextId) => {
-      if (!nextId) {
+    () => [chatStore.activeRoomId, chatStore.isActiveTopicUnjoined] as const,
+    ([nextId, isUnjoined], prev) => {
+      joinTopicError.value = null
+      if (!nextId && !chatStore.activeParentRoomId) {
         settingsOpen.value = false
       }
-      botStore.startRoomTaskPolling(nextId)
+      botStore.startRoomTaskPolling(isUnjoined ? null : nextId)
+      const prevId = prev?.[0] ?? null
+      const wasUnjoined = prev?.[1] ?? false
+      if (nextId && !isUnjoined && wasUnjoined && prevId === nextId && sessionStore.isAuthenticated) {
+        void botStore.calibrateActiveRoomTasks()
+      }
     },
     { immediate: true }
   )
 
+  watch(
+    () => chatStore.topicNotice,
+    (nextNotice) => {
+      if (topicNoticeTimer !== null) {
+        clearTimeout(topicNoticeTimer)
+        topicNoticeTimer = null
+      }
+      if (!nextNotice) return
+      topicNoticeTimer = setTimeout(() => {
+        if (chatStore.topicNotice === nextNotice) {
+          chatStore.setTopicNotice(null)
+        }
+        topicNoticeTimer = null
+      }, 4500)
+    }
+  )
+
   const handleForegroundCalibrate = () => {
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
-    if (sessionStore.isAuthenticated && chatStore.activeRoomId) {
+    if (sessionStore.isAuthenticated && chatStore.activeRoomId && !chatStore.isActiveTopicUnjoined) {
       void botStore.calibrateActiveRoomTasks()
     }
   }
@@ -215,6 +243,10 @@ export function useV2Shell() {
       clearTimeout(incomingToastTimer)
       incomingToastTimer = null
     }
+    if (topicNoticeTimer !== null) {
+      clearTimeout(topicNoticeTimer)
+      topicNoticeTimer = null
+    }
     if (cancelErrorTimer !== null) {
       clearTimeout(cancelErrorTimer)
       cancelErrorTimer = null
@@ -225,12 +257,58 @@ export function useV2Shell() {
     const epoch = platform.sessionEpoch.current
     sendError.value = null
     cancelError.value = null
+    joinTopicError.value = null
     settingsOpen.value = false
     await chatStore.selectRoom(roomId)
     if (!platform.sessionEpoch.isCurrent(epoch) || chatStore.activeRoomId !== roomId) {
       return
     }
-    await chatStore.markRoomRead(roomId).catch(() => {})
+    if (!chatStore.isActiveTopicUnjoined) {
+      await chatStore.markRoomRead(roomId).catch(() => {})
+    }
+  }
+
+  const handleSelectTopic = async (topicId: string) => {
+    const parentId = chatStore.effectiveActiveParentRoomId
+    if (!parentId) return
+    const epoch = platform.sessionEpoch.current
+    sendError.value = null
+    cancelError.value = null
+    joinTopicError.value = null
+    await chatStore.selectTopic(parentId, topicId)
+    if (!platform.sessionEpoch.isCurrent(epoch) || chatStore.activeRoomId !== topicId) {
+      return
+    }
+    if (!chatStore.isActiveTopicUnjoined) {
+      await chatStore.markRoomRead(topicId).catch(() => {})
+    }
+  }
+
+  const handleReturnToParent = async () => {
+    const parentId = chatStore.effectiveActiveParentRoomId
+    if (!parentId) return
+    const epoch = platform.sessionEpoch.current
+    sendError.value = null
+    cancelError.value = null
+    joinTopicError.value = null
+    await chatStore.returnToParentRoom()
+    if (!platform.sessionEpoch.isCurrent(epoch) || chatStore.activeRoomId !== parentId) {
+      return
+    }
+    await chatStore.markRoomRead(parentId).catch(() => {})
+  }
+
+  const handleJoinTopic = async (topicId: string) => {
+    if (joiningTopic.value) return
+    joiningTopic.value = true
+    joinTopicError.value = null
+    try {
+      await chatStore.joinTopic(topicId)
+    } catch (error) {
+      joinTopicError.value = formatTopicError(error)
+    } finally {
+      joiningTopic.value = false
+    }
   }
 
   const handleQuickSelectRoom = async (roomId: string) => {
@@ -240,7 +318,11 @@ export function useV2Shell() {
 
   const handleMobileBack = () => {
     settingsOpen.value = false
-    chatStore.activeRoomId = null
+    if (chatStore.activeTopic) {
+      void handleReturnToParent()
+      return
+    }
+    chatStore.clearActiveSelection()
   }
 
   const handleStartDirect = async (peerUserId: string) => {
@@ -436,6 +518,11 @@ export function useV2Shell() {
 
   const chatPaneProps = computed(() => ({
     room: chatStore.activeRoom,
+    parentRoom: chatStore.activeParentRoom,
+    activeTopic: chatStore.activeTopic,
+    joiningTopic: joiningTopic.value,
+    joinTopicError: joinTopicError.value,
+    topicNotice: chatStore.topicNotice,
     timeline: chatStore.activeTimeline,
     hasMore: activeRoomHasMore.value,
     loadingHistory: activeRoomLoadingHistory.value,
@@ -464,6 +551,8 @@ export function useV2Shell() {
     'toggle-settings': () => {
       settingsOpen.value = !settingsOpen.value
     },
+    'return-to-parent': handleReturnToParent,
+    'join-topic': handleJoinTopic,
     retry: handleRetry,
     discard: handleDiscard,
     'load-earlier': handleLoadEarlier,
@@ -486,6 +575,8 @@ export function useV2Shell() {
     cancellingKeys,
     creatingGroup,
     createGroupError,
+    joiningTopic,
+    joinTopicError,
     settingsOpen,
     quickSearchOpen,
     quotaWarning,
@@ -504,6 +595,9 @@ export function useV2Shell() {
     chatPaneProps,
     chatPaneListeners,
     handleSelectRoom,
+    handleSelectTopic,
+    handleReturnToParent,
+    handleJoinTopic,
     handleQuickSelectRoom,
     handleMobileBack,
     handleStartDirect,

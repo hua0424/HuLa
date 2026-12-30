@@ -41,20 +41,23 @@
             :show-back="true"
             v-on="chatPaneListeners"
             @back="handleMobileBack" />
-          <V2RoomSettingsPanel
-            v-if="settingsOpen && chatStore.activeRoom"
+          <V2RoomRightRail
+            v-if="settingsOpen && chatStore.activeParentRoom"
             class="absolute inset-0 z-30"
-            :room="chatStore.activeRoom"
+            :parent-room="chatStore.activeParentRoom"
+            :active-topic="chatStore.activeTopic"
             :bot-mode="chatStore.botMode"
             :desktop-layout="false"
             @close="settingsOpen = false"
-            @left-room="settingsOpen = false" />
+            @left-room="handleMobileLeftRoom"
+            @select-main="handleMobileSelectMain"
+            @select-topic="handleMobileSelectTopic" />
         </template>
         <V2RoomList
           v-else-if="activeTab === 'chat'"
           :desktop-layout="false"
           :rooms="chatStore.sortedRooms"
-          :active-room-id="chatStore.activeRoomId"
+          :active-room-id="chatStore.effectiveActiveParentRoomId"
           :loading="chatStore.loadingRooms"
           :creating-group="creatingGroup"
           :create-group-error="createGroupError"
@@ -149,7 +152,7 @@
         v-if="quickSearchOpen"
         :desktop-layout="false"
         :rooms="chatStore.sortedRooms"
-        :active-room-id="chatStore.activeRoomId"
+        :active-room-id="chatStore.effectiveActiveParentRoomId"
         :bot-ids="ownedBotIds"
         @close="quickSearchOpen = false"
         @select-room="handleQuickSelectRoom"
@@ -169,7 +172,7 @@ import V2NotificationsPane from '@/components/V2NotificationsPane.vue'
 import V2ProfilePane from '@/components/V2ProfilePane.vue'
 import V2QuickSearchModal from '@/components/V2QuickSearchModal.vue'
 import V2RoomList, { type V2PinnedBotInfo } from '@/components/V2RoomList.vue'
-import V2RoomSettingsPanel from '@/components/V2RoomSettingsPanel.vue'
+import V2RoomRightRail from '@/components/V2RoomRightRail.vue'
 import { DEFAULT_V2_API_PATH, resolveV2Endpoints } from '@/config/deployment'
 import { resolveAvatarDisplayUrl } from '@/core/api'
 import { getV2CoreContext } from '@/core/context'
@@ -194,6 +197,8 @@ const {
   chatPaneProps,
   chatPaneListeners,
   handleSelectRoom,
+  handleSelectTopic,
+  handleReturnToParent,
   handleQuickSelectRoom,
   handleMobileBack,
   handleStartDirect,
@@ -225,10 +230,34 @@ watch(
   { flush: 'sync' }
 )
 
+const handleMobileSelectMain = async () => {
+  settingsOpen.value = false
+  await handleReturnToParent()
+}
+
+const handleMobileSelectTopic = async (topicId: string) => {
+  settingsOpen.value = false
+  await handleSelectTopic(topicId)
+}
+
+const handleMobileLeftRoom = () => {
+  settingsOpen.value = false
+  chatStore.clearActiveSelection()
+}
+
 useMobileBackEntry(
-  () => activeTab.value === 'chat' && Boolean(chatStore.activeRoomId),
+  () => activeTab.value === 'chat' && Boolean(chatStore.effectiveActiveParentRoomId),
   () => {
-    handleMobileBack()
+    settingsOpen.value = false
+    chatStore.clearActiveSelection()
+  }
+)
+
+useMobileBackEntry(
+  () => activeTab.value === 'chat' && Boolean(chatStore.activeTopic),
+  () => {
+    settingsOpen.value = false
+    void handleReturnToParent()
   }
 )
 

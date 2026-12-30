@@ -1,6 +1,6 @@
 <template>
   <div
-    class="w-full bg-v2-canvas text-v2-ink flex justify-center box-border overflow-hidden relative"
+    class="w-full bg-v2-canvas text-v2-ink flex box-border overflow-x-auto overflow-y-hidden relative"
     style="height: 100dvh"
     data-testid="v2-shell-page"
     :data-layout-mode="layoutMode"
@@ -12,8 +12,8 @@
       正在加载会话与本地记录...
     </div>
 
-    <!-- 桌面双轴布局（Crisp Daylight Slate：56px 浅灰左轨 + 268px 侧栏 + 1fr 白色画布） -->
-    <div v-else class="w-full h-full flex bg-v2-canvas overflow-hidden" data-testid="v2-desktop-shell">
+    <!-- 桌面固定四栏布局（最小宽 1040px + 横向滚动防挤压：56px 左轨 + 268px 会话栏 + 1fr 聊天画布 + 320px 常驻第 4 栏） -->
+    <div v-else class="w-full min-w-[1040px] h-full flex bg-v2-canvas overflow-hidden" data-testid="v2-desktop-shell">
       <nav
         class="w-56px box-border bg-v2-rail border-r border-solid border-v2-border flex flex-col items-center py-14px gap-8px shrink-0 select-none"
         aria-label="主导航">
@@ -140,7 +140,7 @@
         <V2NotificationsPane v-else class="flex-1 min-h-0" :desktop-layout="true" />
       </div>
 
-      <!-- 主聊天工作台（268px 侧栏 + 1fr 消息画布 + 按需 320px 右抽屉） -->
+      <!-- 主聊天工作台（268px 会话栏 + 1fr 消息画布 + 320px 常驻第 4 栏，无收起按钮） -->
       <template v-else>
         <aside
           class="w-268px box-border bg-v2-sidebar border-r border-solid border-v2-border h-full min-h-0 flex flex-col shrink-0">
@@ -165,7 +165,7 @@
           <V2RoomList
             :rooms="chatStore.sortedRooms"
             :mode="activeTab === 'groups' ? 'groups' : 'all'"
-            :active-room-id="chatStore.activeRoomId"
+            :active-room-id="chatStore.effectiveActiveParentRoomId"
             :loading="chatStore.loadingRooms"
             :creating-group="creatingGroup"
             :create-group-error="createGroupError"
@@ -185,12 +185,15 @@
           <div class="flex-1 min-w-0 h-full flex flex-col">
             <V2ChatPane v-bind="chatPaneProps" v-on="chatPaneListeners" />
           </div>
-          <V2RoomSettingsPanel
-            v-if="settingsOpen && chatStore.activeRoom"
-            :room="chatStore.activeRoom"
+          <V2RoomRightRail
+            v-if="chatStore.activeParentRoom"
+            :parent-room="chatStore.activeParentRoom"
+            :active-topic="chatStore.activeTopic"
             :bot-mode="chatStore.botMode"
-            @close="settingsOpen = false"
-            @left-room="settingsOpen = false" />
+            :desktop-layout="true"
+            @select-main="handleReturnToParent"
+            @select-topic="handleSelectTopic"
+            @left-room="chatStore.clearActiveSelection()" />
         </main>
       </template>
 
@@ -198,7 +201,7 @@
       <V2QuickSearchModal
         v-if="quickSearchOpen"
         :rooms="chatStore.sortedRooms"
-        :active-room-id="chatStore.activeRoomId"
+        :active-room-id="chatStore.effectiveActiveParentRoomId"
         :bot-ids="ownedBotIds"
         @close="quickSearchOpen = false"
         @select-room="handleQuickSelectRoom"
@@ -231,7 +234,7 @@ import V2NotificationsPane from '@/components/V2NotificationsPane.vue'
 import V2ProfilePane from '@/components/V2ProfilePane.vue'
 import V2QuickSearchModal from '@/components/V2QuickSearchModal.vue'
 import V2RoomList, { type V2PinnedBotInfo } from '@/components/V2RoomList.vue'
-import V2RoomSettingsPanel from '@/components/V2RoomSettingsPanel.vue'
+import V2RoomRightRail from '@/components/V2RoomRightRail.vue'
 import { DEFAULT_V2_API_PATH, resolveV2Endpoints } from '@/config/deployment'
 import { resolveAvatarDisplayUrl } from '@/core/api'
 import { getV2CoreContext } from '@/core/context'
@@ -248,7 +251,6 @@ const {
   initializing,
   creatingGroup,
   createGroupError,
-  settingsOpen,
   quickSearchOpen,
   quotaWarning,
   incomingToast,
@@ -256,6 +258,8 @@ const {
   chatPaneProps,
   chatPaneListeners,
   handleSelectRoom,
+  handleSelectTopic,
+  handleReturnToParent,
   handleQuickSelectRoom,
   handleStartDirect,
   handleCreateGroup,

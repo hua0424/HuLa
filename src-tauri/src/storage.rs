@@ -44,12 +44,17 @@ pub async fn upsert_rooms_db(
         tx.execute(Statement::from_sql_and_values(
             DbBackend::Sqlite,
             "INSERT INTO v2_rooms (
-                room_id, room_type, name, avatar_url, peer_user_id, owner_id,
+                room_id, room_type, parent_room_id, parent_room_type, creator_id, last_mention_seq,
+                name, avatar_url, peer_user_id, owner_id,
                 member_epoch, membership_version, join_after_seq, pinned, muted, room_last_seq,
                 server_unread_count, preview_json, updated_at
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(room_id) DO UPDATE SET
                 room_type = excluded.room_type,
+                parent_room_id = excluded.parent_room_id,
+                parent_room_type = excluded.parent_room_type,
+                creator_id = excluded.creator_id,
+                last_mention_seq = excluded.last_mention_seq,
                 name = excluded.name,
                 avatar_url = excluded.avatar_url,
                 peer_user_id = excluded.peer_user_id,
@@ -66,6 +71,10 @@ pub async fn upsert_rooms_db(
             vec![
                 Value::from(room.room_id.clone()),
                 Value::from(room.room_type.clone()),
+                Value::from(room.parent_room_id.clone()),
+                Value::from(room.parent_room_type.clone()),
+                Value::from(room.creator_id.clone()),
+                Value::from(room.last_mention_seq.clone()),
                 Value::from(room.name.clone()),
                 Value::from(room.avatar_url.clone()),
                 Value::from(room.peer_user_id.clone()),
@@ -91,7 +100,8 @@ pub async fn list_rooms_db(db: &DatabaseConnection) -> Result<Vec<V2RoomRecord>,
     let rows = db
         .query_all(Statement::from_string(
             DbBackend::Sqlite,
-            "SELECT room_id, room_type, name, avatar_url, peer_user_id, owner_id,
+            "SELECT room_id, room_type, parent_room_id, parent_room_type, creator_id, last_mention_seq,
+                    name, avatar_url, peer_user_id, owner_id,
                     member_epoch, membership_version, join_after_seq, pinned, muted, room_last_seq,
                     server_unread_count, preview_json, updated_at
              FROM v2_rooms
@@ -111,6 +121,10 @@ pub async fn list_rooms_db(db: &DatabaseConnection) -> Result<Vec<V2RoomRecord>,
         out.push(V2RoomRecord {
             room_id: row.try_get("", "room_id").map_err(|e| e.to_string())?,
             room_type: row.try_get("", "room_type").map_err(|e| e.to_string())?,
+            parent_room_id: row.try_get("", "parent_room_id").unwrap_or(None),
+            parent_room_type: row.try_get("", "parent_room_type").unwrap_or(None),
+            creator_id: row.try_get("", "creator_id").unwrap_or(None),
+            last_mention_seq: row.try_get("", "last_mention_seq").unwrap_or(None),
             name: row.try_get("", "name").map_err(|e| e.to_string())?,
             avatar_url: row.try_get("", "avatar_url").map_err(|e| e.to_string())?,
             peer_user_id: row.try_get("", "peer_user_id").map_err(|e| e.to_string())?,
@@ -1238,6 +1252,10 @@ mod tests {
         let mk_room = |id: &str, epoch: &str, join_after: Option<&str>| V2RoomRecord {
             room_id: id.into(),
             room_type: "GROUP".into(),
+            parent_room_id: None,
+            parent_room_type: None,
+            creator_id: None,
+            last_mention_seq: None,
             name: id.into(),
             avatar_url: None,
             peer_user_id: None,
@@ -1439,6 +1457,10 @@ mod tests {
             &[V2RoomRecord {
                 room_id: "r_rejoin".into(),
                 room_type: "GROUP".into(),
+                parent_room_id: None,
+                parent_room_type: None,
+                creator_id: None,
+                last_mention_seq: None,
                 name: "Rejoin Room".into(),
                 avatar_url: None,
                 peer_user_id: None,
@@ -1544,6 +1566,93 @@ mod tests {
         assert_eq!(positions[2].room_id, "r_gamma");
         assert_eq!(positions[2].read_seq, "7");
         assert_eq!(positions[2].member_epoch, "2");
+
+        db.close().await.unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn topic_room_fields_persist_and_roundtrip_via_v2_rooms_migration() {
+        let root =
+            std::env::temp_dir().join(format!("hula_v2_topic_room_{}", uuid::Uuid::new_v4()));
+        let dep = "http://localhost:8088/api/v2";
+        let paths = AccountPaths::from_data_root(&root, dep, "usr_topic").unwrap();
+        let db = open_and_verify_v2_db(&paths, dep, "usr_topic")
+            .await
+            .unwrap();
+
+        upsert_rooms_db(
+            &db,
+            &[
+                V2RoomRecord {
+                    room_id: "grp_parent_1".into(),
+                    room_type: "GROUP".into(),
+                    parent_room_id: None,
+                    parent_room_type: None,
+                    creator_id: None,
+                    last_mention_seq: None,
+                    name: "研发协作群".into(),
+                    avatar_url: None,
+                    peer_user_id: None,
+                    owner_id: Some("usr_owner".into()),
+                    member_epoch: "1".into(),
+                    membership_version: "1".into(),
+                    join_after_seq: Some("0".into()),
+                    pinned: false,
+                    muted: false,
+                    room_last_seq: "10".into(),
+                    server_unread_count: 0,
+                    preview_json: None,
+                    updated_at: "2026-12-30T10:00:00.000Z".into(),
+                },
+                V2RoomRecord {
+                    room_id: "top_child_1".into(),
+                    room_type: "TOPIC".into(),
+                    parent_room_id: Some("grp_parent_1".into()),
+                    parent_room_type: Some("GROUP".into()),
+                    creator_id: Some("usr_owner".into()),
+                    last_mention_seq: Some("42".into()),
+                    name: "架构联调·接口方案".into(),
+                    avatar_url: None,
+                    peer_user_id: None,
+                    owner_id: None,
+                    member_epoch: "1".into(),
+                    membership_version: "2".into(),
+                    join_after_seq: Some("0".into()),
+                    pinned: false,
+                    muted: false,
+                    room_last_seq: "42".into(),
+                    server_unread_count: 0,
+                    preview_json: None,
+                    updated_at: "2026-12-30T10:05:00.000Z".into(),
+                },
+            ],
+        )
+        .await
+        .unwrap();
+
+        let rooms = list_rooms_db(&db).await.unwrap();
+        assert_eq!(rooms.len(), 2);
+        let topic = rooms.iter().find(|r| r.room_id == "top_child_1").unwrap();
+        assert_eq!(topic.room_type, "TOPIC");
+        assert_eq!(topic.parent_room_id.as_deref(), Some("grp_parent_1"));
+        assert_eq!(topic.parent_room_type.as_deref(), Some("GROUP"));
+        assert_eq!(topic.creator_id.as_deref(), Some("usr_owner"));
+        assert_eq!(topic.last_mention_seq.as_deref(), Some("42"));
+
+        // 更新 last_mention_seq 与名称后再次读取验证 ON CONFLICT DO UPDATE
+        let mut updated_topic = topic.clone();
+        updated_topic.name = "接口方案终版".into();
+        updated_topic.last_mention_seq = Some("45".into());
+        upsert_rooms_db(&db, &[updated_topic]).await.unwrap();
+
+        let rooms_after = list_rooms_db(&db).await.unwrap();
+        let topic_after = rooms_after
+            .iter()
+            .find(|r| r.room_id == "top_child_1")
+            .unwrap();
+        assert_eq!(topic_after.name, "接口方案终版");
+        assert_eq!(topic_after.last_mention_seq.as_deref(), Some("45"));
 
         db.close().await.unwrap();
         let _ = std::fs::remove_dir_all(&root);

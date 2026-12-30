@@ -40,6 +40,30 @@ export const ROOM_MUTED_ERROR_MESSAGE = '当前已开启全员禁言，仅群主
 export const MEMBER_MUTED_ERROR_MESSAGE = '你已被管理员禁言，暂无法发言或上传文件 (403 MEMBER_MUTED)'
 export const BOT_MUTED_ERROR_MESSAGE = '该 Bot 已被禁言，暂不可触发 (403 BOT_MUTED)'
 export const GROUP_PERMISSION_DENIED_ERROR_MESSAGE = '当前群角色无权执行此操作 (403 GROUP_PERMISSION_DENIED)'
+export const TOPIC_NOT_FOUND_ERROR_MESSAGE = '该话题不存在或已被删除 (404 TOPIC_NOT_FOUND)'
+export const TOPIC_PERMISSION_DENIED_ERROR_MESSAGE = '无权执行此话题操作 (403 TOPIC_PERMISSION_DENIED)'
+export const WORKSPACE_UNAVAILABLE_ERROR_MESSAGE =
+  '自定义工作目录不可用，请检查宿主机目录是否存在且有读写权限 (WORKSPACE_UNAVAILABLE)'
+export const WORKSPACE_PATH_INVALID_ERROR_MESSAGE =
+  '工作目录路径格式无效，请填写合法的本机绝对路径（≤1024 字符且不含控制字符） (400 WORKSPACE_PATH_INVALID)'
+
+export function formatTopicErrorCode(code: string | null | undefined): string | null {
+  if (code === 'TOPIC_NOT_FOUND') return TOPIC_NOT_FOUND_ERROR_MESSAGE
+  if (code === 'TOPIC_PERMISSION_DENIED') return TOPIC_PERMISSION_DENIED_ERROR_MESSAGE
+  if (code === 'WORKSPACE_UNAVAILABLE') return WORKSPACE_UNAVAILABLE_ERROR_MESSAGE
+  if (code === 'WORKSPACE_PATH_INVALID') return WORKSPACE_PATH_INVALID_ERROR_MESSAGE
+  return null
+}
+
+export function formatTopicError(error: unknown): string {
+  if (error instanceof V2HttpError) {
+    const topicErr = formatTopicErrorCode(error.code)
+    if (topicErr) return topicErr
+    if (error.code === 'BOT_NOT_FOUND') return '该 Bot 已停用或已删除 (404 BOT_NOT_FOUND)'
+    return formatRoomSettingsError(error)
+  }
+  return error instanceof Error ? error.message : String(error)
+}
 
 export function formatGroupMuteOrPermissionError(code: string | null | undefined): string | null {
   if (code === 'ROOM_MUTED') return ROOM_MUTED_ERROR_MESSAGE
@@ -56,6 +80,10 @@ export function isNonRetryableGroupMuteErrorCode(code: string | null | undefined
 // === 1. 聊天消息发送与本地附件上传错误 ===
 
 export function formatChatSendError(error: unknown): string {
+  if (error instanceof V2HttpError) {
+    const topicErr = formatTopicErrorCode(error.code)
+    if (topicErr) return topicErr
+  }
   if (error instanceof V2HttpError && error.status === 403) {
     const groupMuteError = formatGroupMuteOrPermissionError(error.code)
     if (groupMuteError) return groupMuteError
@@ -86,6 +114,8 @@ export function formatCancelBotTaskError(error: unknown): string {
 // === 3. Outbox 失败条目错误码 ===
 
 export function formatOutboxError(errorCode: string | null): string {
+  const topicErr = formatTopicErrorCode(errorCode)
+  if (topicErr) return topicErr
   const groupMuteError = formatGroupMuteOrPermissionError(errorCode)
   if (groupMuteError) return groupMuteError
   if (errorCode === 'BOT_POLICY_DENIED' || errorCode === 'AICLAW_POLICY_DENIED') return BOT_POLICY_DENIED_FALLBACK
@@ -118,6 +148,8 @@ export function formatOutboxError(errorCode: string | null): string {
 
 export function formatRoomSettingsError(error: unknown): string {
   if (error instanceof V2HttpError) {
+    const topicErr = formatTopicErrorCode(error.code)
+    if (topicErr) return topicErr
     if (error.code === 'GROUP_OWNER_CANNOT_LEAVE') return '群主无法退出或移出自己（409 GROUP_OWNER_CANNOT_LEAVE）'
     if (error.code === 'MEMBER_EPOCH_STALE') return '成员代次已过期，已自动刷新会话状态'
     if (error.code === 'MEMBER_NOT_FOUND') return '该用户不是群成员（404 MEMBER_NOT_FOUND）'

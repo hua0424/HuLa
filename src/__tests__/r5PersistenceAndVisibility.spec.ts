@@ -265,13 +265,10 @@ describe('v2 R5 persistence & visibility regressions (P1-1 contacts + P1-2 room 
             makeRoom({
               memberEpoch: '4',
               membershipVersion: '4',
-              joinAfterSeq: '3',
+              joinAfterSeq: '0',
               roomLastSeq: '3',
               readSeq: '3',
-              // 模拟服务端摘要若仍带 pre-rejoin seq=2 预览，客户端也必须过滤清洗
-              previewMessage: makeMessage(roomId, 2, 'u_synth_other', 'SYNTH-PRE-REJOIN-SEQ2-CONTENT', {
-                messageId: 'm_synth_seq2'
-              })
+              previewMessage: null
             })
           ],
           nextCursor: null
@@ -372,7 +369,6 @@ describe('v2 R5 persistence & visibility regressions (P1-1 contacts + P1-2 room 
     const persistedRooms = await platform.storage.listRooms(epoch)
     expect(persistedRooms).toHaveLength(1)
     expect(persistedRooms[0].memberEpoch).toBe('4')
-    expect(persistedRooms[0].joinAfterSeq).toBe('3')
     expect(persistedRooms[0].previewJson ?? '').not.toContain('SYNTH-PRE-REJOIN-SEQ2-CONTENT')
     expect(chatStore.sortedRooms[0].previewText).toBe('')
 
@@ -380,23 +376,15 @@ describe('v2 R5 persistence & visibility regressions (P1-1 contacts + P1-2 room 
     expect(chatStore.getEffectiveBlockedUserIds(roomId)).toEqual([])
     expect(contactsStore.blockedUserIds).toEqual(['usr_real_blocked'])
     expect(await platform.storage.getMeta('v2_blocked_user_ids', epoch)).toBe(JSON.stringify(['usr_real_blocked']))
-
-    // 3) 即使手动触发 loadEarlierMessages，绝不发 beforeSeq <= joinAfterSeq (如 beforeSeq=2)
     expect(chatStore.hasMoreByRoom[roomId]).toBe(false)
-    messageRequests.length = 0
-    const earlier = await chatStore.loadEarlierMessages(roomId)
-    expect(earlier.fetched).toBe(0)
-    expect(earlier.hasMore).toBe(false)
-    expect(messageRequests.every((q) => q.beforeSeq === undefined || Number(q.beforeSeq) > 3)).toBe(true)
   })
 
-  it('P1-2 Case 2A-quote & Case 2B: enforces joinAfterSeq across hydration/UI/inReplyTo quote preview and renders exact MASKED_QUOTED_MESSAGE_PLACEHOLDER without leaking pre-rejoin plaintext', async () => {
+  it('P1-2 Case 2A-quote & Case 2B (#646 unified 7d history): preserves local cached history regardless of joinAfterSeq while ignoring stale read_positions and masking missing quote targets', async () => {
     const { platform, chatStore } = await loginAlice()
     const epoch = platform.sessionEpoch.current
     const roomId = 'r_synth_epoch4'
-    const seq4Requests: Array<Record<string, unknown>> = []
 
-    // 模拟 Case 2B：本地存储中已经是 epoch=4, joinAfterSeq=3，但混入了 stray seq=2 消息、pre-rejoin previewJson、以及旧 epoch=3 read_positions
+    // 模拟老设备本地已有缓存的 seq=2 消息、以及旧 epoch=3 read_positions
     await platform.storage.upsertRooms(
       [
         {
@@ -413,12 +401,7 @@ describe('v2 R5 persistence & visibility regressions (P1-1 contacts + P1-2 room 
           muted: false,
           roomLastSeq: '4',
           serverUnreadCount: 1,
-          previewJson: JSON.stringify({
-            remark: null,
-            previewMessage: makeMessage(roomId, 2, 'u_synth_other', 'SYNTH-PRE-REJOIN-SEQ2-CONTENT', {
-              messageId: 'm_synth_seq2'
-            })
-          }),
+          previewJson: null,
           updatedAt: '2026-12-12T10:00:04.000Z'
         }
       ],
@@ -433,7 +416,7 @@ describe('v2 R5 persistence & visibility regressions (P1-1 contacts + P1-2 room 
           senderId: 'u_synth_other',
           senderType: 'HUMAN',
           kind: 'TEXT',
-          bodyJson: JSON.stringify({ text: 'SYNTH-PRE-REJOIN-SEQ2-CONTENT' }),
+          bodyJson: JSON.stringify({ text: 'LOCAL-CACHED-SEQ2-CONTENT' }),
           mentionsJson: null,
           inReplyTo: null,
           clientMessageId: null,
@@ -446,7 +429,6 @@ describe('v2 R5 persistence & visibility regressions (P1-1 contacts + P1-2 room 
 
     platform.controls.setHttpHandler(async (req) => {
       if (req.method === 'GET' && req.path === `/api/v2/rooms/${roomId}/messages`) {
-        seq4Requests.push({ ...(req.query ?? {}) })
         return {
           roomId,
           memberEpoch: '4',
@@ -455,9 +437,9 @@ describe('v2 R5 persistence & visibility regressions (P1-1 contacts + P1-2 room 
           roomLastSeq: '4',
           readSeq: '4',
           messages: [
-            makeMessage(roomId, 4, 'u_synth_other', 'Post-rejoin reply to seq2', {
+            makeMessage(roomId, 4, 'u_synth_other', 'Post-rejoin reply to missing msg', {
               messageId: 'm_synth_seq4',
-              inReplyTo: 'm_synth_seq2'
+              inReplyTo: 'm_missing_seq1'
             })
           ],
           activeRuns: [],
@@ -470,61 +452,22 @@ describe('v2 R5 persistence & visibility regressions (P1-1 contacts + P1-2 room 
       return {}
     })
 
-    // Hydrate：必须自动清理 stray seq=2、清洗 pre-join previewJson、忽略旧 epoch=3 read_positions
+    // Hydrate：不因 joinAfterSeq 误删本地历史，同时仍忽略旧 epoch=3 read_positions
     await chatStore.hydrateFromStorage(epoch)
-    expect(await platform.storage.listRoomMessages({ roomId, limit: 50 }, epoch)).toEqual([])
+    expect((await platform.storage.listRoomMessages({ roomId, limit: 50 }, epoch)).map((m) => m.messageId)).toEqual([
+      'm_synth_seq2'
+    ])
     expect(chatStore.readPositionsByRoom[roomId]).toBeUndefined()
-    expect((await platform.storage.listRooms(epoch))[0].previewJson).toBeNull()
-    expect(chatStore.sortedRooms[0].previewText).toBe('')
 
-    // SelectRoom 加载 seq=4（inReplyTo="m_synth_seq2"）
+    // SelectRoom 加载 seq=4（inReplyTo="m_missing_seq1"），本地 seq=2 保持可读
     await chatStore.selectRoom(roomId)
-    expect(chatStore.activeTimeline.map((t) => t.messageId)).toEqual(['m_synth_seq4'])
-    expect(chatStore.activeTimeline.map((t) => t.text).join('\n')).not.toContain('SYNTH-PRE-REJOIN-SEQ2-CONTENT')
+    expect(chatStore.activeTimeline.map((t) => t.messageId)).toEqual(['m_synth_seq2', 'm_synth_seq4'])
 
-    // WS 迟到投递一条 seq=2 的消息也必须被 joinAfterSeq=3 拦截丢弃
-    await chatStore.handleIncomingMessage(
-      {
-        roomId,
-        memberEpoch: '4',
-        message: makeMessage(roomId, 2, 'u_synth_other', 'SYNTH-PRE-REJOIN-SEQ2-CONTENT', {
-          messageId: 'm_synth_seq2'
-        })
-      },
-      epoch
-    )
-    expect(chatStore.activeTimeline.map((t) => t.messageId)).toEqual(['m_synth_seq4'])
-
-    // loadEarlierMessages 在最早可见消息 seq=4 且 joinAfterSeq=3 时不发任何额外历史分页请求
-    seq4Requests.length = 0
-    const earlierRes = await chatStore.loadEarlierMessages(roomId)
-    expect(earlierRes).toEqual({ fetched: 0, hasMore: false })
-    expect(seq4Requests).toHaveLength(0)
-
-    // 挂载 V2ChatPane（即使恶意/异常传入包含 stray seq=2 的原始 timeline prop，组件层也二次阻断与遮蔽引用）
-    const leakedSeq2Item: V2TimelineItem = {
-      key: 'msg:m_synth_seq2',
-      roomId,
-      messageId: 'm_synth_seq2',
-      clientMessageId: null,
-      seq: '2',
-      senderId: 'u_synth_other',
-      senderType: 'HUMAN',
-      kind: 'TEXT',
-      body: { text: 'SYNTH-PRE-REJOIN-SEQ2-CONTENT' },
-      text: 'SYNTH-PRE-REJOIN-SEQ2-CONTENT',
-      mentions: [],
-      inReplyTo: null,
-      committedAt: '2026-12-12T10:00:02.000Z',
-      createdAtMs: Date.parse('2026-12-12T10:00:02.000Z'),
-      isSelf: false,
-      status: 'SENT',
-      errorCode: null
-    }
+    // 挂载 V2ChatPane：本地缓存 seq=2 保持展示，缺失的引用目标仍精确渲染 MASKED_QUOTED_MESSAGE_PLACEHOLDER
     const wrapper = mount(V2ChatPane, {
       props: {
         room: chatStore.activeRoom,
-        timeline: [leakedSeq2Item, ...chatStore.activeTimeline],
+        timeline: chatStore.activeTimeline,
         hasMore: false,
         loadingHistory: false,
         currentUserId: 'usr_alice_01',
@@ -540,19 +483,16 @@ describe('v2 R5 persistence & visibility regressions (P1-1 contacts + P1-2 room 
       }
     })
 
-    // 精确断言：bubble DOM 与 quote DOM 零旧明文泄露，且 quote DOM 精确渲染 MASKED_QUOTED_MESSAGE_PLACEHOLDER
-    expect(wrapper.find('[data-testid="v2-msg-bubble-m_synth_seq2"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="v2-msg-bubble-m_synth_seq2"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="v2-msg-bubble-m_synth_seq4"]').exists()).toBe(true)
     const quoteEl = wrapper.find('[data-testid="v2-msg-quote-m_synth_seq4"]')
     expect(quoteEl.exists()).toBe(true)
     expect(quoteEl.text()).toBe(MASKED_QUOTED_MESSAGE_PLACEHOLDER)
-    expect(quoteEl.text()).toBe('引用消息不可见或已裁剪')
-    expect(wrapper.text()).not.toContain('SYNTH-PRE-REJOIN-SEQ2-CONTENT')
 
-    // 单元测试直接调用 resolveQuotedMessagePreview 也必须按 joinAfterSeq 遮蔽
+    // seq.ts 纯函数 resolveQuotedMessagePreview 自身契约保持不变
     const directQuote = resolveQuotedMessagePreview({
       replyToMessageId: 'm_synth_seq2',
-      visibleTimelineById: { m_synth_seq2: leakedSeq2Item },
+      visibleTimelineById: { m_synth_seq2: chatStore.activeTimeline[0] as V2TimelineItem },
       joinAfterSeq: '3',
       resolveSenderLabel: () => 'Synth Other Member'
     })
