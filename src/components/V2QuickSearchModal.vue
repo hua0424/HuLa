@@ -1,16 +1,40 @@
 <template>
   <div
-    class="fixed inset-0 z-50 bg-[rgba(15,23,42,0.20)] flex items-start justify-center pt-72px px-16px box-border"
+    :class="
+      desktopLayout
+        ? 'fixed inset-0 z-50 bg-[rgba(15,23,42,0.20)] flex items-start justify-center pt-72px px-16px box-border'
+        : 'fixed inset-0 z-50 w-full h-100dvh bg-v2-canvas flex flex-col box-border overflow-hidden'
+    "
+    :style="
+      !desktopLayout
+        ? { paddingTop: 'env(safe-area-inset-top)', paddingBottom: 'env(safe-area-inset-bottom)' }
+        : undefined
+    "
     data-testid="v2-quick-search-backdrop"
-    @click.self="$emit('close')">
+    @click.self="desktopLayout ? $emit('close') : undefined">
     <section
-      class="w-full max-w-560px rounded-14px bg-v2-canvas border border-solid border-v2-border shadow-[0_12px_32px_rgba(15,23,42,0.08)] overflow-hidden flex flex-col max-h-[76vh]"
+      :class="
+        desktopLayout
+          ? 'w-full max-w-560px rounded-14px bg-v2-canvas border border-solid border-v2-border shadow-[0_12px_32px_rgba(15,23,42,0.08)] overflow-hidden flex flex-col max-h-[76vh]'
+          : 'w-full flex-1 min-h-0 bg-v2-canvas flex flex-col overflow-hidden'
+      "
       role="dialog"
       aria-modal="true"
       aria-label="快捷搜索"
       data-testid="v2-quick-search-modal">
       <!-- 顶部搜索输入栏 -->
-      <div class="px-16px py-12px border-b border-solid border-v2-border flex items-center gap-10px shrink-0">
+      <div
+        class="border-b border-solid border-v2-border flex items-center shrink-0"
+        :class="desktopLayout ? 'px-16px py-12px gap-10px' : 'px-12px py-10px gap-8px'">
+        <button
+          v-if="!desktopLayout"
+          type="button"
+          class="inline-flex items-center justify-center w-34px h-34px rounded-8px border border-solid border-v2-border bg-v2-canvas text-v2-muted hover:text-v2-ink cursor-pointer shrink-0"
+          data-testid="v2-quick-search-close"
+          aria-label="关闭搜索弹窗"
+          @click="$emit('close')">
+          <ArrowLeft :size="16" />
+        </button>
         <Search :size="17" class="text-v2-muted shrink-0" />
         <input
           ref="inputRef"
@@ -31,6 +55,7 @@
           {{ searchingRemote ? '搜索中...' : '搜用户' }}
         </button>
         <button
+          v-if="desktopLayout"
           type="button"
           class="w-28px h-28px rounded-6px border-0 bg-transparent text-v2-muted hover:bg-v2-sidebar hover:text-v2-ink flex items-center justify-center cursor-pointer shrink-0"
           data-testid="v2-quick-search-close"
@@ -39,6 +64,7 @@
           <X :size="16" />
         </button>
         <kbd
+          v-if="desktopLayout"
           class="px-6px py-2px rounded-6px border border-solid border-v2-border bg-v2-sidebar font-v2-mono text-11px text-v2-muted shrink-0">
           Esc
         </kbd>
@@ -46,12 +72,13 @@
 
       <!-- 分类过滤条 -->
       <div
-        class="px-16px py-8px border-b border-solid border-v2-border flex items-center gap-6px shrink-0 bg-v2-canvas">
+        class="py-8px border-b border-solid border-v2-border flex items-center gap-6px shrink-0 bg-v2-canvas overflow-x-auto whitespace-nowrap"
+        :class="desktopLayout ? 'px-16px' : 'px-12px'">
         <button
           v-for="tab in scopeTabs"
           :key="tab.value"
           type="button"
-          class="px-10px py-4px rounded-6px border-0 text-12px cursor-pointer transition-colors"
+          class="px-10px py-4px rounded-6px border-0 text-12px cursor-pointer transition-colors shrink-0"
           :class="
             scope === tab.value
               ? 'bg-v2-active text-v2-ai-ink font-600'
@@ -230,8 +257,9 @@
         </div>
       </div>
 
-      <!-- 底部精简提示条 -->
+      <!-- 底部精简提示条（桌面端专属） -->
       <footer
+        v-if="desktopLayout"
         class="px-16px py-9px border-t border-solid border-v2-border bg-v2-sidebar flex items-center justify-between text-11px text-v2-muted shrink-0">
         <span>按 Enter 远程搜索用户 · Esc 关闭</span>
         <span>支持精确账号 ID 搜索添加好友</span>
@@ -241,7 +269,7 @@
 </template>
 
 <script setup lang="ts">
-import { Bot, CornerDownLeft, Hash, Plus, Search, X } from 'lucide-vue-next'
+import { ArrowLeft, Bot, CornerDownLeft, Hash, Plus, Search, X } from 'lucide-vue-next'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useV2BotStore } from '@/core/stores/bot'
 import { useV2ContactsStore } from '@/core/stores/contacts'
@@ -251,11 +279,17 @@ import { V2HttpError } from '@/platform/contracts/http'
 
 type SearchScope = 'all' | 'users' | 'rooms' | 'bots'
 
-const props = defineProps<{
-  rooms: V2RoomView[]
-  activeRoomId: string | null
-  botIds?: string[]
-}>()
+const props = withDefaults(
+  defineProps<{
+    rooms: V2RoomView[]
+    activeRoomId: string | null
+    botIds?: string[]
+    desktopLayout?: boolean
+  }>(),
+  {
+    desktopLayout: true
+  }
+)
 
 const emit = defineEmits<{
   (e: 'close'): void

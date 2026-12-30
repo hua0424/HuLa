@@ -65,7 +65,8 @@
           @toggle-pin="handleTogglePin"
           @toggle-mute="handleToggleMute"
           @create-group="handleCreateGroup"
-          @start-bot-direct="handleStartDirect" />
+          @start-bot-direct="handleStartDirect"
+          @open-quick-search="quickSearchOpen = true" />
         <V2ContactsPane v-else-if="activeTab === 'contacts'" @start-direct="handleStartDirect" />
         <V2NotificationsPane v-else-if="activeTab === 'notifications'" />
         <div
@@ -143,6 +144,16 @@
           <span>我</span>
         </button>
       </nav>
+
+      <V2QuickSearchModal
+        v-if="quickSearchOpen"
+        :desktop-layout="false"
+        :rooms="chatStore.sortedRooms"
+        :active-room-id="chatStore.activeRoomId"
+        :bot-ids="ownedBotIds"
+        @close="quickSearchOpen = false"
+        @select-room="handleQuickSelectRoom"
+        @start-direct="handleStartDirect" />
     </div>
   </div>
 </template>
@@ -150,11 +161,13 @@
 <script setup lang="ts">
 import { Bell, Bot, MessageSquare, Settings, Users } from 'lucide-vue-next'
 import { computed, watch } from 'vue'
+import { provideMobileBackStack, useMobileBackEntry } from '@/components/useMobileBackStack'
 import V2BotManagementPanel from '@/components/V2BotManagementPanel.vue'
 import V2ChatPane from '@/components/V2ChatPane.vue'
 import V2ContactsPane from '@/components/V2ContactsPane.vue'
 import V2NotificationsPane from '@/components/V2NotificationsPane.vue'
 import V2ProfilePane from '@/components/V2ProfilePane.vue'
+import V2QuickSearchModal from '@/components/V2QuickSearchModal.vue'
 import V2RoomList, { type V2PinnedBotInfo } from '@/components/V2RoomList.vue'
 import V2RoomSettingsPanel from '@/components/V2RoomSettingsPanel.vue'
 import { DEFAULT_V2_API_PATH, resolveV2Endpoints } from '@/config/deployment'
@@ -174,12 +187,14 @@ const {
   creatingGroup,
   createGroupError,
   settingsOpen,
+  quickSearchOpen,
   quotaWarning,
   incomingToast,
   ownedBotIds,
   chatPaneProps,
   chatPaneListeners,
   handleSelectRoom,
+  handleQuickSelectRoom,
   handleMobileBack,
   handleStartDirect,
   handleCreateGroup,
@@ -190,6 +205,46 @@ const {
 } = useV2Shell()
 
 const botStore = useV2BotStore()
+const backStack = provideMobileBackStack()
+
+watch(
+  () => sessionStore.sessionEpoch,
+  () => {
+    backStack.reset()
+  },
+  { flush: 'sync' }
+)
+
+watch(
+  () => sessionStore.status,
+  (nextStatus) => {
+    if (nextStatus === 'unauthenticated') {
+      backStack.dispose()
+    }
+  },
+  { flush: 'sync' }
+)
+
+useMobileBackEntry(
+  () => activeTab.value === 'chat' && Boolean(chatStore.activeRoomId),
+  () => {
+    handleMobileBack()
+  }
+)
+
+useMobileBackEntry(
+  () => settingsOpen.value,
+  () => {
+    settingsOpen.value = false
+  }
+)
+
+useMobileBackEntry(
+  () => quickSearchOpen.value,
+  () => {
+    quickSearchOpen.value = false
+  }
+)
 
 watch(
   settingsOpen,
