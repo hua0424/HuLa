@@ -29,7 +29,6 @@
     "notification:allow-delete-channel",
     "notification:allow-create-channel",
     "notification:allow-permission-state",
-    "safe-area-insets:default",
     "dialog:default",
     "dialog:allow-open",
     "opener:default",
@@ -84,12 +83,6 @@
           "path": "**"
         }
       ]
-    },
-    {
-      "identifier": "hula:default",
-      "scope": {
-        "allow": ["*"]
-      }
     }
   ]
 }

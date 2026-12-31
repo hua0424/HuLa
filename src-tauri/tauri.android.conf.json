@@ -57,9 +57,6 @@
     "statusBar": {
       "backgroundColor": "transparent",
       "style": "light"
-    },
-    "safeAreaInsets": {
-      "enabled": true
     }
   }
 }

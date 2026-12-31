@@ -1,7 +1,7 @@
 <template>
   <main
     class="w-full bg-v2-sidebar text-v2-ink flex flex-col justify-between box-border"
-    style="min-height: 100dvh"
+    style="min-height: var(--v2-viewport-height, 100dvh)"
     data-testid="v2-auth-page">
     <!-- 顶栏品牌标识 -->
     <header

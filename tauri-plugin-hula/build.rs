@@ -1,8 +1,7 @@
-const COMMANDS: &[&str] = &["ping"];
+const COMMANDS: &[&str] = &["pick_images", "open_local_file"];
 
 fn main() {
     tauri_plugin::Builder::new(COMMANDS)
-        .android_path("android")
         .ios_path("ios")
         .build();
 }

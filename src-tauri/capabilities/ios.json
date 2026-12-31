@@ -1,0 +1,10 @@
+{
+  "identifier": "ios-capability",
+  "description": "iOS-only native file bridge capability",
+  "platforms": ["iOS"],
+  "windows": ["*"],
+  "permissions": [
+    "hula:allow-pick-images",
+    "hula:allow-open-local-file"
+  ]
+}

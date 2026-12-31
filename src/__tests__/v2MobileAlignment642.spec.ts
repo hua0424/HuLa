@@ -912,7 +912,7 @@ describe('v2 #642 mobile alignment P2: back-stack navigation, unified search & r
         const backdrop = wrapper.get('[data-testid="v2-quick-search-backdrop"]')
         const modal = wrapper.get('[data-testid="v2-quick-search-modal"]')
         expect(backdrop.classes()).toEqual(
-          expect.arrayContaining(['fixed', 'inset-0', 'z-50', 'w-full', 'h-100dvh', 'bg-v2-canvas', 'flex', 'flex-col'])
+          expect.arrayContaining(['fixed', 'inset-0', 'z-50', 'w-full', 'bg-v2-canvas', 'flex', 'flex-col'])
         )
         expect(modal.classes()).not.toContain('max-w-560px')
         expect(modal.find('kbd').exists()).toBe(false)
@@ -920,6 +920,7 @@ describe('v2 #642 mobile alignment P2: back-stack navigation, unified search & r
 
         // Safe-area source contract (happy-dom strips env() from inline style)
         const quickSearchSrc = readFileSync(resolve(process.cwd(), 'src/components/V2QuickSearchModal.vue'), 'utf8')
+        expect(quickSearchSrc).toContain("height: 'var(--v2-viewport-height, 100dvh)'")
         expect(quickSearchSrc).toContain("paddingTop: 'env(safe-area-inset-top)'")
         expect(quickSearchSrc).toContain("paddingBottom: 'env(safe-area-inset-bottom)'")
 

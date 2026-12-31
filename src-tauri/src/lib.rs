@@ -21,8 +21,6 @@ pub mod scope;
 pub mod session;
 pub mod storage;
 pub mod utils;
-#[cfg(target_os = "ios")]
-mod webview_helper;
 pub mod ws;
 
 use crate::error::CommonError;
@@ -277,14 +275,6 @@ fn setup_mobile() {
         .init_plugin()
         .setup(move |app| {
             let app_handle = app.handle().clone();
-            #[cfg(target_os = "ios")]
-            {
-                if let Some(webview_window) = app_handle.get_webview_window("mobile-home") {
-                    webview_helper::initialize_keyboard_adjustment(&webview_window);
-                } else {
-                    tracing::warn!("Mobile home webview window not found during setup");
-                }
-            }
             common_setup(app_handle)?;
             splash::hide();
             tracing::info!("Mobile application setup completed successfully");

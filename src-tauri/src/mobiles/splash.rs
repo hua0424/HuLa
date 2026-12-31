@@ -1,19 +1,3 @@
-#[cfg(target_os = "ios")]
-mod platform {
-    unsafe extern "C" {
-        fn hula_show_splashscreen();
-        fn hula_hide_splashscreen();
-    }
-
-    pub fn show() {
-        unsafe { hula_show_splashscreen() };
-    }
-
-    pub fn hide() {
-        unsafe { hula_hide_splashscreen() };
-    }
-}
-
 #[cfg(target_os = "android")]
 mod platform {
     use jni::{JavaVM, objects::JObject};
@@ -51,8 +35,9 @@ mod platform {
     }
 }
 
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
+#[cfg(not(target_os = "android"))]
 mod platform {
+    // iOS 由原生 LaunchScreen.storyboard 接管，非 Android 端保持空实现
     pub fn show() {}
     pub fn hide() {}
 }

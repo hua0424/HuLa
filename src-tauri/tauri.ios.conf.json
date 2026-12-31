@@ -16,7 +16,7 @@
     ],
     "targets": "all",
     "iOS": {
-      "minimumSystemVersion": "13.0"
+      "minimumSystemVersion": "14.0"
     }
   },
   "app": {
@@ -30,7 +30,11 @@
       }
     ],
     "security": {
-      "csp": null
+      "csp": null,
+      "capabilities": [
+        "mobile-capability",
+        "ios-capability"
+      ]
     }
   }
 }

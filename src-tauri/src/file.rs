@@ -337,6 +337,51 @@ async fn read_bounded_response_text(
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
+/// 将上传输入路径（常规本地路径或 iOS `file://` percent-encoded URL）归一为本地 `PathBuf`。
+/// 仅守硬不变量：拒绝空串/纯空白、拒绝非 `file://` URI scheme、拒绝畸形 `file://` URL。
+pub(crate) fn resolve_local_input_path(raw: &str) -> Result<PathBuf, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("UPLOAD_INVALID_PATH: 本地文件路径不能为空".into());
+    }
+
+    // 检测 RFC 3986 URI scheme（长度 >= 2，避免把 Windows 盘符 `C:\...` 误判为 scheme）
+    if let Some(colon_idx) = trimmed.find(':') {
+        let prefix = &trimmed[..colon_idx];
+        let is_uri_scheme = prefix.len() >= 2
+            && !prefix.contains('/')
+            && !prefix.contains('\\')
+            && prefix
+                .as_bytes()
+                .first()
+                .is_some_and(|b| b.is_ascii_alphabetic())
+            && prefix
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'));
+
+        if is_uri_scheme {
+            if !prefix.eq_ignore_ascii_case("file") {
+                return Err(format!(
+                    "UPLOAD_INVALID_PATH: 不支持的路径协议 ({prefix}://)"
+                ));
+            }
+            let parsed = url::Url::parse(trimmed)
+                .map_err(|e| format!("UPLOAD_INVALID_PATH: 无效的 file:// URL: {e}"))?;
+            if parsed.scheme() != "file" {
+                return Err(format!(
+                    "UPLOAD_INVALID_PATH: 不支持的路径协议 ({}://)",
+                    parsed.scheme()
+                ));
+            }
+            return parsed
+                .to_file_path()
+                .map_err(|()| "UPLOAD_INVALID_PATH: 无法将 file:// URL 解析为本地路径".into());
+        }
+    }
+
+    Ok(PathBuf::from(trimmed))
+}
+
 pub async fn upload_multipart_core(
     manager: &Arc<V2SessionManager>,
     input: V2UploadMultipartInput,
@@ -355,7 +400,7 @@ pub async fn upload_multipart_core(
         return Err("TRANSFER_CANCELLED: 上传已取消".into());
     }
 
-    let path = PathBuf::from(&input.file_path);
+    let path = resolve_local_input_path(&input.file_path)?;
     let metadata = tokio::fs::metadata(&path)
         .await
         .map_err(|e| format!("读取本地文件失败 ({}): {e}", input.file_path))?;
@@ -586,7 +631,7 @@ pub async fn upload_presigned_put_core(
         return Err("TRANSFER_CANCELLED: 上传已取消".into());
     }
 
-    let path = PathBuf::from(&input.file_path);
+    let path = resolve_local_input_path(&input.file_path)?;
     let metadata = tokio::fs::metadata(&path)
         .await
         .map_err(|e| format!("读取本地文件失败 ({}): {e}", input.file_path))?;
@@ -2746,11 +2791,79 @@ mod tests {
 
         // 同源 302 第二跳严禁携带 Authorization / Cookie / X-CSRF-Token / X-Request-Id
         assert!(hop2.starts_with("GET /oss/obj?X-Amz-Signature=deadbeef HTTP/1.1"));
-        assert!(!hop2_lower.contains("authorization:"), "hop2 leaked Authorization: {hop2}");
-        assert!(!hop2_lower.contains("cookie:"), "hop2 leaked Cookie: {hop2}");
-        assert!(!hop2_lower.contains("x-csrf-token:"), "hop2 leaked X-CSRF-Token: {hop2}");
-        assert!(!hop2_lower.contains("x-request-id:"), "hop2 leaked X-Request-Id: {hop2}");
+        assert!(
+            !hop2_lower.contains("authorization:"),
+            "hop2 leaked Authorization: {hop2}"
+        );
+        assert!(
+            !hop2_lower.contains("cookie:"),
+            "hop2 leaked Cookie: {hop2}"
+        );
+        assert!(
+            !hop2_lower.contains("x-csrf-token:"),
+            "hop2 leaked X-CSRF-Token: {hop2}"
+        );
+        assert!(
+            !hop2_lower.contains("x-request-id:"),
+            "hop2 leaked X-Request-Id: {hop2}"
+        );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resolve_local_input_path_accepts_regular_and_decodes_file_url_and_rejects_invalid() {
+        // 1) 常规本地路径原样返回
+        assert_eq!(
+            resolve_local_input_path("/var/mobile/Containers/Data/photo.png").unwrap(),
+            PathBuf::from("/var/mobile/Containers/Data/photo.png")
+        );
+        assert_eq!(
+            resolve_local_input_path(r"C:\Users\alice\docs\report.pdf").unwrap(),
+            PathBuf::from(r"C:\Users\alice\docs\report.pdf")
+        );
+
+        // 2) file:// URL 自动解码 %20 空格与 UTF-8 中文 percent-encoding
+        #[cfg(windows)]
+        {
+            let decoded = resolve_local_input_path(
+                "file:///C:/Users/alice/my%20docs/%E6%B5%8B%E8%AF%95%20%E6%96%87%E4%BB%B6.txt",
+            )
+            .unwrap();
+            assert_eq!(
+                decoded,
+                PathBuf::from(r"C:\Users\alice\my docs\测试 文件.txt")
+            );
+        }
+        #[cfg(not(windows))]
+        {
+            let decoded = resolve_local_input_path(
+                "file:///var/mobile/my%20docs/%E6%B5%8B%E8%AF%95%20%E6%96%87%E4%BB%B6.txt",
+            )
+            .unwrap();
+            assert_eq!(decoded, PathBuf::from("/var/mobile/my docs/测试 文件.txt"));
+        }
+
+        // 3) 拒绝空字符串与纯空白
+        assert!(resolve_local_input_path("").is_err());
+        assert!(resolve_local_input_path("   \t\n  ").is_err());
+
+        // 4) 拒绝非 file:// 协议 scheme
+        for bad in [
+            "http://192.168.8.83/a.png",
+            "https://example.com/a.png",
+            "content://media/external/images/media/42",
+            "ftp://example.com/file.bin",
+            "data:image/png;base64,AAAA",
+        ] {
+            let err = resolve_local_input_path(bad).unwrap_err();
+            assert!(
+                err.contains("UPLOAD_INVALID_PATH"),
+                "expected UPLOAD_INVALID_PATH for {bad}, got: {err}"
+            );
+        }
+
+        // 5) 拒绝畸形 file:// URL
+        assert!(resolve_local_input_path("file://").is_err());
     }
 }

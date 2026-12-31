@@ -1,8 +1,8 @@
 name: hula
 options:
-  bundleIdPrefix: com.hula-app.app
+  bundleIdPrefix: com.hula.ios
   deploymentTarget:
-    iOS: 13.0
+    iOS: 14.0
 fileGroups: [../../src]
 configs:
   debug: debug
@@ -11,7 +11,7 @@ settingGroups:
   app:
     base:
       PRODUCT_NAME: HuLa
-      PRODUCT_BUNDLE_IDENTIFIER: com.hula-app.app
+      PRODUCT_BUNDLE_IDENTIFIER: com.hula.ios
 targetTemplates:
   app:
     type: application
@@ -43,15 +43,13 @@ targets:
         UIRequiredDeviceCapabilities: [arm64, metal]
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
-          - UIInterfaceOrientationLandscapeLeft
-          - UIInterfaceOrientationLandscapeRight
         UISupportedInterfaceOrientations~ipad:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
-        CFBundleShortVersionString: 2.6.10
-        CFBundleVersion: 2.6.10
+        CFBundleShortVersionString: 3.0.9
+        CFBundleVersion: 3.0.9
     entitlements:
       path: hula_iOS/hula_iOS.entitlements
     scheme:

@@ -2,7 +2,7 @@ import type { ClientType } from '@/platform/contracts/auth'
 import { getNativeOsType } from '@/platform/osProbe'
 
 export type LayoutMode = 'desktop' | 'mobile'
-export type RuntimePlatform = 'tauri-windows' | 'tauri-android' | 'web'
+export type RuntimePlatform = 'tauri-windows' | 'tauri-android' | 'tauri-ios' | 'web'
 
 export interface PlatformContext {
   readonly runtimePlatform: RuntimePlatform
@@ -11,6 +11,7 @@ export interface PlatformContext {
   readonly isNative: boolean
   readonly isWindows: boolean
   readonly isAndroid: boolean
+  readonly isIos: boolean
   readonly isWeb: boolean
 }
 
@@ -25,6 +26,8 @@ export function runtimePlatformToClientType(runtimePlatform: RuntimePlatform): C
       return 'WINDOWS'
     case 'tauri-android':
       return 'ANDROID'
+    case 'tauri-ios':
+      return 'IOS'
     case 'web':
       return 'H5'
   }
@@ -42,6 +45,7 @@ export function createPlatformContext(runtimePlatform: RuntimePlatform): Platfor
     isNative: runtimePlatform !== 'web',
     isWindows: runtimePlatform === 'tauri-windows',
     isAndroid: runtimePlatform === 'tauri-android',
+    isIos: runtimePlatform === 'tauri-ios',
     isWeb: runtimePlatform === 'web'
   })
 }
@@ -55,6 +59,7 @@ const defaultProbe: RuntimeProbe = {
  * 正交双轴判定（LayoutMode × RuntimePlatform）：
  * - 非 Tauri 一律为 web × mobile（宽屏浏览器也统一走移动布局，由 CSS 居中容器适配）
  * - Tauri + android -> tauri-android × mobile
+ * - Tauri + ios -> tauri-ios × mobile
  * - Tauri + windows（及其他桌面开发兜底） -> tauri-windows × desktop
  */
 export function resolvePlatformContext(probe: RuntimeProbe = defaultProbe): PlatformContext {
@@ -63,8 +68,11 @@ export function resolvePlatformContext(probe: RuntimeProbe = defaultProbe): Plat
   }
 
   const osType = probe.getOsType()?.toLowerCase()
-  if (osType === 'android' || osType === 'ios') {
+  if (osType === 'android') {
     return createPlatformContext('tauri-android')
+  }
+  if (osType === 'ios') {
+    return createPlatformContext('tauri-ios')
   }
   return createPlatformContext('tauri-windows')
 }

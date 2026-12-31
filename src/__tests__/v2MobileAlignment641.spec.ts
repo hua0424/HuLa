@@ -504,7 +504,9 @@ describe('v2 #641 mobile alignment P1: viewport safe-area, room settings shell &
       try {
         // 单点顶部安全区：仅落在 V2MobileShellView 根容器（happy-dom 会剥离 style 中的 env()，同步校验模板源码契约）
         const mobileShellSrc = readFileSync(resolve(process.cwd(), 'src/views/V2MobileShellView.vue'), 'utf8')
-        expect(mobileShellSrc).toContain('height: 100dvh; padding-top: env(safe-area-inset-top)')
+        expect(mobileShellSrc).toContain(
+          'height: var(--v2-viewport-height, 100dvh); padding-top: env(safe-area-inset-top)'
+        )
         expect(shellWrapper.find('[data-testid="v2-shell-page"]').exists()).toBe(true)
 
         await shellWrapper.get('[data-testid="v2-tab-profile"]').trigger('click')

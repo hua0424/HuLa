@@ -46,18 +46,3 @@ pub(crate) fn add_clang_runtime_search_path() {
         );
     }
 }
-
-pub(crate) fn compile_ios_splash() {
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("ios") {
-        return;
-    }
-
-    println!("cargo:rerun-if-changed=gen/apple/Sources/hula/SplashScreen.mm");
-    println!("cargo:rerun-if-changed=gen/apple/Sources/hula/BadgeBridge.mm");
-
-    cc::Build::new()
-        .file("gen/apple/Sources/hula/SplashScreen.mm")
-        .file("gen/apple/Sources/hula/BadgeBridge.mm")
-        .flag("-fobjc-arc")
-        .compile("hula_ios_helpers");
-}
