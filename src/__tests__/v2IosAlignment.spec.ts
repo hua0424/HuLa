@@ -275,8 +275,12 @@ describe('v2/ios alignment (#647 / ADR-0021)', () => {
     const root = process.cwd()
 
     // Guard 1: minimum iOS version >= 14.0 in tauri.ios.conf.json & project.yml, and no hardcoded A9KV47CC3V team ID
+    const baseConf = JSON.parse(readFileSync(resolve(root, 'src-tauri/tauri.conf.json'), 'utf8')) as {
+      app?: { security?: { capabilities?: string[] } }
+    }
     const iosConf = JSON.parse(readFileSync(resolve(root, 'src-tauri/tauri.ios.conf.json'), 'utf8')) as {
       bundle?: { iOS?: { minimumSystemVersion?: string } }
+      app?: { security?: { capabilities?: string[] } }
     }
     expect(Number.parseFloat(iosConf.bundle?.iOS?.minimumSystemVersion ?? '0')).toBeGreaterThanOrEqual(14)
     const projectYml = readFileSync(resolve(root, 'src-tauri/gen/apple/project.yml'), 'utf8')
@@ -293,23 +297,33 @@ describe('v2/ios alignment (#647 / ADR-0021)', () => {
       expect(readFileSync(resolve(root, plistRel), 'utf8')).not.toContain('UIBackgroundModes')
     }
 
-    // Guard 3 (approved Option 1 split): mobile.json keeps iOS+android without safe-area-insets/hula:default;
-    // ios.json targets iOS only with narrow hula:allow-pick-images & hula:allow-open-local-file
+    // Guard 3 (approved Option 1 split + effective iOS capability activation list):
+    // mobile.json keeps iOS+android without safe-area-insets/hula:default;
+    // ios.json targets iOS only with narrow hula:allow-pick-images & hula:allow-open-local-file;
+    // merged tauri.conf.json + tauri.ios.conf.json activates both mobile-capability & ios-capability on iOS
     const mobileCap = JSON.parse(readFileSync(resolve(root, 'src-tauri/capabilities/mobile.json'), 'utf8')) as {
+      identifier: string
       platforms: string[]
       permissions: Array<string | { identifier: string }>
     }
+    expect(mobileCap.identifier).toBe('mobile-capability')
     expect(mobileCap.platforms).toEqual(expect.arrayContaining(['iOS', 'android']))
     const mobilePermIds = mobileCap.permissions.map((p) => (typeof p === 'string' ? p : p.identifier))
     expect(mobilePermIds.some((id) => id.includes('safe-area-insets') || id === 'hula:default')).toBe(false)
 
     const iosCap = JSON.parse(readFileSync(resolve(root, 'src-tauri/capabilities/ios.json'), 'utf8')) as {
+      identifier: string
       platforms: string[]
       windows: string[]
       permissions: string[]
     }
+    expect(iosCap.identifier).toBe('ios-capability')
     expect(iosCap.platforms).toEqual(['iOS'])
     expect(iosCap.windows).toContain('*')
     expect(iosCap.permissions).toEqual(['hula:allow-pick-images', 'hula:allow-open-local-file'])
+
+    const effectiveIosCapabilities = iosConf.app?.security?.capabilities ?? baseConf.app?.security?.capabilities ?? []
+    expect(iosConf.app?.security?.capabilities).toEqual([mobileCap.identifier, iosCap.identifier])
+    expect(effectiveIosCapabilities).toEqual(['mobile-capability', 'ios-capability'])
   })
 })

@@ -30,7 +30,11 @@
       }
     ],
     "security": {
-      "csp": null
+      "csp": null,
+      "capabilities": [
+        "mobile-capability",
+        "ios-capability"
+      ]
     }
   }
 }
