@@ -344,7 +344,7 @@
             :class="
               desktopLayout
                 ? 'gap-12px px-12px py-8px -mx-12px'
-                : 'gap-8px px-6px py-6px -mx-6px select-none [-webkit-touch-callout:none]'
+                : 'v2-mobile-human-row gap-8px px-6px py-6px -mx-6px select-none [-webkit-touch-callout:none]'
             "
             @pointerdown="handleHumanRowPointerDown($event, item)"
             @pointermove="!desktopLayout ? messageLongPress.onPointerMove($event) : undefined"
@@ -1376,3 +1376,10 @@ watch(
   }
 )
 </script>
+
+<style scoped>
+.v2-mobile-human-row {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+}
+</style>

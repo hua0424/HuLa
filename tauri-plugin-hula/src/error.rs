@@ -6,9 +6,11 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub enum Error {
     #[error(transparent)]
     Io(#[from] std::io::Error),
-    #[cfg(mobile)]
+    #[cfg(target_os = "ios")]
     #[error(transparent)]
     PluginInvoke(#[from] tauri::plugin::mobile::PluginInvokeError),
+    #[error("tauri-plugin-hula is only supported on iOS")]
+    UnsupportedPlatform,
 }
 
 impl Serialize for Error {

@@ -2,16 +2,15 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>NSCameraUsageDescription</key>
-  <string>Request camera access for WebRTC</string>
-  <key>NSMicrophoneUsageDescription</key>
-  <string>Request microphone access for WebRTC</string>
-  <key>NSScreenCaptureUsageDescription</key>
-  <string>HuLa needs screen recording permission to enable screenshot functionality</string>
-  <key>NSAccessibilityUsageDescription</key>
-  <string>HuLa needs accessibility permission to capture screen content</string>
+  <key>NSAppTransportSecurity</key>
+  <dict>
+    <key>NSAllowsLocalNetworking</key>
+    <true/>
+  </dict>
   <key>NSLocalNetworkUsageDescription</key>
-  <string>HuLa needs local network access to reach your development server</string>
+  <string>HuLa 需要访问局域网以连接您配置的内部聊天服务</string>
+  <key>NSPhotoLibraryAddUsageDescription</key>
+  <string>HuLa 需要将聊天图片或附件保存到您的系统相册</string>
   <key>UISupportedInterfaceOrientations</key>
   <array>
     <string>UIInterfaceOrientationPortrait</string>

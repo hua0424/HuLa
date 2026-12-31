@@ -5,9 +5,9 @@ use tauri::{
 
 pub use models::*;
 
-#[cfg(desktop)]
+#[cfg(not(target_os = "ios"))]
 mod desktop;
-#[cfg(mobile)]
+#[cfg(target_os = "ios")]
 mod mobile;
 
 mod commands;
@@ -16,9 +16,9 @@ mod models;
 
 pub use error::{Error, Result};
 
-#[cfg(desktop)]
+#[cfg(not(target_os = "ios"))]
 use desktop::Hula;
-#[cfg(mobile)]
+#[cfg(target_os = "ios")]
 use mobile::Hula;
 
 /// Extensions to [`tauri::App`], [`tauri::AppHandle`] and [`tauri::Window`] to access the hula APIs.
@@ -32,14 +32,17 @@ impl<R: Runtime, T: Manager<R>> crate::HulaExt<R> for T {
     }
 }
 
-/// Initializes the plugin.
+/// Initializes the iOS-only native file bridge plugin.
 pub fn init<R: Runtime>() -> TauriPlugin<R> {
     Builder::new("hula")
-        .invoke_handler(tauri::generate_handler![commands::ping])
+        .invoke_handler(tauri::generate_handler![
+            commands::pick_images,
+            commands::open_local_file
+        ])
         .setup(|app, api| {
-            #[cfg(mobile)]
+            #[cfg(target_os = "ios")]
             let hula = mobile::init(app, api)?;
-            #[cfg(desktop)]
+            #[cfg(not(target_os = "ios"))]
             let hula = desktop::init(app, api)?;
             app.manage(hula);
             Ok(())

@@ -235,6 +235,26 @@ export function createTauriFilePort(options: CreateTauriFilePortOptions): FilePo
     requiresLocalCacheBeforeOpen: true,
 
     async pickFiles(pickOptions): Promise<PickedFile[]> {
+      if (options.runtime.isIos) {
+        if (pickOptions.accept === 'image') {
+          const res = await bridge.invoke<{ paths?: string[] }>('plugin:hula|pick_images', {
+            multiple: Boolean(pickOptions.multiple)
+          })
+          const rawPaths = Array.isArray(res?.paths) ? res.paths : []
+          if (rawPaths.length === 0) return []
+          return await inspectNativePaths(rawPaths, pickOptions.maxBytes)
+        }
+
+        // iOS 通用选文件绕开 tauri-plugin-dialog@2.4.2 kUTTagClassMIMEType bug，不传 filters
+        const selected = await openFileDialog({
+          multiple: Boolean(pickOptions.multiple),
+          directory: false
+        })
+        if (!selected) return []
+        const rawPaths = Array.isArray(selected) ? selected : [selected]
+        return await inspectNativePaths(rawPaths, pickOptions.maxBytes)
+      }
+
       const selected = await openFileDialog({
         multiple: Boolean(pickOptions.multiple),
         directory: false,
@@ -528,10 +548,24 @@ export function createTauriFilePort(options: CreateTauriFilePortOptions): FilePo
         throw createAbortError('打开已取消')
       }
       try {
-        await bridge.invoke<void>('v2_open_local_attachment', {
-          attachmentId,
-          sessionEpoch
-        })
+        if (options.runtime.isIos) {
+          const localPath = await bridge.invoke<string>('v2_resolve_local_attachment_path', {
+            attachmentId,
+            sessionEpoch
+          })
+          options.sessionEpoch.assertCurrent(sessionEpoch, 'tauriFile.openOrSaveAttachment.afterResolve')
+          if (signal?.aborted) {
+            throw createAbortError('打开已取消')
+          }
+          await bridge.invoke<void>('plugin:hula|open_local_file', {
+            path: localPath
+          })
+        } else {
+          await bridge.invoke<void>('v2_open_local_attachment', {
+            attachmentId,
+            sessionEpoch
+          })
+        }
         options.sessionEpoch.assertCurrent(sessionEpoch, 'tauriFile.openOrSaveAttachment.afterOpen')
         if (signal?.aborted) {
           throw createAbortError('打开已取消')

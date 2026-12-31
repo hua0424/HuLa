@@ -1,6 +1,6 @@
 import type { WindowNotice } from '@/platform/contracts/window'
 
-export type ClientType = 'WINDOWS' | 'ANDROID' | 'H5'
+export type ClientType = 'WINDOWS' | 'ANDROID' | 'IOS' | 'H5'
 
 export type AccountType = 'HUMAN' | 'BOT'
 

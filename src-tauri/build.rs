@@ -5,7 +5,6 @@ use std::{env, fs, io, path::PathBuf};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     ios_build_support::add_clang_runtime_search_path();
-    ios_build_support::compile_ios_splash();
     ensure_frontend_dist()?;
     tauri_build::build();
 

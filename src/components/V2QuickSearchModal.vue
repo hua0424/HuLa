@@ -3,11 +3,15 @@
     :class="
       desktopLayout
         ? 'fixed inset-0 z-50 bg-[rgba(15,23,42,0.20)] flex items-start justify-center pt-72px px-16px box-border'
-        : 'fixed inset-0 z-50 w-full h-100dvh bg-v2-canvas flex flex-col box-border overflow-hidden'
+        : 'fixed inset-0 z-50 w-full bg-v2-canvas flex flex-col box-border overflow-hidden'
     "
     :style="
       !desktopLayout
-        ? { paddingTop: 'env(safe-area-inset-top)', paddingBottom: 'env(safe-area-inset-bottom)' }
+        ? {
+            height: 'var(--v2-viewport-height, 100dvh)',
+            paddingTop: 'env(safe-area-inset-top)',
+            paddingBottom: 'env(safe-area-inset-bottom)'
+          }
         : undefined
     "
     data-testid="v2-quick-search-backdrop"

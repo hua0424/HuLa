@@ -4,30 +4,31 @@ use tauri::{
     AppHandle, Runtime,
 };
 
-use crate::models::*;
+use crate::models::{OpenLocalFileRequest, PickImagesRequest, PickImagesResponse};
 
-#[cfg(target_os = "ios")]
 tauri::ios_plugin_binding!(init_plugin_hula);
 
-// initializes the Kotlin or Swift plugin classes
 pub fn init<R: Runtime, C: DeserializeOwned>(
     _app: &AppHandle<R>,
     api: PluginApi<R, C>,
 ) -> crate::Result<Hula<R>> {
-    #[cfg(target_os = "android")]
-    let handle = api.register_android_plugin("com.plugin.hula", "ExamplePlugin")?;
-    #[cfg(target_os = "ios")]
     let handle = api.register_ios_plugin(init_plugin_hula)?;
     Ok(Hula(handle))
 }
 
-/// Access to the hula APIs.
+/// Access to the iOS-only hula native file bridge APIs.
 pub struct Hula<R: Runtime>(PluginHandle<R>);
 
 impl<R: Runtime> Hula<R> {
-    pub fn ping(&self, payload: PingRequest) -> crate::Result<PingResponse> {
+    pub fn pick_images(&self, payload: PickImagesRequest) -> crate::Result<PickImagesResponse> {
         self.0
-            .run_mobile_plugin("ping", payload)
+            .run_mobile_plugin("pickImages", payload)
+            .map_err(Into::into)
+    }
+
+    pub fn open_local_file(&self, payload: OpenLocalFileRequest) -> crate::Result<()> {
+        self.0
+            .run_mobile_plugin("openLocalFile", payload)
             .map_err(Into::into)
     }
 }

@@ -12,7 +12,7 @@ describe('v2/platform/runtime dual-axis detection', () => {
     resetPlatformContextForTest()
   })
 
-  it('maps three-platform matrix orthogonally (runtimePlatform x layoutMode x clientType)', () => {
+  it('maps four-platform matrix orthogonally (runtimePlatform x layoutMode x clientType)', () => {
     const win = resolvePlatformContext({ isTauri: () => true, getOsType: () => 'windows' })
     expect(win).toEqual({
       runtimePlatform: 'tauri-windows',
@@ -21,6 +21,7 @@ describe('v2/platform/runtime dual-axis detection', () => {
       isNative: true,
       isWindows: true,
       isAndroid: false,
+      isIos: false,
       isWeb: false
     })
 
@@ -32,6 +33,19 @@ describe('v2/platform/runtime dual-axis detection', () => {
       isNative: true,
       isWindows: false,
       isAndroid: true,
+      isIos: false,
+      isWeb: false
+    })
+
+    const ios = resolvePlatformContext({ isTauri: () => true, getOsType: () => 'ios' })
+    expect(ios).toEqual({
+      runtimePlatform: 'tauri-ios',
+      layoutMode: 'mobile',
+      clientType: 'IOS',
+      isNative: true,
+      isWindows: false,
+      isAndroid: false,
+      isIos: true,
       isWeb: false
     })
 
@@ -43,6 +57,7 @@ describe('v2/platform/runtime dual-axis detection', () => {
       isNative: false,
       isWindows: false,
       isAndroid: false,
+      isIos: false,
       isWeb: true
     })
   })
@@ -50,6 +65,13 @@ describe('v2/platform/runtime dual-axis detection', () => {
   it('freezes PlatformContext and supports test override injection', () => {
     const ctx = createPlatformContext('tauri-android')
     expect(Object.isFrozen(ctx)).toBe(true)
+
+    setPlatformContextOverride('tauri-ios')
+    expect(getPlatformContext().runtimePlatform).toBe('tauri-ios')
+    expect(getPlatformContext().layoutMode).toBe('mobile')
+    expect(getPlatformContext().clientType).toBe('IOS')
+    expect(getPlatformContext().isIos).toBe(true)
+    expect(getPlatformContext().isAndroid).toBe(false)
 
     setPlatformContextOverride('tauri-windows')
     expect(getPlatformContext().runtimePlatform).toBe('tauri-windows')

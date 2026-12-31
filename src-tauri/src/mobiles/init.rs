@@ -6,11 +6,9 @@ impl<R: Runtime> CustomInit for tauri::Builder<R> {
     fn init_plugin(self) -> Self {
         let builder = init_common_plugins(self);
 
-        // 移动端特有的插件
-        #[cfg(mobile)]
-        let builder = builder
-            .plugin(tauri_plugin_safe_area_insets::init())
-            .plugin(tauri_plugin_hula::init());
+        // iOS 专属原生文件桥接插件（Android/桌面端零挂载）
+        #[cfg(target_os = "ios")]
+        let builder = builder.plugin(tauri_plugin_hula::init());
 
         builder
     }

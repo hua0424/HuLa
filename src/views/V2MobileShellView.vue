@@ -1,7 +1,7 @@
 <template>
   <div
     class="w-full bg-v2-canvas text-v2-ink flex box-border overflow-hidden"
-    style="height: 100dvh; padding-top: env(safe-area-inset-top)"
+    style="height: var(--v2-viewport-height, 100dvh); padding-top: env(safe-area-inset-top)"
     data-testid="v2-shell-page"
     :data-layout-mode="layoutMode"
     :data-runtime-platform="runtimePlatform">

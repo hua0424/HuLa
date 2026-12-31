@@ -1,8 +1,10 @@
 import XCTest
-@testable import ExamplePlugin
+@testable import tauri_plugin_hula
 
-final class ExamplePluginTests: XCTestCase {
-    func testExample() throws {
-        let plugin = ExamplePlugin()
+@available(iOS 14, *)
+final class HulaPluginTests: XCTestCase {
+    func testPluginInit() throws {
+        let plugin = HulaPlugin()
+        XCTAssertNotNil(plugin)
     }
 }

@@ -649,8 +649,8 @@ onBeforeUnmount(() => {
 
   .v2-file-preview-panel {
     width: 100%;
-    height: 100dvh;
-    max-height: 100dvh;
+    height: var(--v2-viewport-height, 100dvh);
+    max-height: var(--v2-viewport-height, 100dvh);
     border-radius: 0;
     border: 0;
   }
