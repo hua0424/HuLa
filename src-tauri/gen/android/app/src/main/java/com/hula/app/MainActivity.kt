@@ -1,13 +1,16 @@
 ﻿package com.hula.app
 
 import android.Manifest
+import android.graphics.Color
 import android.os.Bundle
 import android.view.View
 import android.webkit.WebView
+import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import kotlin.math.roundToInt
 
 class MainActivity : TauriActivity() {
 
@@ -33,8 +36,8 @@ class MainActivity : TauriActivity() {
             android.util.Log.d("MainActivity", "hideStartupBackground called, splashHidden set to true")
             currentWebView?.let {
                 android.util.Log.d("MainActivity", "WebView reference found, setting background")
-                it.setBackgroundColor(0xFFFFFFFF.toInt())
-                window.setBackgroundDrawableResource(android.R.color.transparent)
+                it.setBackgroundColor(Color.WHITE)
+                window.decorView.setBackgroundColor(Color.WHITE)
                 android.util.Log.i("MainActivity", "✅ WebView background set to opaque white")
             } ?: android.util.Log.e("MainActivity", "❌ WebView reference not found")
         } else {
@@ -51,22 +54,33 @@ class MainActivity : TauriActivity() {
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+        )
         super.onCreate(savedInstanceState)
 
         val rootView: View = findViewById(android.R.id.content)
+        rootView.setBackgroundColor(Color.WHITE)
+        window.decorView.setBackgroundColor(Color.WHITE)
 
         ViewCompat.setOnApplyWindowInsetsListener(rootView) { v, insets ->
+            val systemBars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
             val imeVisible = insets.isVisible(WindowInsetsCompat.Type.ime())
-            val imeHeight = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+            val imeBottom = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+            val minBottomPx = (20f * resources.displayMetrics.density).roundToInt()
 
-            if (imeVisible) {
-                v.setPadding(0, 0, 0, imeHeight)
+            val bottomInset = if (imeVisible) {
+                maxOf(imeBottom, systemBars.bottom)
             } else {
-                v.setPadding(0, 0, 0, 0)
+                maxOf(systemBars.bottom, minBottomPx)
             }
 
-            insets
+            v.setPadding(systemBars.left, systemBars.top, systemBars.right, bottomInset)
+
+            WindowInsetsCompat.CONSUMED
         }
 
         requestPermissions()
