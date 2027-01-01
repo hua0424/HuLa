@@ -529,7 +529,7 @@ describe('v2 #595 runtime config seq gate & groups nav tab', () => {
     expect(chatWrapper.get('[data-testid="v2-msg-bubble-m_data"]').find('img').exists()).toBe(false)
     expect(chatWrapper.get('[data-testid="v2-msg-bubble-m_proto"]').find('img').exists()).toBe(false)
     expect(chatWrapper.get('[data-testid="v2-msg-bubble-m_ok"] img').attributes('src')).toBe(
-      'http://localhost:8088/api/v2/assets/avatars/bot-safe.png'
+      'http://huahome.top:18760/api/v2/assets/avatars/bot-safe.png'
     )
     chatWrapper.unmount()
 
@@ -542,7 +542,7 @@ describe('v2 #595 runtime config seq gate & groups nav tab', () => {
     const shellWrapper = mount(V2DesktopShellView, { global: { plugins: [router] } })
     await flushPromises()
     expect(shellWrapper.get('[data-testid="v2-pinned-bot-card"] img').attributes('src')).toBe(
-      'http://localhost:8088/api/v2/assets/avatars/bot-safe.png'
+      'http://huahome.top:18760/api/v2/assets/avatars/bot-safe.png'
     )
     shellWrapper.unmount()
   })
