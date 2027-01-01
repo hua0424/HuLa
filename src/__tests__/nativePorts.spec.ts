@@ -734,4 +734,207 @@ describe('v2/platform/native ports bridge', () => {
     expect(preview.url).toContain('pixel.png')
     expect(pluginOpenPathSpy).not.toHaveBeenCalled()
   })
+
+  it('tauriHttpPort rejects non-2xx, non-number status, invalid JSON, and safely handles empty/non-string bodyText', async () => {
+    const { bridge, invoke } = createFakeBridge()
+    const sessionEpoch = new SessionEpochController()
+    sessionEpoch.bump('login')
+
+    const http = createTauriHttpPort({
+      apiBaseUrl: 'http://huahome.top:18760/api/v2',
+      sessionEpoch,
+      bridge
+    })
+
+    // 1) 302 非 2xx 状态必须拒绝并携带真实 status 与 requestId
+    invoke.mockResolvedValueOnce({
+      status: 302,
+      requestId: 'req-302',
+      bodyText: ''
+    })
+    await expect(
+      http.request({ method: 'POST', path: '/api/v2/auth/login', requireAuth: false })
+    ).rejects.toMatchObject({
+      name: 'V2HttpError',
+      status: 302,
+      code: 'HTTP_302',
+      requestId: 'req-302'
+    })
+
+    // 2) 100 非 2xx 状态同样拒绝
+    invoke.mockResolvedValueOnce({
+      status: 100,
+      requestId: 'req-100',
+      bodyText: ''
+    })
+    await expect(http.request({ method: 'GET', path: '/api/v2/rooms', requireAuth: false })).rejects.toMatchObject({
+      name: 'V2HttpError',
+      status: 100,
+      requestId: 'req-100'
+    })
+
+    // 3) 非数字状态（undefined / string / NaN）必须抛出 V2HttpError 并携带 requestId
+    for (const badStatus of [undefined, '200', Number.NaN]) {
+      invoke.mockResolvedValueOnce({
+        status: badStatus,
+        requestId: 'req-bad-status',
+        bodyText: '{"ok":true}'
+      })
+      await expect(
+        http.request({ method: 'POST', path: '/api/v2/auth/login', requireAuth: false })
+      ).rejects.toMatchObject({
+        name: 'V2HttpError',
+        status: 0,
+        code: 'INVALID_HTTP_STATUS',
+        requestId: 'req-bad-status'
+      })
+    }
+
+    // 4) 200 返回非法 JSON（如代理 HTML 页）必须抛出可读 V2HttpError，携带 status 与 requestId
+    invoke.mockResolvedValueOnce({
+      status: 200,
+      requestId: 'req-bad-json',
+      bodyText: '<html><body>Captive Portal</body></html>'
+    })
+    await expect(
+      http.request({ method: 'POST', path: '/api/v2/auth/login', requireAuth: false })
+    ).rejects.toMatchObject({
+      name: 'V2HttpError',
+      status: 200,
+      code: 'INVALID_JSON_RESPONSE',
+      requestId: 'req-bad-json'
+    })
+
+    // 5) 200 / 204 空 body 或非字符串 bodyText 不抛 TypeError，返回 data: undefined
+    invoke.mockResolvedValueOnce({
+      status: 200,
+      requestId: 'req-empty',
+      bodyText: '   '
+    })
+    const emptyRes = await http.request({ method: 'PUT', path: '/api/v2/me/password', requireAuth: false })
+    expect(emptyRes).toEqual({ data: undefined, requestId: 'req-empty', status: 200 })
+
+    invoke.mockResolvedValueOnce({
+      status: 204,
+      requestId: 'req-null-body',
+      bodyText: null
+    })
+    const nullBodyRes = await http.request({ method: 'DELETE', path: '/api/v2/blocks/u1', requireAuth: false })
+    expect(nullBodyRes).toEqual({ data: undefined, requestId: 'req-null-body', status: 204 })
+  })
+
+  it('tauriAuthPort rejects non-object resp.data with explicit HTTP status and requestId instead of TypeError', async () => {
+    const { bridge, invoke } = createFakeBridge()
+    const sessionEpoch = new SessionEpochController()
+    const runtime = createPlatformContext('tauri-android')
+
+    const http = createTauriHttpPort({
+      apiBaseUrl: 'http://huahome.top:18760/api/v2',
+      sessionEpoch,
+      bridge
+    })
+    const ws = {
+      getState: () => 'DISCONNECTED' as const,
+      connect: vi.fn(async () => {}),
+      disconnect: vi.fn(async () => {}),
+      send: vi.fn(async () => {}),
+      onFrame: vi.fn(() => () => {}),
+      onStateChange: vi.fn(() => () => {})
+    }
+    const windowPort = {
+      openHomeAndCloseLogin: vi.fn(async () => {}),
+      openLoginAndCloseHome: vi.fn(async () => {}),
+      openExternalUrl: vi.fn(async () => true)
+    }
+    const auth = createTauriAuthPort({
+      deploymentKey: 'http://huahome.top:18760/api/v2',
+      apiBaseUrl: 'http://huahome.top:18760/api/v2',
+      runtime,
+      sessionEpoch,
+      http,
+      ws,
+      window: windowPort,
+      bridge
+    })
+
+    // 1) login 收到 200 空体 -> 不报 TypeError，抛含 status 与 requestId 的 V2HttpError
+    invoke.mockResolvedValueOnce({ status: 200, requestId: 'req-login-empty', bodyText: '' })
+    await expect(auth.login({ username: 'alice', password: 'pw' })).rejects.toSatisfy((err: unknown) => {
+      expect(err).toBeInstanceOf(V2HttpError)
+      const httpErr = err as V2HttpError
+      expect(httpErr.status).toBe(200)
+      expect(httpErr.requestId).toBe('req-login-empty')
+      expect(httpErr.message).toContain('200')
+      expect(httpErr.message).toContain('req-login-empty')
+      return true
+    })
+
+    // 2) register 收到 200 原始数组/字符串 -> 抛含 status 与 requestId 的 V2HttpError
+    invoke.mockResolvedValueOnce({ status: 200, requestId: 'req-reg-arr', bodyText: '[]' })
+    await expect(auth.register!({ username: 'alice', password: 'pw', displayName: 'Alice' })).rejects.toMatchObject({
+      name: 'V2HttpError',
+      status: 200,
+      code: 'INVALID_RESPONSE_BODY',
+      requestId: 'req-reg-arr'
+    })
+
+    // 3) restoreSession 收到 200 空体 -> 抛含 status 与 requestId 的 V2HttpError
+    invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'v2_session_get_state') {
+        return {
+          active: true,
+          sessionEpoch: 3,
+          deploymentKey: 'http://huahome.top:18760/api/v2',
+          accountId: 'usr_1',
+          sessionId: 'sess_1',
+          apiBaseUrl: 'http://huahome.top:18760/api/v2'
+        }
+      }
+      if (cmd === 'v2_http_request') {
+        return { status: 200, requestId: 'req-restore-null', bodyText: 'null' }
+      }
+      return null
+    })
+    await expect(auth.restoreSession()).rejects.toMatchObject({
+      name: 'V2HttpError',
+      status: 200,
+      code: 'INVALID_RESPONSE_BODY',
+      requestId: 'req-restore-null'
+    })
+  })
+
+  it('tauriWsPort hands WS_CONNECT_TIMEOUT and WS_AUTH_SEND_TIMEOUT errors to reconnect state machine', async () => {
+    vi.useFakeTimers()
+    try {
+      const { bridge, invoke } = createFakeBridge()
+      const sessionEpoch = new SessionEpochController()
+      const epoch1 = sessionEpoch.bump('login')
+      const http = {
+        request: vi.fn(async () => ({
+          data: { ticket: 't_timeout', expiresAt: '2026-12-10T02:00:00.000Z' },
+          requestId: 'req-t',
+          status: 200
+        })),
+        onUnauthorized: vi.fn(() => () => {})
+      } as unknown as import('@/platform/contracts/http').HttpPort
+
+      const ws = createTauriWsPort({
+        wsUrl: 'ws://huahome.top:18760/ws/chat',
+        http,
+        sessionEpoch,
+        bridge
+      })
+
+      invoke.mockRejectedValueOnce(new Error('WS_CONNECT_TIMEOUT: ws connect exceeded 10000ms'))
+      await expect(ws.connect(epoch1)).rejects.toThrow('WS_CONNECT_TIMEOUT')
+      expect(ws.getState()).toBe('RECONNECTING')
+
+      invoke.mockRejectedValueOnce(new Error('WS_AUTH_SEND_TIMEOUT: ws auth frame send exceeded 5000ms'))
+      await vi.advanceTimersByTimeAsync(500)
+      expect(ws.getState()).toBe('RECONNECTING')
+      expect(invoke).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

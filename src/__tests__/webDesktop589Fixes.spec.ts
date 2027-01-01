@@ -353,6 +353,7 @@ describe('v2 #589 web desktop fixes', () => {
       })
 
       await sessionStore.login({ username: 'alice', password: 'password123' })
+      await flushPromises()
 
       expect(chatStore.sortedRooms[0].displayName).toBe('旧缓存备注')
 

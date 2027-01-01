@@ -1,4 +1,4 @@
-use crate::network_log::log_network;
+use crate::network_log::{NetworkLogMeta, log_network};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 use std::collections::HashMap;
@@ -111,6 +111,7 @@ pub async fn v2_http_request(
                         None,
                         started.elapsed().as_millis() as u64,
                         Some(&err.to_string()),
+                        NetworkLogMeta::default(),
                     );
                     return Err(format!("NETWORK_ERROR: {err}"));
                 }
@@ -126,6 +127,7 @@ pub async fn v2_http_request(
                     None,
                     started.elapsed().as_millis() as u64,
                     Some(&err.to_string()),
+                    NetworkLogMeta::default(),
                 );
                 return Err(format!("NETWORK_ERROR: {err}"));
             }
@@ -133,6 +135,12 @@ pub async fn v2_http_request(
     };
 
     let status = response.status().as_u16();
+    let resp_content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+    let final_url_path = response.url().path().to_string();
     let resp_request_id = response
         .headers()
         .get("x-request-id")
@@ -157,6 +165,11 @@ pub async fn v2_http_request(
                         Some(status),
                         started.elapsed().as_millis() as u64,
                         Some(&err.to_string()),
+                        NetworkLogMeta {
+                            body_len: None,
+                            content_type: resp_content_type.as_deref(),
+                            final_url_path: Some(final_url_path.as_str()),
+                        },
                     );
                     return Err(format!("NETWORK_BODY_ERROR: {err}"));
                 }
@@ -172,6 +185,11 @@ pub async fn v2_http_request(
                     Some(status),
                     started.elapsed().as_millis() as u64,
                     Some(&err.to_string()),
+                    NetworkLogMeta {
+                        body_len: None,
+                        content_type: resp_content_type.as_deref(),
+                        final_url_path: Some(final_url_path.as_str()),
+                    },
                 );
                 return Err(format!("NETWORK_BODY_ERROR: {err}"));
             }
@@ -185,8 +203,15 @@ pub async fn v2_http_request(
         started.elapsed().as_millis() as u64,
         if status >= 400 {
             Some("http_error")
+        } else if !(200..300).contains(&status) {
+            Some("http_non_2xx")
         } else {
             None
+        },
+        NetworkLogMeta {
+            body_len: Some(body_text.len()),
+            content_type: resp_content_type.as_deref(),
+            final_url_path: Some(final_url_path.as_str()),
         },
     );
 
