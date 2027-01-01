@@ -88,37 +88,37 @@
       <nav
         v-if="!(activeTab === 'chat' && chatStore.activeRoomId)"
         class="flex border-t border-solid border-v2-border bg-v2-canvas shrink-0 select-none"
-        style="padding-bottom: env(safe-area-inset-bottom)"
+        :style="tabbarStyle"
         aria-label="底部导航"
         data-testid="v2-mobile-tabbar">
         <button
           type="button"
-          class="flex-1 py-8px border-0 bg-transparent text-11px cursor-pointer flex flex-col items-center gap-3px"
+          class="flex-1 pt-10px pb-8px border-0 bg-transparent text-12px cursor-pointer flex flex-col items-center gap-4px"
           :class="activeTab === 'chat' ? 'text-v2-accent font-600' : 'text-v2-muted'"
           data-testid="v2-tab-chat"
           aria-label="消息标签"
           @click="activeTab = 'chat'">
-          <MessageSquare :size="18" />
+          <MessageSquare :size="24" />
           <span>消息</span>
         </button>
         <button
           type="button"
-          class="flex-1 py-8px border-0 bg-transparent text-11px cursor-pointer flex flex-col items-center gap-3px"
+          class="flex-1 pt-10px pb-8px border-0 bg-transparent text-12px cursor-pointer flex flex-col items-center gap-4px"
           :class="activeTab === 'contacts' ? 'text-v2-accent font-600' : 'text-v2-muted'"
           data-testid="v2-tab-contacts"
           aria-label="联系人标签"
           @click="activeTab = 'contacts'">
-          <Users :size="18" />
+          <Users :size="24" />
           <span>联系人</span>
         </button>
         <button
           type="button"
-          class="flex-1 py-8px border-0 bg-transparent text-11px cursor-pointer flex flex-col items-center gap-3px relative"
+          class="flex-1 pt-10px pb-8px border-0 bg-transparent text-12px cursor-pointer flex flex-col items-center gap-4px relative"
           :class="activeTab === 'notifications' ? 'text-v2-accent font-600' : 'text-v2-muted'"
           data-testid="v2-tab-notifications"
           aria-label="系统通知标签"
           @click="activeTab = 'notifications'">
-          <Bell :size="18" />
+          <Bell :size="24" />
           <span>
             通知
             <template v-if="contactsStore.unreadNotificationCount > 0">
@@ -128,22 +128,22 @@
         </button>
         <button
           type="button"
-          class="flex-1 py-8px border-0 bg-transparent text-11px cursor-pointer flex flex-col items-center gap-3px"
+          class="flex-1 pt-10px pb-8px border-0 bg-transparent text-12px cursor-pointer flex flex-col items-center gap-4px"
           :class="activeTab === 'bot' ? 'text-v2-accent font-600' : 'text-v2-muted'"
           data-testid="v2-tab-bot"
           aria-label="Bot 管理标签"
           @click="activeTab = 'bot'">
-          <Bot :size="18" />
+          <Bot :size="24" />
           <span>Bot</span>
         </button>
         <button
           type="button"
-          class="flex-1 py-8px border-0 bg-transparent text-11px cursor-pointer flex flex-col items-center gap-3px"
+          class="flex-1 pt-10px pb-8px border-0 bg-transparent text-12px cursor-pointer flex flex-col items-center gap-4px"
           :class="activeTab === 'profile' ? 'text-v2-accent font-600' : 'text-v2-muted'"
           data-testid="v2-tab-profile"
           aria-label="账号设置标签"
           @click="activeTab = 'profile'">
-          <Settings :size="18" />
+          <Settings :size="24" />
           <span>我</span>
         </button>
       </nav>
@@ -294,6 +294,19 @@ watch(
   },
   { immediate: true }
 )
+
+const isAndroidNative = computed(() => {
+  try {
+    return getV2CoreContext().platform.runtime.isAndroid
+  } catch {
+    return false
+  }
+})
+
+// Android 原生端已由 MainActivity.kt 统一兜底 max(systemBars.bottom, 20dp)，避免双倍留白
+const tabbarStyle = computed(() => ({
+  paddingBottom: isAndroidNative.value ? '0px' : 'max(20px, env(safe-area-inset-bottom))'
+}))
 
 const apiBaseUrl = computed(() => {
   try {
