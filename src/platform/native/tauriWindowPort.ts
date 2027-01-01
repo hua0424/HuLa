@@ -41,6 +41,79 @@ export interface TauriWindowAdapter {
   onFileDrop?: (handler: (event: NativeFileDropEvent) => void) => Promise<() => void>
 }
 
+export const TAURI_WINDOW_CREATE_TIMEOUT_MS = 15_000
+
+export interface WindowCreationEventSource {
+  once(event: string, handler: (event: { payload?: unknown }) => void): Promise<() => void>
+}
+
+export function waitForWindowCreation(
+  win: WindowCreationEventSource,
+  label: string,
+  timeoutMs = TAURI_WINDOW_CREATE_TIMEOUT_MS
+): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    let settled = false
+    const unlisteners: Array<() => void> = []
+
+    const cleanup = () => {
+      clearTimeout(timer)
+      while (unlisteners.length > 0) {
+        const unlisten = unlisteners.pop()
+        try {
+          unlisten?.()
+        } catch {
+          // 忽略事件解绑异常，确保不影响结果返回
+        }
+      }
+    }
+
+    const settle = (fn: () => void) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      fn()
+    }
+
+    const timer = setTimeout(() => {
+      settle(() => reject(new Error(`Timed out creating window "${label}" after ${timeoutMs}ms`)))
+    }, timeoutMs)
+
+    const register = (eventName: string, handler: (event: { payload?: unknown }) => void) => {
+      void Promise.resolve(win.once(eventName, handler)).then(
+        (unlisten) => {
+          if (typeof unlisten !== 'function') return
+          if (settled) {
+            try {
+              unlisten()
+            } catch {
+              // 忽略已结束后的迟到解绑异常
+            }
+          } else {
+            unlisteners.push(unlisten)
+          }
+        },
+        (error) => {
+          settle(() =>
+            reject(
+              error instanceof Error
+                ? error
+                : new Error(`Failed to listen "${eventName}" for window "${label}": ${String(error)}`)
+            )
+          )
+        }
+      )
+    }
+
+    register('tauri://created', () => {
+      settle(() => resolve())
+    })
+    register('tauri://error', (event) => {
+      settle(() => reject(new Error(`Failed to create window "${label}": ${String(event.payload ?? 'unknown error')}`)))
+    })
+  })
+}
+
 function createDefaultTauriWindowAdapter(): TauriWindowAdapter {
   return {
     async getByLabel(label: string) {
@@ -64,12 +137,7 @@ function createDefaultTauriWindowAdapter(): TauriWindowAdapter {
         dragDropEnabled: true
       })
 
-      await new Promise<void>((resolve, reject) => {
-        void win.once('tauri://created', () => resolve())
-        void win.once('tauri://error', (event) =>
-          reject(new Error(`Failed to create window "${label}": ${String(event.payload ?? 'unknown error')}`))
-        )
-      })
+      await waitForWindowCreation(win as unknown as WindowCreationEventSource, label)
       return win as unknown as ManagedWindowHandle
     },
     async showCurrentWindow() {

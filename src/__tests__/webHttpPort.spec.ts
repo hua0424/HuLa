@@ -391,4 +391,110 @@ describe('v2/platform/web/webHttpPort (PR #549 CSRF & epoch rules)', () => {
       registry.dispose()
     }
   })
+
+  it('webAuthPort rejects non-object resp.data with explicit HTTP status and requestId across login/restore/register/refreshCsrf', async () => {
+    const sessionEpoch = new SessionEpochController()
+    const epoch1 = sessionEpoch.bump('init')
+    const registry = createObjectUrlRegistry({
+      sessionEpoch,
+      attachBeforeUnload: false,
+      urlApi: { createObjectURL: () => 'blob:unused', revokeObjectURL: () => {} }
+    })
+    const ws = {
+      getState: () => 'DISCONNECTED' as const,
+      connect: vi.fn(async () => {}),
+      disconnect: vi.fn(async () => {}),
+      send: vi.fn(async () => {}),
+      onFrame: vi.fn(() => () => {}),
+      onStateChange: vi.fn(() => () => {})
+    } as unknown as WsPort
+    const storage = {
+      openScope: vi.fn(async () => {}),
+      closeScope: vi.fn(async () => {})
+    } as unknown as StoragePort
+
+    const httpRequest = vi.fn()
+    const http = {
+      request: httpRequest,
+      onUnauthorized: vi.fn(() => () => {})
+    } as unknown as import('@/platform/contracts/http').HttpPort
+
+    const webAuth = createWebAuthPort({
+      deploymentKey: 'http://localhost/api/v2',
+      sessionEpoch,
+      http,
+      ws,
+      storage,
+      objectUrlRegistry: registry
+    })
+
+    httpRequest.mockResolvedValueOnce({ status: 200, requestId: 'req-w-login', data: undefined })
+    await expect(webAuth.auth.login({ username: 'alice', password: 'pw' })).rejects.toMatchObject({
+      name: 'V2HttpError',
+      status: 200,
+      code: 'INVALID_RESPONSE_BODY',
+      requestId: 'req-w-login'
+    })
+
+    httpRequest.mockResolvedValueOnce({ status: 200, requestId: 'req-w-restore', data: null })
+    await expect(webAuth.auth.restoreSession()).rejects.toMatchObject({
+      name: 'V2HttpError',
+      status: 200,
+      code: 'INVALID_RESPONSE_BODY',
+      requestId: 'req-w-restore'
+    })
+
+    httpRequest.mockResolvedValueOnce({ status: 201, requestId: 'req-w-reg', data: 'not-an-object' })
+    await expect(
+      webAuth.auth.register!({ username: 'alice', password: 'pw', displayName: 'Alice' })
+    ).rejects.toMatchObject({
+      name: 'V2HttpError',
+      status: 201,
+      code: 'INVALID_RESPONSE_BODY',
+      requestId: 'req-w-reg'
+    })
+
+    httpRequest.mockResolvedValueOnce({ status: 200, requestId: 'req-w-csrf', data: [] })
+    await expect(webAuth.refreshCsrfSession(epoch1)).rejects.toMatchObject({
+      name: 'V2HttpError',
+      status: 200,
+      code: 'INVALID_RESPONSE_BODY',
+      requestId: 'req-w-csrf'
+    })
+
+    // 200 {} 缺少必填字段时均抛出带 status/requestId 的 V2HttpError，且 restoreSession 绝不提前 bump epoch
+    const epochBeforeEmptyObj = sessionEpoch.current
+    httpRequest.mockResolvedValueOnce({ status: 200, requestId: 'req-w-restore-empty', data: {} })
+    await expect(webAuth.auth.restoreSession()).rejects.toMatchObject({
+      name: 'V2HttpError',
+      status: 200,
+      code: 'INVALID_RESPONSE_BODY',
+      requestId: 'req-w-restore-empty'
+    })
+    expect(sessionEpoch.current).toBe(epochBeforeEmptyObj)
+    expect(storage.openScope).not.toHaveBeenCalled()
+    expect(webAuth.auth.getSession()).toBeNull()
+
+    httpRequest.mockResolvedValueOnce({ status: 200, requestId: 'req-w-login-empty', data: {} })
+    await expect(webAuth.auth.login({ username: 'alice', password: 'pw' })).rejects.toMatchObject({
+      name: 'V2HttpError',
+      status: 200,
+      code: 'INVALID_RESPONSE_BODY',
+      requestId: 'req-w-login-empty'
+    })
+    expect(sessionEpoch.current).toBe(epochBeforeEmptyObj)
+    expect(storage.openScope).not.toHaveBeenCalled()
+
+    httpRequest.mockResolvedValueOnce({ status: 200, requestId: 'req-w-reg-empty', data: {} })
+    await expect(
+      webAuth.auth.register!({ username: 'alice', password: 'pw', displayName: 'Alice' })
+    ).rejects.toMatchObject({
+      name: 'V2HttpError',
+      status: 200,
+      code: 'INVALID_RESPONSE_BODY',
+      requestId: 'req-w-reg-empty'
+    })
+
+    registry.dispose()
+  })
 })

@@ -106,7 +106,7 @@ export const useV2SessionStore = defineStore('v2-session', () => {
       contactsStore.syncBlocks(capturedEpoch)
     ])
 
-    await connectWsForEpoch(capturedEpoch)
+    void connectWsForEpoch(capturedEpoch)
   }
 
   const handleWsFrame = (frame: V2WsFrame, epoch: number) => {
@@ -333,12 +333,16 @@ export const useV2SessionStore = defineStore('v2-session', () => {
       session.value = restored
       sessionEpoch.value = restored.sessionEpoch
       status.value = 'authenticated'
+      if (options?.openDesktopHomeWindow && ctx.platform.runtime.isWindows) {
+        await ctx.platform.window.openHomeAndCloseLogin()
+        if (!ctx.platform.sessionEpoch.isCurrent(restored.sessionEpoch) || opSeq !== authOpSeq) {
+          return null
+        }
+        return restored
+      }
       await hydrateAndSyncAuthenticatedState(restored.sessionEpoch)
       if (!ctx.platform.sessionEpoch.isCurrent(restored.sessionEpoch) || opSeq !== authOpSeq) {
         return null
-      }
-      if (options?.openDesktopHomeWindow && ctx.platform.runtime.isWindows) {
-        await ctx.platform.window.openHomeAndCloseLogin().catch(() => {})
       }
       return restored
     } catch (error) {
@@ -367,14 +371,18 @@ export const useV2SessionStore = defineStore('v2-session', () => {
       sessionEpoch.value = loggedIn.sessionEpoch
       status.value = 'authenticated'
       notice.value = null
+      if (options?.openDesktopHomeWindow && ctx.platform.runtime.isWindows) {
+        await ctx.platform.window.openHomeAndCloseLogin()
+        ctx.platform.sessionEpoch.assertCurrent(loggedIn.sessionEpoch, 'v2Session.login.afterWindowSwitch')
+        return loggedIn
+      }
       await hydrateAndSyncAuthenticatedState(loggedIn.sessionEpoch)
       ctx.platform.sessionEpoch.assertCurrent(loggedIn.sessionEpoch, 'v2Session.login.afterHydrate')
-      if (options?.openDesktopHomeWindow && ctx.platform.runtime.isWindows) {
-        await ctx.platform.window.openHomeAndCloseLogin().catch(() => {})
-      }
       return loggedIn
     } catch (error) {
       if (opSeq === authOpSeq) {
+        session.value = null
+        status.value = 'unauthenticated'
         lastError.value = error instanceof V2HttpError ? `${error.code}: ${error.message}` : String(error)
       }
       throw error

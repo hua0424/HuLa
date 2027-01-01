@@ -4,7 +4,9 @@ import {
   createTauriWindowPort,
   type CreateWindowOptions,
   type ManagedWindowHandle,
-  type TauriWindowAdapter
+  TAURI_WINDOW_CREATE_TIMEOUT_MS,
+  type TauriWindowAdapter,
+  waitForWindowCreation
 } from '@/platform/native/tauriWindowPort'
 import { createPlatformContext } from '@/platform/runtime'
 
@@ -169,5 +171,122 @@ describe('v2/platform/native/tauriWindowPort', () => {
     expect(handles.has('home')).toBe(false)
     expect(order.indexOf('focus:login')).toBeLessThan(order.indexOf('emit:logout'))
     expect(order.indexOf('emit:logout')).toBeLessThan(order.indexOf('destroy:home'))
+  })
+
+  it('rejects waitForWindowCreation after 15s timeout and cleans up both listeners (including late unlisten)', async () => {
+    vi.useFakeTimers()
+    try {
+      expect(TAURI_WINDOW_CREATE_TIMEOUT_MS).toBe(15_000)
+
+      const unlistenCreated = vi.fn()
+      const unlistenError = vi.fn()
+      let resolveLateErrorUnlisten!: (fn: () => void) => void
+
+      const win = {
+        once: vi.fn((event: string) => {
+          if (event === 'tauri://created') {
+            return Promise.resolve(unlistenCreated)
+          }
+          return new Promise<() => void>((resolve) => {
+            resolveLateErrorUnlisten = resolve
+          })
+        })
+      }
+
+      const pending = waitForWindowCreation(win, 'home')
+      const assertion = expect(pending).rejects.toThrow('Timed out creating window "home" after 15000ms')
+      await vi.advanceTimersByTimeAsync(15_000)
+      await assertion
+
+      expect(unlistenCreated).toHaveBeenCalledTimes(1)
+      expect(unlistenError).not.toHaveBeenCalled()
+
+      resolveLateErrorUnlisten(unlistenError)
+      await Promise.resolve()
+      expect(unlistenError).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('cleans up listeners on tauri://created and tauri://error', async () => {
+    const handlers = new Map<string, (event: { payload?: unknown }) => void>()
+    const unlistenCreated = vi.fn()
+    const unlistenError = vi.fn()
+    const win = {
+      once: vi.fn(async (event: string, handler: (event: { payload?: unknown }) => void) => {
+        handlers.set(event, handler)
+        return event === 'tauri://created' ? unlistenCreated : unlistenError
+      })
+    }
+
+    const okPromise = waitForWindowCreation(win, 'home', 5_000)
+    await Promise.resolve()
+    handlers.get('tauri://created')?.({})
+    await expect(okPromise).resolves.toBeUndefined()
+    expect(unlistenCreated).toHaveBeenCalledTimes(1)
+    expect(unlistenError).toHaveBeenCalledTimes(1)
+
+    unlistenCreated.mockClear()
+    unlistenError.mockClear()
+    const errPromise = waitForWindowCreation(win, 'home', 5_000)
+    await Promise.resolve()
+    handlers.get('tauri://error')?.({ payload: 'webview2 init failed' })
+    await expect(errPromise).rejects.toThrow('Failed to create window "home": webview2 init failed')
+    expect(unlistenCreated).toHaveBeenCalledTimes(1)
+    expect(unlistenError).toHaveBeenCalledTimes(1)
+  })
+
+  it('propagates create error without deadlocking transitionChain, and focuses existing home before closing login', async () => {
+    const order: string[] = []
+    const handles = new Map<string, ManagedWindowHandle>()
+    const loginHandle: ManagedWindowHandle = {
+      show: vi.fn(async () => {}),
+      unminimize: vi.fn(async () => {}),
+      setFocus: vi.fn(async () => {}),
+      close: vi.fn(async () => {
+        order.push('close:login')
+        handles.delete('login')
+      })
+    }
+    const existingHomeHandle: ManagedWindowHandle = {
+      show: vi.fn(async () => {
+        order.push('show:home')
+      }),
+      unminimize: vi.fn(async () => {
+        order.push('unminimize:home')
+      }),
+      setFocus: vi.fn(async () => {
+        order.push('focus:home')
+      }),
+      close: vi.fn(async () => {
+        handles.delete('home')
+      })
+    }
+    handles.set('login', loginHandle)
+
+    let failFirstCreate = true
+    const adapter: TauriWindowAdapter = {
+      getByLabel: vi.fn(async (label: string) => handles.get(label) ?? null),
+      create: vi.fn(async () => {
+        if (failFirstCreate) {
+          failFirstCreate = false
+          throw new Error('Timed out creating window "home" after 15000ms')
+        }
+        handles.set('home', existingHomeHandle)
+        return existingHomeHandle
+      })
+    }
+
+    const port = createTauriWindowPort(createPlatformContext('tauri-windows'), adapter)
+
+    await expect(port.openHomeAndCloseLogin()).rejects.toThrow('Timed out creating window "home" after 15000ms')
+    expect(handles.has('login')).toBe(true)
+
+    // 模拟重试时 home 窗口已存在：必须先 show -> unminimize -> setFocus，再 close login，且链未死锁
+    handles.set('home', existingHomeHandle)
+    await expect(port.openHomeAndCloseLogin()).resolves.toBeUndefined()
+    expect(order).toEqual(['show:home', 'unminimize:home', 'focus:home', 'close:login'])
+    expect(handles.has('login')).toBe(false)
   })
 })

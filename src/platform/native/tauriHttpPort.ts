@@ -4,7 +4,7 @@ import {
   type HttpRequestOptions,
   type HttpResponse,
   SessionEpochStaleError,
-  type V2HttpError
+  V2HttpError
 } from '@/platform/contracts/http'
 import { defaultNativeBridge, type NativeBridge, normalizeNativeError } from '@/platform/native/tauriInvoke'
 import type { SessionEpochController } from '@/platform/sessionEpoch'
@@ -86,19 +86,47 @@ export function createTauriHttpPort(options: CreateTauriHttpPortOptions): HttpPo
         throw new SessionEpochStaleError(capturedEpoch, options.sessionEpoch.current, 'tauriHttp.after')
       }
 
-      if (rawResp.status >= 400) {
-        const httpErr = parseV2ErrorBody(rawResp.status, rawResp.bodyText, rawResp.requestId || requestId)
-        if (requireAuth && rawResp.status === 401) {
+      const resolvedRequestId =
+        typeof rawResp?.requestId === 'string' && rawResp.requestId ? rawResp.requestId : requestId
+      const bodyText = typeof rawResp?.bodyText === 'string' ? rawResp.bodyText : ''
+      const status = rawResp?.status
+
+      if (typeof status !== 'number' || !Number.isFinite(status) || status < 200 || status >= 300) {
+        if (typeof status !== 'number' || !Number.isFinite(status)) {
+          throw new V2HttpError(
+            0,
+            'INVALID_HTTP_STATUS',
+            `原生 HTTP 返回了无效状态码 (requestId=${resolvedRequestId})`,
+            resolvedRequestId
+          )
+        }
+        const httpErr = parseV2ErrorBody(status, bodyText, resolvedRequestId)
+        if (requireAuth && status === 401) {
           notifyUnauthorizedOnce(httpErr, capturedEpoch)
         }
         throw httpErr
       }
 
-      const data = rawResp.bodyText.trim() ? (JSON.parse(rawResp.bodyText) as T) : (undefined as T)
+      let data: T
+      const trimmedBody = bodyText.trim()
+      if (!trimmedBody) {
+        data = undefined as T
+      } else {
+        try {
+          data = JSON.parse(trimmedBody) as T
+        } catch {
+          throw new V2HttpError(
+            status,
+            'INVALID_JSON_RESPONSE',
+            `服务器返回了无法解析的响应内容 (HTTP ${status}, requestId=${resolvedRequestId})`,
+            resolvedRequestId
+          )
+        }
+      }
       return {
         data,
-        requestId: rawResp.requestId || requestId,
-        status: rawResp.status
+        requestId: resolvedRequestId,
+        status
       }
     },
 

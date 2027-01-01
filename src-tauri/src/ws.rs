@@ -12,6 +12,8 @@ pub const V2_WS_FRAME_EVENT: &str = "v2-ws-frame";
 pub const V2_WS_STATE_EVENT: &str = "v2-ws-state";
 pub const V2_WS_CLOSED_EVENT: &str = "v2-ws-closed";
 
+const WS_CONNECT_TIMEOUT_MS: u64 = 10_000;
+const WS_AUTH_SEND_TIMEOUT_MS: u64 = 5_000;
 const WS_AUTH_TIMEOUT_MS: u64 = 5_000;
 const WS_DEFAULT_HEARTBEAT_MS: u64 = 25_000;
 const WS_MIN_HEARTBEAT_MS: u64 = 5_000;
@@ -60,6 +62,60 @@ async fn emit_state(app: &AppHandle, manager: &V2SessionManager, epoch: u64, sta
     );
 }
 
+async fn connect_ws_with_timeout<F, T, E>(
+    connect_fut: F,
+    cancel_rx: &mut tokio::sync::watch::Receiver<u64>,
+    epoch: u64,
+    timeout: Duration,
+) -> Result<T, String>
+where
+    F: std::future::Future<Output = Result<T, E>>,
+    E: std::fmt::Display,
+{
+    tokio::select! {
+        _ = V2SessionManager::wait_epoch_cancelled(cancel_rx, epoch) => {
+            Err(format!("SESSION_EPOCH_STALE: ws connect cancelled epoch={epoch}"))
+        }
+        res = tokio::time::timeout(timeout, connect_fut) => {
+            match res {
+                Ok(Ok(stream)) => Ok(stream),
+                Ok(Err(e)) => Err(format!("WS_CONNECT_FAILED: {e}")),
+                Err(_) => Err(format!(
+                    "WS_CONNECT_TIMEOUT: ws connect exceeded {}ms",
+                    timeout.as_millis()
+                )),
+            }
+        }
+    }
+}
+
+async fn send_ws_auth_with_timeout<F, E>(
+    send_fut: F,
+    cancel_rx: &mut tokio::sync::watch::Receiver<u64>,
+    epoch: u64,
+    timeout: Duration,
+) -> Result<(), String>
+where
+    F: std::future::Future<Output = Result<(), E>>,
+    E: std::fmt::Display,
+{
+    tokio::select! {
+        _ = V2SessionManager::wait_epoch_cancelled(cancel_rx, epoch) => {
+            Err(format!("SESSION_EPOCH_STALE: ws auth cancelled epoch={epoch}"))
+        }
+        res = tokio::time::timeout(timeout, send_fut) => {
+            match res {
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(e)) => Err(format!("WS_AUTH_SEND_FAILED: {e}")),
+                Err(_) => Err(format!(
+                    "WS_AUTH_SEND_TIMEOUT: ws auth frame send exceeded {}ms",
+                    timeout.as_millis()
+                )),
+            }
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn v2_ws_connect(
     app_handle: AppHandle,
@@ -73,14 +129,13 @@ pub async fn v2_ws_connect(
     let mut connect_cancel_rx = manager.subscribe_epoch_cancel();
     emit_state(&app_handle, &manager, epoch, "CONNECTING").await;
 
-    let ws_stream = tokio::select! {
-        _ = V2SessionManager::wait_epoch_cancelled(&mut connect_cancel_rx, epoch) => {
-            return Err(format!("SESSION_EPOCH_STALE: ws connect cancelled epoch={epoch}"));
-        }
-        res = tokio_tungstenite::connect_async(&input.ws_url) => {
-            res.map_err(|e| format!("WS_CONNECT_FAILED: {e}"))?.0
-        }
-    };
+    let (ws_stream, _) = connect_ws_with_timeout(
+        tokio_tungstenite::connect_async(&input.ws_url),
+        &mut connect_cancel_rx,
+        epoch,
+        Duration::from_millis(WS_CONNECT_TIMEOUT_MS),
+    )
+    .await?;
 
     if manager.current_epoch() != epoch {
         return Err(format!("SESSION_EPOCH_STALE: ws connect epoch={epoch}"));
@@ -97,15 +152,13 @@ pub async fn v2_ws_connect(
     })
     .to_string();
 
-    tokio::select! {
-        _ = V2SessionManager::wait_epoch_cancelled(&mut connect_cancel_rx, epoch) => {
-            let _ = sink.close().await;
-            return Err(format!("SESSION_EPOCH_STALE: ws auth cancelled epoch={epoch}"));
-        }
-        res = sink.send(Message::Text(auth_frame.into())) => {
-            res.map_err(|e| format!("WS_AUTH_SEND_FAILED: {e}"))?;
-        }
-    }
+    send_ws_auth_with_timeout(
+        sink.send(Message::Text(auth_frame.into())),
+        &mut connect_cancel_rx,
+        epoch,
+        Duration::from_millis(WS_AUTH_SEND_TIMEOUT_MS),
+    )
+    .await?;
 
     let (outbound_tx, mut outbound_rx) = mpsc::unbounded_channel::<String>();
     let app_clone = app_handle.clone();
@@ -258,4 +311,107 @@ pub async fn v2_ws_send(
 #[tauri::command]
 pub async fn v2_ws_get_state(state: State<'_, crate::AppData>) -> Result<String, String> {
     Ok(state.v2_session.get_ws_state().await)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        WS_AUTH_SEND_TIMEOUT_MS, WS_CONNECT_TIMEOUT_MS, connect_ws_with_timeout,
+        send_ws_auth_with_timeout,
+    };
+    use std::time::Duration;
+    use tokio::sync::watch;
+
+    #[test]
+    fn timeout_constants_match_contract() {
+        assert_eq!(WS_CONNECT_TIMEOUT_MS, 10_000);
+        assert_eq!(WS_AUTH_SEND_TIMEOUT_MS, 5_000);
+    }
+
+    #[tokio::test]
+    async fn connect_ws_with_timeout_returns_explicit_timeout_error() {
+        let (_tx, mut rx) = watch::channel(1_u64);
+        let err = connect_ws_with_timeout(
+            std::future::pending::<Result<(), &'static str>>(),
+            &mut rx,
+            1,
+            Duration::from_millis(20),
+        )
+        .await
+        .expect_err("pending connect must time out");
+        assert!(err.starts_with("WS_CONNECT_TIMEOUT:"), "got: {err}");
+    }
+
+    #[tokio::test]
+    async fn connect_ws_with_timeout_maps_error_and_cancellation() {
+        let (tx, mut rx) = watch::channel(1_u64);
+        let err = connect_ws_with_timeout(
+            async { Err::<(), _>("refused") },
+            &mut rx,
+            1,
+            Duration::from_millis(100),
+        )
+        .await
+        .expect_err("connect failure must map to WS_CONNECT_FAILED");
+        assert!(err.starts_with("WS_CONNECT_FAILED:"), "got: {err}");
+
+        let _ = tx.send(2);
+        let stale = connect_ws_with_timeout(
+            std::future::pending::<Result<(), &'static str>>(),
+            &mut rx,
+            1,
+            Duration::from_secs(1),
+        )
+        .await
+        .expect_err("epoch change must cancel connect");
+        assert!(stale.starts_with("SESSION_EPOCH_STALE:"), "got: {stale}");
+    }
+
+    #[tokio::test]
+    async fn send_ws_auth_with_timeout_returns_explicit_timeout_error() {
+        let (_tx, mut rx) = watch::channel(1_u64);
+        let err = send_ws_auth_with_timeout(
+            std::future::pending::<Result<(), &'static str>>(),
+            &mut rx,
+            1,
+            Duration::from_millis(20),
+        )
+        .await
+        .expect_err("pending auth send must time out");
+        assert!(err.starts_with("WS_AUTH_SEND_TIMEOUT:"), "got: {err}");
+    }
+
+    #[tokio::test]
+    async fn send_ws_auth_with_timeout_maps_error_success_and_cancellation() {
+        let (tx, mut rx) = watch::channel(1_u64);
+        send_ws_auth_with_timeout(
+            async { Ok::<(), &'static str>(()) },
+            &mut rx,
+            1,
+            Duration::from_millis(100),
+        )
+        .await
+        .expect("immediate auth send must succeed");
+
+        let err = send_ws_auth_with_timeout(
+            async { Err::<(), _>("broken pipe") },
+            &mut rx,
+            1,
+            Duration::from_millis(100),
+        )
+        .await
+        .expect_err("send failure must map to WS_AUTH_SEND_FAILED");
+        assert!(err.starts_with("WS_AUTH_SEND_FAILED:"), "got: {err}");
+
+        let _ = tx.send(2);
+        let stale = send_ws_auth_with_timeout(
+            std::future::pending::<Result<(), &'static str>>(),
+            &mut rx,
+            1,
+            Duration::from_secs(1),
+        )
+        .await
+        .expect_err("epoch change must cancel auth send");
+        assert!(stale.starts_with("SESSION_EPOCH_STALE:"), "got: {stale}");
+    }
 }

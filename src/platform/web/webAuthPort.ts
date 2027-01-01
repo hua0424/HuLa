@@ -1,5 +1,5 @@
 import type { AuthPort, LoginInput, LogoutReason, RegisterInput, V2Account, V2Session } from '@/platform/contracts/auth'
-import { type HttpPort, SessionEpochStaleError, V2HttpError } from '@/platform/contracts/http'
+import { type HttpPort, type HttpResponse, SessionEpochStaleError, V2HttpError } from '@/platform/contracts/http'
 import type { StoragePort } from '@/platform/contracts/storage'
 import type { WsPort } from '@/platform/contracts/ws'
 import type { SessionEpochController } from '@/platform/sessionEpoch'
@@ -27,6 +27,18 @@ export interface WebAuthPortHandle {
   getCsrfSessionSnapshot: () => CsrfSessionSnapshot | null
   refreshCsrfSession: (capturedEpoch: number, signal?: AbortSignal) => Promise<CsrfSessionSnapshot | null>
   handleSessionInvalidated: (reason: LogoutReason, expectedEpoch?: number) => Promise<void>
+}
+
+function assertObjectResponseData<T extends object>(resp: HttpResponse<T>, label: string): T {
+  if (!resp.data || typeof resp.data !== 'object' || Array.isArray(resp.data)) {
+    throw new V2HttpError(
+      resp.status,
+      'INVALID_RESPONSE_BODY',
+      `${label}：响应体为空或格式异常 (HTTP ${resp.status}, requestId=${resp.requestId})`,
+      resp.requestId
+    )
+  }
+  return resp.data
 }
 
 /**
@@ -97,7 +109,7 @@ export function createWebAuthPort(options: CreateWebAuthPortOptions): WebAuthPor
     const expectedAccountId = currentSession?.account.id ?? null
     const expectedSessionId = currentSession?.sessionId ?? null
 
-    let resp: { data: WebSessionResponseBody }
+    let resp: HttpResponse<WebSessionResponseBody>
     try {
       // 由外层 webHttpPort / webFilePort 统一按 epoch 区分 401 与瞬时错误，避免内层提前触发 onUnauthorized 破坏 epoch 守卫
       resp = await options.http.request<WebSessionResponseBody>({
@@ -117,7 +129,8 @@ export function createWebAuthPort(options: CreateWebAuthPortOptions): WebAuthPor
       throw new SessionEpochStaleError(capturedEpoch, options.sessionEpoch.current, 'webAuth.refreshCsrf.after')
     }
 
-    const { account, sessionId, csrfToken } = resp.data
+    const data = assertObjectResponseData(resp, '会话校验响应无效')
+    const { account, sessionId, csrfToken } = data
     if (!account?.id || !sessionId) {
       return null
     }
@@ -161,7 +174,16 @@ export function createWebAuthPort(options: CreateWebAuthPortOptions): WebAuthPor
         if (!options.sessionEpoch.isCurrent(epochBefore)) {
           return null
         }
-        const { account, sessionId, expiresAt, csrfToken } = resp.data
+        const data = assertObjectResponseData(resp, '会话恢复响应无效')
+        const { account, sessionId, expiresAt, csrfToken } = data
+        if (!account?.id || !sessionId) {
+          throw new V2HttpError(
+            resp.status,
+            'INVALID_RESPONSE_BODY',
+            `会话恢复响应无效：缺少 account.id 或 sessionId (HTTP ${resp.status}, requestId=${resp.requestId})`,
+            resp.requestId
+          )
+        }
         const nextEpoch = options.sessionEpoch.bump('web_restore')
         options.objectUrlRegistry.revokeAll()
         await options.storage.closeScope(nextEpoch - 1).catch(() => {})
@@ -219,9 +241,15 @@ export function createWebAuthPort(options: CreateWebAuthPortOptions): WebAuthPor
         }
       })
 
-      const { account, sessionId, expiresAt, csrfToken } = resp.data
+      const data = assertObjectResponseData(resp, '登录响应无效')
+      const { account, sessionId, expiresAt, csrfToken } = data
       if (!account?.id || !sessionId) {
-        throw new Error('H5 登录响应缺少 account.id 或 sessionId')
+        throw new V2HttpError(
+          resp.status,
+          'INVALID_RESPONSE_BODY',
+          `登录响应无效：缺少 account.id 或 sessionId (HTTP ${resp.status}, requestId=${resp.requestId})`,
+          resp.requestId
+        )
       }
 
       const nextEpoch = options.sessionEpoch.bump(currentSession ? 'switch' : 'login')
@@ -263,7 +291,16 @@ export function createWebAuthPort(options: CreateWebAuthPortOptions): WebAuthPor
         requireAuth: false,
         body: input
       })
-      return resp.data.account
+      const data = assertObjectResponseData(resp, '注册响应无效')
+      if (!data.account?.id) {
+        throw new V2HttpError(
+          resp.status,
+          'INVALID_RESPONSE_BODY',
+          `注册响应无效：缺少 account.id (HTTP ${resp.status}, requestId=${resp.requestId})`,
+          resp.requestId
+        )
+      }
+      return data.account
     },
 
     logout,
