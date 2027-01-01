@@ -41,17 +41,23 @@ fn sanitize_content_type(raw: &str) -> Option<String> {
     }
 }
 
-/// 对 URL 路径剥离可能残留的 query / fragment 与控制字符，确保永不记录敏感参数或凭据。
+/// 对 URL 路径剥离可能残留的 scheme://user:pass@host、query / fragment 与控制字符，确保永不记录敏感参数或凭据。
 fn sanitize_url_path(raw: &str) -> Option<String> {
-    let without_query = raw.split(['?', '#']).next().unwrap_or("").trim();
-    if without_query.is_empty() {
+    let cleaned_raw: String = raw.trim().chars().filter(|c| !c.is_control()).collect();
+    if cleaned_raw.is_empty() {
         return None;
     }
-    let cleaned: String = without_query
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(256)
-        .collect();
+    let path_only = if let Ok(parsed) = url::Url::parse(&cleaned_raw) {
+        parsed.path().to_string()
+    } else {
+        cleaned_raw
+            .split(['?', '#'])
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_string()
+    };
+    let cleaned: String = path_only.chars().take(256).collect();
     if cleaned.is_empty() {
         None
     } else {
@@ -72,7 +78,7 @@ fn append_network_log_line(
     let safe_path = sanitize_url_path(path).unwrap_or_else(|| "/".to_string());
     let is_non_2xx = status.is_some_and(|s| !(200..300).contains(&s));
     let is_empty_body = meta.body_len == Some(0);
-    let include_diag = is_non_2xx || is_empty_body;
+    let include_diag = is_non_2xx || is_empty_body || error.is_some();
 
     let mut record = serde_json::Map::new();
     record.insert("ts".to_string(), json!(ts));
@@ -105,7 +111,7 @@ fn append_network_log_line(
 
 /// 向 network.log 追加一行 JSON 记录，供测试断言后端调用。
 ///
-/// 仅记录 method/path/status/elapsed/body_len/error（非 2xx 或空体时附加脱敏 content_type 与最终 URL path）；
+/// 仅记录 method/path/status/elapsed/body_len/error（非 2xx、空体或存在错误时附加脱敏 content_type 与最终 URL path）；
 /// 绝不记录请求/响应体、query 参数或任何 token/鉴权头。
 /// 写日志失败时静默吞掉，绝不影响请求本身。
 pub(crate) fn log_network(
@@ -126,7 +132,66 @@ pub(crate) fn log_network(
 
 #[cfg(test)]
 mod tests {
-    use super::{NetworkLogMeta, append_network_log_line};
+    use super::{NetworkLogMeta, append_network_log_line, sanitize_url_path};
+
+    #[test]
+    fn sanitize_url_path_strips_scheme_userinfo_host_query_and_fragment() {
+        assert_eq!(
+            sanitize_url_path(
+                "https://alice:secret_pw@api.example.com:8443/api/v2/files?X-Amz-Signature=sig123#frag"
+            ),
+            Some("/api/v2/files".to_string())
+        );
+        assert_eq!(
+            sanitize_url_path("http://user:pass@example.com?token=secret"),
+            Some("/".to_string())
+        );
+        assert_eq!(
+            sanitize_url_path("/api/v2/auth/login?ticket=secret_q#hash"),
+            Some("/api/v2/auth/login".to_string())
+        );
+        assert_eq!(sanitize_url_path("   \r\n  "), None);
+    }
+
+    #[test]
+    fn writes_diag_fields_when_2xx_body_read_fails_and_strips_full_url_secrets() {
+        let dir = std::env::temp_dir().join(format!("hula_v2_netlog_err_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        append_network_log_line(
+            &dir,
+            "POST",
+            "https://alice:secret_pw@example.com/api/v2/auth/login?token=secret_q",
+            Some(200),
+            33,
+            Some("error decoding response body"),
+            NetworkLogMeta {
+                body_len: None,
+                content_type: Some("application/json; charset=utf-8; secret=ct_secret"),
+                final_url_path: Some(
+                    "https://bob:redir_pw@cdn.example.com/portal/login?sig=presigned_secret#top",
+                ),
+            },
+        );
+
+        let content = std::fs::read_to_string(dir.join("network.log")).unwrap();
+        let line: serde_json::Value = serde_json::from_str(content.trim()).unwrap();
+        assert_eq!(line["status"], 200);
+        assert!(line["body_len"].is_null());
+        assert_eq!(line["error"], "error decoding response body");
+        assert_eq!(line["url"], "/api/v2/auth/login");
+        assert_eq!(line["content_type"], "application/json");
+        assert_eq!(line["final_url_path"], "/portal/login");
+
+        assert!(!content.contains("secret_pw"));
+        assert!(!content.contains("secret_q"));
+        assert!(!content.contains("ct_secret"));
+        assert!(!content.contains("redir_pw"));
+        assert!(!content.contains("presigned_secret"));
+        assert!(!content.contains("example.com"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn writes_json_line_to_network_log_without_blocking() {

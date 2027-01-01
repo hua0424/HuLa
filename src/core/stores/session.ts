@@ -381,6 +381,8 @@ export const useV2SessionStore = defineStore('v2-session', () => {
       return loggedIn
     } catch (error) {
       if (opSeq === authOpSeq) {
+        session.value = null
+        status.value = 'unauthenticated'
         lastError.value = error instanceof V2HttpError ? `${error.code}: ${error.message}` : String(error)
       }
       throw error

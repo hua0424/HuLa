@@ -97,8 +97,10 @@ describe('Windows login window switch and non-blocking WS hydration fixes', () =
     await wrapper.get('form').trigger('submit')
     await flushPromises()
 
-    // 切窗失败后显示明确错误且按钮恢复可重试
+    // 切窗失败后显示明确错误、复位为 unauthenticated 且按钮恢复可重试
     expect(wrapper.get('[data-testid="v2-auth-error"]').text()).toContain('Timed out creating window "home"')
+    expect(sessionStore.status).toBe('unauthenticated')
+    expect(sessionStore.isAuthenticated).toBe(false)
     expect(sessionStore.busy).toBe(false)
     expect((wrapper.get('[data-testid="v2-auth-submit"]').element as HTMLButtonElement).disabled).toBe(false)
 
@@ -122,6 +124,41 @@ describe('Windows login window switch and non-blocking WS hydration fixes', () =
     expect(restored).toBeNull()
     expect(sessionStore.status).toBe('unauthenticated')
     expect(sessionStore.lastError).toContain('home window failed')
+  })
+
+  it('displays v2-auth-error in V2AuthView when restoreSession or authenticated onMounted window switch fails', async () => {
+    const platform = createPlatformContainer({ mode: 'mock', runtimePlatform: 'tauri-windows' })
+    await platform.auth.login({ username: 'alice', password: 'password123' })
+    vi.spyOn(platform.window, 'openHomeAndCloseLogin').mockRejectedValueOnce(new Error('restore home window failed'))
+
+    const sessionStore = useV2SessionStore()
+    sessionStore.bindPlatform(platform)
+
+    const router = createAuthTestRouter('/v2/login')
+    await router.isReady()
+
+    const wrapper = mount(V2AuthView, {
+      global: { plugins: [router] }
+    })
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="v2-auth-error"]').text()).toContain('restore home window failed')
+    expect(sessionStore.status).toBe('unauthenticated')
+    expect(sessionStore.isAuthenticated).toBe(false)
+    wrapper.unmount()
+
+    // onMounted 已认证分支切窗失败同样将错误展示给用户而非未捕获异常
+    sessionStore.session = platform.auth.getSession()
+    sessionStore.status = 'authenticated'
+    vi.spyOn(platform.window, 'openHomeAndCloseLogin').mockRejectedValueOnce(new Error('mounted switch failed'))
+
+    const wrapper2 = mount(V2AuthView, {
+      global: { plugins: [router] }
+    })
+    await flushPromises()
+
+    expect(wrapper2.get('[data-testid="v2-auth-error"]').text()).toContain('mounted switch failed')
+    wrapper2.unmount()
   })
 
   it('hydrateAndSyncAuthenticatedState triggers WS connect non-blockingly so home window is not stalled by hanging WS', async () => {

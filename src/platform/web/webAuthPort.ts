@@ -176,6 +176,14 @@ export function createWebAuthPort(options: CreateWebAuthPortOptions): WebAuthPor
         }
         const data = assertObjectResponseData(resp, '会话恢复响应无效')
         const { account, sessionId, expiresAt, csrfToken } = data
+        if (!account?.id || !sessionId) {
+          throw new V2HttpError(
+            resp.status,
+            'INVALID_RESPONSE_BODY',
+            `会话恢复响应无效：缺少 account.id 或 sessionId (HTTP ${resp.status}, requestId=${resp.requestId})`,
+            resp.requestId
+          )
+        }
         const nextEpoch = options.sessionEpoch.bump('web_restore')
         options.objectUrlRegistry.revokeAll()
         await options.storage.closeScope(nextEpoch - 1).catch(() => {})
@@ -236,7 +244,12 @@ export function createWebAuthPort(options: CreateWebAuthPortOptions): WebAuthPor
       const data = assertObjectResponseData(resp, '登录响应无效')
       const { account, sessionId, expiresAt, csrfToken } = data
       if (!account?.id || !sessionId) {
-        throw new Error('H5 登录响应缺少 account.id 或 sessionId')
+        throw new V2HttpError(
+          resp.status,
+          'INVALID_RESPONSE_BODY',
+          `登录响应无效：缺少 account.id 或 sessionId (HTTP ${resp.status}, requestId=${resp.requestId})`,
+          resp.requestId
+        )
       }
 
       const nextEpoch = options.sessionEpoch.bump(currentSession ? 'switch' : 'login')
@@ -279,6 +292,14 @@ export function createWebAuthPort(options: CreateWebAuthPortOptions): WebAuthPor
         body: input
       })
       const data = assertObjectResponseData(resp, '注册响应无效')
+      if (!data.account?.id) {
+        throw new V2HttpError(
+          resp.status,
+          'INVALID_RESPONSE_BODY',
+          `注册响应无效：缺少 account.id (HTTP ${resp.status}, requestId=${resp.requestId})`,
+          resp.requestId
+        )
+      }
       return data.account
     },
 

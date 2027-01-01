@@ -105,15 +105,16 @@ pub async fn v2_http_request(
                     if state.v2_session.current_epoch() != input.session_epoch {
                         return Err(format!("SESSION_EPOCH_STALE: http aborted epoch={}", input.session_epoch));
                     }
+                    let safe_err = err.without_url().to_string();
                     log_network(
                         method.as_str(),
                         &path_for_log,
                         None,
                         started.elapsed().as_millis() as u64,
-                        Some(&err.to_string()),
+                        Some(&safe_err),
                         NetworkLogMeta::default(),
                     );
-                    return Err(format!("NETWORK_ERROR: {err}"));
+                    return Err(format!("NETWORK_ERROR: {safe_err}"));
                 }
             }
         }
@@ -121,15 +122,16 @@ pub async fn v2_http_request(
         match req.send().await {
             Ok(resp) => resp,
             Err(err) => {
+                let safe_err = err.without_url().to_string();
                 log_network(
                     method.as_str(),
                     &path_for_log,
                     None,
                     started.elapsed().as_millis() as u64,
-                    Some(&err.to_string()),
+                    Some(&safe_err),
                     NetworkLogMeta::default(),
                 );
-                return Err(format!("NETWORK_ERROR: {err}"));
+                return Err(format!("NETWORK_ERROR: {safe_err}"));
             }
         }
     };
@@ -159,19 +161,20 @@ pub async fn v2_http_request(
                     if state.v2_session.current_epoch() != input.session_epoch {
                         return Err(format!("SESSION_EPOCH_STALE: http body aborted epoch={}", input.session_epoch));
                     }
+                    let safe_err = err.without_url().to_string();
                     log_network(
                         method.as_str(),
                         &path_for_log,
                         Some(status),
                         started.elapsed().as_millis() as u64,
-                        Some(&err.to_string()),
+                        Some(&safe_err),
                         NetworkLogMeta {
                             body_len: None,
                             content_type: resp_content_type.as_deref(),
                             final_url_path: Some(final_url_path.as_str()),
                         },
                     );
-                    return Err(format!("NETWORK_BODY_ERROR: {err}"));
+                    return Err(format!("NETWORK_BODY_ERROR: {safe_err}"));
                 }
             }
         }
@@ -179,19 +182,20 @@ pub async fn v2_http_request(
         match response.text().await {
             Ok(text) => text,
             Err(err) => {
+                let safe_err = err.without_url().to_string();
                 log_network(
                     method.as_str(),
                     &path_for_log,
                     Some(status),
                     started.elapsed().as_millis() as u64,
-                    Some(&err.to_string()),
+                    Some(&safe_err),
                     NetworkLogMeta {
                         body_len: None,
                         content_type: resp_content_type.as_deref(),
                         final_url_path: Some(final_url_path.as_str()),
                     },
                 );
-                return Err(format!("NETWORK_BODY_ERROR: {err}"));
+                return Err(format!("NETWORK_BODY_ERROR: {safe_err}"));
             }
         }
     };
@@ -224,4 +228,65 @@ pub async fn v2_http_request(
         request_id: resp_request_id,
         body_text,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn reqwest_without_url_strips_userinfo_and_query_from_send_and_body_errors() {
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        // 1) 请求发送失败（对端立即断开）：without_url() 必须剥离 userinfo 与 query
+        let send_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let send_port = send_listener.local_addr().unwrap().port();
+        let send_server = tokio::spawn(async move {
+            if let Ok((stream, _)) = send_listener.accept().await {
+                drop(stream);
+            }
+        });
+        let secret_send_url = format!(
+            "http://alice:secret_send_pw@127.0.0.1:{send_port}/api/v2/auth/login?token=secret_send_q&sig=presign1"
+        );
+        let send_err = client.get(&secret_send_url).send().await.unwrap_err();
+        let raw_send_msg = send_err.to_string();
+        assert!(
+            raw_send_msg.contains("secret_send_q") || raw_send_msg.contains("secret_send_pw"),
+            "expected raw reqwest error to contain URL secrets before stripping, got: {raw_send_msg}"
+        );
+        let safe_send_msg = send_err.without_url().to_string();
+        assert!(!safe_send_msg.contains("secret_send_pw"));
+        assert!(!safe_send_msg.contains("secret_send_q"));
+        assert!(!safe_send_msg.contains("presign1"));
+        assert!(!safe_send_msg.contains("alice"));
+        let _ = send_server.await;
+
+        // 2) 200 读体断流失败：without_url() 同样剥离 userinfo 与 query
+        let body_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let body_port = body_listener.local_addr().unwrap().port();
+        let body_server = tokio::spawn(async move {
+            if let Ok((mut stream, _)) = body_listener.accept().await {
+                let mut req_buf = [0u8; 1024];
+                let _ = stream.read(&mut req_buf).await;
+                let _ = stream
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{\"a\":")
+                    .await;
+                let _ = stream.shutdown().await;
+            }
+        });
+        let secret_body_url = format!(
+            "http://bob:secret_body_pw@127.0.0.1:{body_port}/api/v2/rooms?access_token=secret_body_q"
+        );
+        let resp = client.get(&secret_body_url).send().await.unwrap();
+        assert_eq!(resp.status().as_u16(), 200);
+        let body_err = resp.text().await.unwrap_err();
+        let safe_body_msg = body_err.without_url().to_string();
+        assert!(!safe_body_msg.is_empty());
+        assert!(!safe_body_msg.contains("secret_body_pw"));
+        assert!(!safe_body_msg.contains("secret_body_q"));
+        assert!(!safe_body_msg.contains("bob"));
+        let _ = body_server.await;
+    }
 }

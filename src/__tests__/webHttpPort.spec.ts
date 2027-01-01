@@ -462,6 +462,39 @@ describe('v2/platform/web/webHttpPort (PR #549 CSRF & epoch rules)', () => {
       requestId: 'req-w-csrf'
     })
 
+    // 200 {} 缺少必填字段时均抛出带 status/requestId 的 V2HttpError，且 restoreSession 绝不提前 bump epoch
+    const epochBeforeEmptyObj = sessionEpoch.current
+    httpRequest.mockResolvedValueOnce({ status: 200, requestId: 'req-w-restore-empty', data: {} })
+    await expect(webAuth.auth.restoreSession()).rejects.toMatchObject({
+      name: 'V2HttpError',
+      status: 200,
+      code: 'INVALID_RESPONSE_BODY',
+      requestId: 'req-w-restore-empty'
+    })
+    expect(sessionEpoch.current).toBe(epochBeforeEmptyObj)
+    expect(storage.openScope).not.toHaveBeenCalled()
+    expect(webAuth.auth.getSession()).toBeNull()
+
+    httpRequest.mockResolvedValueOnce({ status: 200, requestId: 'req-w-login-empty', data: {} })
+    await expect(webAuth.auth.login({ username: 'alice', password: 'pw' })).rejects.toMatchObject({
+      name: 'V2HttpError',
+      status: 200,
+      code: 'INVALID_RESPONSE_BODY',
+      requestId: 'req-w-login-empty'
+    })
+    expect(sessionEpoch.current).toBe(epochBeforeEmptyObj)
+    expect(storage.openScope).not.toHaveBeenCalled()
+
+    httpRequest.mockResolvedValueOnce({ status: 200, requestId: 'req-w-reg-empty', data: {} })
+    await expect(
+      webAuth.auth.register!({ username: 'alice', password: 'pw', displayName: 'Alice' })
+    ).rejects.toMatchObject({
+      name: 'V2HttpError',
+      status: 200,
+      code: 'INVALID_RESPONSE_BODY',
+      requestId: 'req-w-reg-empty'
+    })
+
     registry.dispose()
   })
 })

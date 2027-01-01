@@ -272,7 +272,11 @@ onMounted(async () => {
   }
 
   if (sessionStore.isAuthenticated) {
-    await navigateToChatAfterAuth(sessionStore.sessionEpoch)
+    try {
+      await navigateToChatAfterAuth(sessionStore.sessionEpoch)
+    } catch (error) {
+      errorMessage.value = error instanceof Error ? error.message : String(error)
+    }
     return
   }
 
@@ -281,6 +285,8 @@ onMounted(async () => {
     const restored = await sessionStore.restoreSession({ openDesktopHomeWindow: true })
     if (restored && !platform.runtime.isWindows && platform.sessionEpoch.isCurrent(restored.sessionEpoch)) {
       await router.replace(resolveRouteFamily(route).chatPath)
+    } else if (!restored && sessionStore.lastError) {
+      errorMessage.value = sessionStore.lastError
     }
   } finally {
     restoring.value = false

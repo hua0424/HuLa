@@ -155,6 +155,14 @@ export function createTauriAuthPort(options: CreateTauriAuthPortOptions): AuthPo
           return null
         }
         const data = assertObjectResponseData(resp, '会话恢复响应无效')
+        if (!data.account?.id || !data.sessionId) {
+          throw new V2HttpError(
+            resp.status,
+            'INVALID_RESPONSE_BODY',
+            `会话恢复响应无效：缺少 account.id 或 sessionId (HTTP ${resp.status}, requestId=${resp.requestId})`,
+            resp.requestId
+          )
+        }
         currentSession = {
           deploymentKey: snap.deploymentKey ?? options.deploymentKey,
           account: data.account,
@@ -193,8 +201,13 @@ export function createTauriAuthPort(options: CreateTauriAuthPortOptions): AuthPo
 
       const data = assertObjectResponseData(resp, '登录响应无效')
       const { account, sessionId, expiresAt, accessToken } = data
-      if (!account?.id || !accessToken) {
-        throw new Error('登录响应缺少 account.id 或 accessToken')
+      if (!account?.id || !sessionId || !accessToken) {
+        throw new V2HttpError(
+          resp.status,
+          'INVALID_RESPONSE_BODY',
+          `登录响应无效：缺少 account.id、sessionId 或 accessToken (HTTP ${resp.status}, requestId=${resp.requestId})`,
+          resp.requestId
+        )
       }
 
       await options.ws.disconnect('login_switch').catch(() => {})
@@ -233,6 +246,14 @@ export function createTauriAuthPort(options: CreateTauriAuthPortOptions): AuthPo
         body: input
       })
       const data = assertObjectResponseData(resp, '注册响应无效')
+      if (!data.account?.id) {
+        throw new V2HttpError(
+          resp.status,
+          'INVALID_RESPONSE_BODY',
+          `注册响应无效：缺少 account.id (HTTP ${resp.status}, requestId=${resp.requestId})`,
+          resp.requestId
+        )
+      }
       return data.account
     },
 

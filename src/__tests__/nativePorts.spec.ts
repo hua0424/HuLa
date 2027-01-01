@@ -901,6 +901,64 @@ describe('v2/platform/native ports bridge', () => {
       code: 'INVALID_RESPONSE_BODY',
       requestId: 'req-restore-null'
     })
+
+    // 4) 200 {} 或缺少必填字段（account.id / sessionId / accessToken）均抛出带 status/requestId 的 V2HttpError
+    invoke.mockReset()
+    invoke.mockResolvedValueOnce({ status: 200, requestId: 'req-login-empty-obj', bodyText: '{}' })
+    await expect(auth.login({ username: 'alice', password: 'pw' })).rejects.toMatchObject({
+      name: 'V2HttpError',
+      status: 200,
+      code: 'INVALID_RESPONSE_BODY',
+      requestId: 'req-login-empty-obj'
+    })
+
+    invoke.mockResolvedValueOnce({
+      status: 200,
+      requestId: 'req-login-no-sess',
+      bodyText: JSON.stringify({
+        account: { id: 'usr_1', username: 'alice', displayName: 'Alice', avatarUrl: null },
+        accessToken: 'tok_1'
+      })
+    })
+    await expect(auth.login({ username: 'alice', password: 'pw' })).rejects.toMatchObject({
+      name: 'V2HttpError',
+      status: 200,
+      code: 'INVALID_RESPONSE_BODY',
+      requestId: 'req-login-no-sess'
+    })
+    expect(invoke.mock.calls.some(([cmd]) => cmd === 'v2_session_activate')).toBe(false)
+
+    invoke.mockResolvedValueOnce({ status: 200, requestId: 'req-reg-empty-obj', bodyText: '{}' })
+    await expect(auth.register!({ username: 'alice', password: 'pw', displayName: 'Alice' })).rejects.toMatchObject({
+      name: 'V2HttpError',
+      status: 200,
+      code: 'INVALID_RESPONSE_BODY',
+      requestId: 'req-reg-empty-obj'
+    })
+
+    invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'v2_session_get_state') {
+        return {
+          active: true,
+          sessionEpoch: 3,
+          deploymentKey: 'http://huahome.top:18760/api/v2',
+          accountId: 'usr_1',
+          sessionId: 'sess_1',
+          apiBaseUrl: 'http://huahome.top:18760/api/v2'
+        }
+      }
+      if (cmd === 'v2_http_request') {
+        return { status: 200, requestId: 'req-restore-empty-obj', bodyText: '{}' }
+      }
+      return null
+    })
+    await expect(auth.restoreSession()).rejects.toMatchObject({
+      name: 'V2HttpError',
+      status: 200,
+      code: 'INVALID_RESPONSE_BODY',
+      requestId: 'req-restore-empty-obj'
+    })
+    expect(auth.getSession()).toBeNull()
   })
 
   it('tauriWsPort hands WS_CONNECT_TIMEOUT and WS_AUTH_SEND_TIMEOUT errors to reconnect state machine', async () => {
