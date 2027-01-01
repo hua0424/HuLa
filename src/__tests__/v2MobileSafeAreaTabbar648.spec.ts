@@ -165,7 +165,10 @@ describe('v2 #648 android safe-area fallback & mobile tabbar sizing', () => {
       'utf8'
     )
 
-    expect(mainActivitySrc).toContain('enableEdgeToEdge()')
+    expect(mainActivitySrc).toContain('import androidx.activity.SystemBarStyle')
+    expect(mainActivitySrc).toMatch(
+      /enableEdgeToEdge\([\s\S]*statusBarStyle\s*=\s*SystemBarStyle\.light\(Color\.TRANSPARENT,\s*Color\.TRANSPARENT\)[\s\S]*navigationBarStyle\s*=\s*SystemBarStyle\.light\(Color\.TRANSPARENT,\s*Color\.TRANSPARENT\)[\s\S]*\)/
+    )
     expect(mainActivitySrc).toContain('WindowInsetsCompat.Type.systemBars()')
     expect(mainActivitySrc).toContain('WindowInsetsCompat.Type.displayCutout()')
     expect(mainActivitySrc).toContain('WindowInsetsCompat.Type.ime()')
@@ -178,7 +181,23 @@ describe('v2 #648 android safe-area fallback & mobile tabbar sizing', () => {
     expect(mainActivitySrc).toContain('WindowInsetsCompat.CONSUMED')
 
     const themesXml = readFileSync(resolve(root, 'src-tauri/gen/android/app/src/main/res/values/themes.xml'), 'utf8')
-    expect(themesXml).toContain('<item name="android:windowLightStatusBar">true</item>')
-    expect(themesXml).toContain('<item name="android:windowLightNavigationBar">true</item>')
+    const nightThemesXml = readFileSync(
+      resolve(root, 'src-tauri/gen/android/app/src/main/res/values-night/themes.xml'),
+      'utf8'
+    )
+    const syncedThemeAttrs = [
+      ['android:statusBarColor', '@android:color/transparent'],
+      ['android:navigationBarColor', '@android:color/transparent'],
+      ['android:windowLightStatusBar', 'true'],
+      ['android:windowLightNavigationBar', 'true'],
+      ['android:windowDrawsSystemBarBackgrounds', 'true'],
+      ['android:enforceStatusBarContrast', 'false'],
+      ['android:enforceNavigationBarContrast', 'false']
+    ] as const
+    for (const [attr, expectedValue] of syncedThemeAttrs) {
+      const itemTag = `<item name="${attr}">${expectedValue}</item>`
+      expect(themesXml).toContain(itemTag)
+      expect(nightThemesXml).toContain(itemTag)
+    }
   })
 })
