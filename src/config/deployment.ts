@@ -3,7 +3,7 @@ import type { RuntimePlatform } from '@/platform/runtime'
 
 export const DEFAULT_V2_API_PATH = '/api/v2'
 export const DEFAULT_V2_WS_PATH = '/ws/chat'
-export const DEFAULT_NATIVE_V2_API_BASE_URL = 'http://localhost:8088/api/v2'
+export const DEFAULT_NATIVE_V2_API_BASE_URL = 'http://huahome.top:18760/api/v2'
 
 const SAFE_ACCOUNT_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/
 const HASHED_SEGMENT_PREFIX = '_h_'

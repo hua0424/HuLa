@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   buildAccountScopeSegment,
   computeDeploymentHash,
+  DEFAULT_NATIVE_V2_API_BASE_URL,
   encodeSafeAccountKey,
   normalizeDeploymentKey,
   resolveV2ApiUrl,
@@ -103,6 +104,18 @@ describe('v2/config/deployment', () => {
       expect(httpsHost.deploymentKey).toBe('https://chat.example.com/api/v2')
     })
 
+    it('defaults native platforms to http://huahome.top:18760/api/v2 and derived ws://huahome.top:18760/ws/chat', () => {
+      expect(DEFAULT_NATIVE_V2_API_BASE_URL).toBe('http://huahome.top:18760/api/v2')
+
+      for (const runtimePlatform of ['tauri-windows', 'tauri-android'] as const) {
+        const endpoints = resolveV2Endpoints({ runtimePlatform })
+        expect(endpoints.deploymentKey).toBe('http://huahome.top:18760/api/v2')
+        expect(endpoints.apiBaseUrl).toBe('http://huahome.top:18760/api/v2')
+        expect(endpoints.wsUrl).toBe('ws://huahome.top:18760/ws/chat')
+        expect(endpoints.deploymentHash).toBe(computeDeploymentHash('http://huahome.top:18760/api/v2'))
+      }
+    })
+
     it('resolves native HTTP and WS endpoints cleanly', () => {
       const native = resolveV2Endpoints({
         runtimePlatform: 'tauri-windows',
@@ -130,9 +143,9 @@ describe('v2/config/deployment', () => {
       expect(win15400.wsUrl).toBe('ws://127.0.0.1:15400/ws/chat')
       expect(win15400.deploymentKey).toBe('http://127.0.0.1:15400/api/v2')
       expect(win15400.deploymentHash).toBe(computeDeploymentHash('http://127.0.0.1:15400/api/v2'))
-      expect(win15400.deploymentHash).not.toBe(computeDeploymentHash('http://localhost:8088/api/v2'))
+      expect(win15400.deploymentHash).not.toBe(computeDeploymentHash(DEFAULT_NATIVE_V2_API_BASE_URL))
       expect(buildAccountScopeSegment(win15400.deploymentKey, 'usr_alice')).not.toBe(
-        buildAccountScopeSegment('http://localhost:8088/api/v2', 'usr_alice')
+        buildAccountScopeSegment(DEFAULT_NATIVE_V2_API_BASE_URL, 'usr_alice')
       )
     })
 
@@ -160,7 +173,7 @@ describe('v2/config/deployment', () => {
       expect(winCi15400.wsUrl).toBe('ws://192.168.8.83:15400/ws/chat')
       expect(winCi15400.deploymentKey).toBe('http://192.168.8.83:15400/api/v2')
       expect(winCi15400.deploymentHash).toBe(computeDeploymentHash('http://192.168.8.83:15400/api/v2'))
-      expect(winCi15400.deploymentHash).not.toBe(computeDeploymentHash('http://localhost:8088/api/v2'))
+      expect(winCi15400.deploymentHash).not.toBe(computeDeploymentHash(DEFAULT_NATIVE_V2_API_BASE_URL))
       expect(winCi15400.deploymentHash).not.toBe(computeDeploymentHash('http://127.0.0.1:15400/api/v2'))
 
       vi.stubEnv('VITE_V2_API_BASE_URL', '')
