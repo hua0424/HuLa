@@ -180,6 +180,8 @@ export function useV2Shell(options: UseV2ShellOptions = {}) {
     }
   )
 
+  const isDocumentVisible = () => typeof document === 'undefined' || document.visibilityState !== 'hidden'
+
   const canAutoMarkActiveRoomRead = computed(() => {
     if (!sessionStore.isAuthenticated) return false
     if (activeTab.value !== 'chat') return false
@@ -188,11 +190,23 @@ export function useV2Shell(options: UseV2ShellOptions = {}) {
     return true
   })
 
+  const canMarkActiveRoomReadNow = () => canAutoMarkActiveRoomRead.value && isDocumentVisible()
+
   const autoMarkReadPredicate = () => canAutoMarkActiveRoomRead.value
   chatStore.setAutoMarkReadPredicate(autoMarkReadPredicate)
 
+  watch(
+    [canAutoMarkActiveRoomRead, () => chatStore.activeRoomId],
+    ([canMark, nextRoomId], [prevCanMark, prevRoomId]) => {
+      // 仅在既有活跃房由不可见/遮挡恢复为可见可标已读时立即补标，避免新切房加载未完成前抢先误标旧房已读
+      if (canMark && prevCanMark === false && nextRoomId && nextRoomId === prevRoomId && isDocumentVisible()) {
+        void chatStore.markRoomRead(nextRoomId).catch(() => {})
+      }
+    }
+  )
+
   const handleForegroundCalibrate = () => {
-    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+    if (!isDocumentVisible()) return
     if (sessionStore.isAuthenticated && chatStore.activeRoomId && !chatStore.isActiveTopicUnjoined) {
       void botStore.calibrateActiveRoomTasks()
       if (canAutoMarkActiveRoomRead.value) {
@@ -539,7 +553,7 @@ export function useV2Shell(options: UseV2ShellOptions = {}) {
   }
 
   const handleMarkRead = async () => {
-    if (!chatStore.activeRoomId) return
+    if (!chatStore.activeRoomId || !canMarkActiveRoomReadNow()) return
     await chatStore.markRoomRead(chatStore.activeRoomId).catch(() => {})
   }
 

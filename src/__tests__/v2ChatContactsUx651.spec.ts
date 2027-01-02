@@ -2,6 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h, nextTick, ref } from 'vue'
+import { createMemoryHistory, createRouter } from 'vue-router'
 import {
   makeBotDetail as baseMakeBotDetail,
   makeDeferred,
@@ -42,6 +43,7 @@ import type {
 import { createPlatformContainer } from '@/platform'
 import type { PublicUser } from '@/platform/contracts/auth'
 import { useV2Shell } from '@/views/useV2Shell'
+import V2DesktopShellView from '@/views/V2DesktopShellView.vue'
 
 const makeUser = (id: string, displayName: string, overrides: Partial<PublicUser> = {}): PublicUser =>
   baseMakePublicUser({
@@ -2281,6 +2283,183 @@ describe('v2 #651 chat & contacts 12 UX refinements', () => {
       expect(directSettings.find('[data-testid="v2-bot-direct-global-error"]').exists()).toBe(false)
       expect(directSettings.emitted('feedback')).toBeUndefined()
       directSettings.unmount()
+    })
+
+    it('R8 (R2 follow-up): real V2DesktopShellView + V2ChatPane recovers markRoomRead on tab/overlay restore, gates mark-read during profile overlay or hidden document, and preserves manual direct mark-read & task calibration', async () => {
+      const platform = createPlatformContainer({ mode: 'mock', runtimePlatform: 'tauri-windows' })
+      const sessionStore = useV2SessionStore()
+      const chatStore = useV2ChatStore()
+      const contactsStore = useV2ContactsStore()
+      const botStore = useV2BotStore()
+      sessionStore.bindPlatform(platform)
+
+      const alice = makeUser('usr_owner_01', 'Owner Alice')
+      const bob = makeUser('usr_peer_01', 'Peer Bob')
+      seedAuthenticatedSession(sessionStore, alice)
+      contactsStore.usersById[bob.id] = bob
+      contactsStore.contacts = [{ user: bob, remark: null }]
+
+      vi.spyOn(platform.http, 'request').mockImplementation(async (req) => {
+        if (req.path.endsWith('/read-position') && req.method === 'PUT') {
+          return { status: 200, requestId: 'req_rp_r8', headers: {}, data: { roomId: 'dm_r8', readSeq: '20' } }
+        }
+        return { status: 200, requestId: 'req_ok_r8', headers: {}, data: { items: [], nextCursor: null } }
+      })
+
+      chatStore.roomsById.dm_r8 = {
+        roomId: 'dm_r8',
+        roomType: 'DIRECT',
+        name: 'Peer Bob',
+        avatarUrl: null,
+        announcement: null,
+        allMuted: false,
+        peerUserId: bob.id,
+        ownerId: null,
+        memberEpoch: '1',
+        membershipVersion: '1',
+        pinned: false,
+        muted: false,
+        roomLastSeq: '10',
+        serverUnreadCount: 2,
+        previewJson: null,
+        updatedAt: '2027-01-02T10:00:00.000Z'
+      }
+      chatStore.messagesByRoom.dm_r8 = [
+        {
+          messageId: 'm_r8_10',
+          roomId: 'dm_r8',
+          seq: '10',
+          senderId: bob.id,
+          senderType: 'HUMAN',
+          kind: 'TEXT',
+          bodyJson: JSON.stringify({ text: 'hello' }),
+          inReplyTo: null,
+          mentionsJson: null,
+          clientMessageId: null,
+          committedAt: '2027-01-02T10:00:00.000Z'
+        }
+      ]
+      chatStore.activeParentRoomId = 'dm_r8'
+      chatStore.activeRoomId = 'dm_r8'
+
+      const router = createRouter({
+        history: createMemoryHistory(),
+        routes: [{ path: '/v2/chat', meta: { layoutMode: 'desktop' }, component: V2DesktopShellView }]
+      })
+      await router.push('/v2/chat')
+      await router.isReady()
+
+      Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
+
+      const markReadSpy = vi.spyOn(chatStore, 'markRoomRead').mockResolvedValue('20')
+      const calibrateSpy = vi.spyOn(botStore, 'calibrateActiveRoomTasks').mockResolvedValue()
+
+      const wrapper = mount(V2DesktopShellView, {
+        attachTo: document.body,
+        global: { plugins: [router] }
+      })
+      await flushPromises()
+      expect(wrapper.find('[data-testid="v2-chat-pane"]').exists()).toBe(true)
+
+      try {
+        // Positive path 1: returning to chat tab from contacts / notifications / bot triggers markRoomRead
+        for (const navTestId of ['v2-nav-contacts', 'v2-nav-notifications', 'v2-nav-bot'] as const) {
+          await wrapper.get(`[data-testid="${navTestId}"]`).trigger('click')
+          await flushPromises()
+          markReadSpy.mockClear()
+
+          await wrapper.get('[data-testid="v2-nav-chat"]').trigger('click')
+          await flushPromises()
+          expect(markReadSpy).toHaveBeenCalledWith('dm_r8')
+        }
+
+        // Returning to chat tab while document is hidden must NOT mark read
+        await wrapper.get('[data-testid="v2-nav-contacts"]').trigger('click')
+        await flushPromises()
+        Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true })
+        markReadSpy.mockClear()
+        await wrapper.get('[data-testid="v2-nav-chat"]').trigger('click')
+        await flushPromises()
+        expect(markReadSpy).not.toHaveBeenCalled()
+        Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
+
+        // Negative path 1: profile modal overlay open blocks V2ChatPane mark-read on incoming message while keeping calibrateActiveRoomTasks
+        await wrapper.get('[data-testid="v2-nav-profile"]').trigger('click')
+        await flushPromises()
+        expect(wrapper.find('[data-testid="v2-profile-modal-backdrop"]').exists()).toBe(true)
+        markReadSpy.mockClear()
+        calibrateSpy.mockClear()
+
+        chatStore.messagesByRoom.dm_r8 = [
+          ...chatStore.messagesByRoom.dm_r8,
+          {
+            messageId: 'm_r8_11',
+            roomId: 'dm_r8',
+            seq: '11',
+            senderId: bob.id,
+            senderType: 'HUMAN',
+            kind: 'TEXT',
+            bodyJson: JSON.stringify({ text: 'msg while profile modal open' }),
+            inReplyTo: null,
+            mentionsJson: null,
+            clientMessageId: null,
+            committedAt: '2027-01-02T10:01:00.000Z'
+          }
+        ]
+        await flushPromises()
+        expect(markReadSpy).not.toHaveBeenCalled()
+
+        document.dispatchEvent(new Event('visibilitychange'))
+        await flushPromises()
+        expect(calibrateSpy).toHaveBeenCalledTimes(1)
+        expect(markReadSpy).not.toHaveBeenCalled()
+
+        // Positive path 2: closing profile modal overlay (profileModalOpen: true -> false) triggers recovery markRoomRead
+        markReadSpy.mockClear()
+        await wrapper.get('[data-testid="v2-profile-modal-close"]').trigger('click')
+        await flushPromises()
+        expect(wrapper.find('[data-testid="v2-profile-modal-backdrop"]').exists()).toBe(false)
+        expect(markReadSpy).toHaveBeenCalledWith('dm_r8')
+
+        // Negative path 2: document.visibilityState === 'hidden' blocks V2ChatPane mark-read on incoming message
+        Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true })
+        markReadSpy.mockClear()
+        chatStore.messagesByRoom.dm_r8 = [
+          ...chatStore.messagesByRoom.dm_r8,
+          {
+            messageId: 'm_r8_12',
+            roomId: 'dm_r8',
+            seq: '12',
+            senderId: bob.id,
+            senderType: 'HUMAN',
+            kind: 'TEXT',
+            bodyJson: JSON.stringify({ text: 'msg while document hidden' }),
+            inReplyTo: null,
+            mentionsJson: null,
+            clientMessageId: null,
+            committedAt: '2027-01-02T10:02:00.000Z'
+          }
+        ]
+        await flushPromises()
+        expect(markReadSpy).not.toHaveBeenCalled()
+
+        // Visible direct chat manual mark-read button & foreground calibration remain intact
+        Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
+        markReadSpy.mockClear()
+        calibrateSpy.mockClear()
+        await wrapper.get('[data-testid="v2-chat-mark-read"]').trigger('click')
+        await flushPromises()
+        expect(markReadSpy).toHaveBeenCalledWith('dm_r8')
+
+        markReadSpy.mockClear()
+        document.dispatchEvent(new Event('visibilitychange'))
+        await flushPromises()
+        expect(calibrateSpy).toHaveBeenCalledTimes(1)
+        expect(markReadSpy).toHaveBeenCalledWith('dm_r8')
+      } finally {
+        Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
+        wrapper.unmount()
+      }
     })
   })
 })
