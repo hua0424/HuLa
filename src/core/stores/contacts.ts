@@ -26,6 +26,9 @@ export const useV2ContactsStore = defineStore('v2-contacts', () => {
   const notifications = ref<NotificationItemDto[]>([])
   const notificationsNextCursor = ref<string | null>(null)
   const notificationsHasMore = ref(false)
+  // #651 D1：独立待处理好友通知状态，与全量 notifications 严格隔离（严禁覆盖系统通知中心）
+  const pendingContactRequests = ref<NotificationItemDto[]>([])
+  const loadingPendingContactRequests = ref(false)
   const blockedUserIds = ref<string[]>([])
   const loadingContacts = ref(false)
   const loadingNotifications = ref(false)
@@ -36,10 +39,13 @@ export const useV2ContactsStore = defineStore('v2-contacts', () => {
   let searchGen = 0
   let notificationsGen = 0
   let notificationsLoadSeq = 0
+  let pendingContactRequestsGen = 0
 
   const unreadNotificationCount = computed(
     () => notifications.value.filter((item) => item.seenAt === null || item.status === 'PENDING').length
   )
+
+  const pendingContactRequestCount = computed(() => pendingContactRequests.value.length)
 
   const contactByUserId = computed<Record<string, ContactItemDto>>(() => {
     const map: Record<string, ContactItemDto> = {}
@@ -247,11 +253,14 @@ export const useV2ContactsStore = defineStore('v2-contacts', () => {
         (error.status === 409 || error.status === 404) &&
         ctx.platform.sessionEpoch.isCurrent(epoch)
       ) {
-        await refreshNotifications(epoch).catch(() => {})
+        await Promise.allSettled([refreshNotifications(epoch), refreshPendingContactRequests(epoch)])
       }
       throw error
     }
     ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Contacts.decideFriendRequest')
+
+    // 乐观移除待处理好友列表项，随后异步重拉校准
+    pendingContactRequests.value = pendingContactRequests.value.filter((item) => item.subjectId !== requestId)
 
     const nextStatus = resp.data.contactRequest.status
     const matching = notifications.value.filter(
@@ -279,7 +288,7 @@ export const useV2ContactsStore = defineStore('v2-contacts', () => {
       await syncContacts(epoch)
       ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Contacts.decideFriendRequest.afterContacts')
     }
-    await refreshNotifications(epoch)
+    await Promise.allSettled([refreshNotifications(epoch), refreshPendingContactRequests(epoch)])
     return resp.data.contactRequest
   }
 
@@ -549,10 +558,50 @@ export const useV2ContactsStore = defineStore('v2-contacts', () => {
     return resp.data
   }
 
+  /**
+   * 仅拉取待处理好友申请通知（kind=CONTACT_REQUEST & status=PENDING，limit=100），
+   * 专供联系人页「新的朋友」使用，严禁写入或覆盖全量 notifications。
+   */
+  const refreshPendingContactRequests = async (expectedEpoch?: number): Promise<NotificationItemDto[]> => {
+    const ctx = getV2CoreContext()
+    const epoch = expectedEpoch ?? ctx.platform.sessionEpoch.current
+    if (!ctx.platform.sessionEpoch.isCurrent(epoch)) return []
+
+    const myGen = ++pendingContactRequestsGen
+    loadingPendingContactRequests.value = true
+    try {
+      const resp = await ctx.api.listNotifications({ kind: 'CONTACT_REQUEST', status: 'PENDING', limit: 100 }, epoch)
+      ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Contacts.refreshPendingContactRequests')
+      if (myGen !== pendingContactRequestsGen) {
+        return pendingContactRequests.value
+      }
+      const filtered = (resp.data.items ?? []).filter(
+        (item) => item.kind === 'CONTACT_REQUEST' && item.status === 'PENDING'
+      )
+      pendingContactRequests.value = filtered
+      const actorIds = filtered.map((item) => item.actorId).filter(Boolean)
+      if (actorIds.length > 0) {
+        void resolveUsers(actorIds, epoch).catch(() => {})
+      }
+      return pendingContactRequests.value
+    } catch (error) {
+      if (error instanceof SessionEpochStaleError) return []
+      throw error
+    } finally {
+      if (myGen === pendingContactRequestsGen && ctx.platform.sessionEpoch.isCurrent(epoch)) {
+        loadingPendingContactRequests.value = false
+      }
+    }
+  }
+
   const handleNotificationsChanged = async (payload: NotificationsChangedFramePayload, epoch: number) => {
     const ctx = getV2CoreContext()
     if (!ctx.platform.sessionEpoch.isCurrent(epoch)) return
-    await refreshNotifications(epoch)
+    const tasks: Array<Promise<unknown>> = [refreshNotifications(epoch)]
+    if (payload.kind === 'CONTACT_REQUEST') {
+      tasks.push(refreshPendingContactRequests(epoch))
+    }
+    await Promise.allSettled(tasks)
     if (!ctx.platform.sessionEpoch.isCurrent(epoch)) return
     if (payload.status === 'ACCEPTED') {
       const matched = notifications.value.find((item) => item.notificationId === payload.notificationId)
@@ -622,6 +671,7 @@ export const useV2ContactsStore = defineStore('v2-contacts', () => {
     searchGen += 1
     notificationsGen += 1
     notificationsLoadSeq += 1
+    pendingContactRequestsGen += 1
     contacts.value = []
     usersById.value = {}
     searchResults.value = []
@@ -629,6 +679,8 @@ export const useV2ContactsStore = defineStore('v2-contacts', () => {
     notifications.value = []
     notificationsNextCursor.value = null
     notificationsHasMore.value = false
+    pendingContactRequests.value = []
+    loadingPendingContactRequests.value = false
     blockedUserIds.value = []
     loadingContacts.value = false
     loadingNotifications.value = false
@@ -645,6 +697,9 @@ export const useV2ContactsStore = defineStore('v2-contacts', () => {
     notifications,
     notificationsNextCursor,
     notificationsHasMore,
+    pendingContactRequests,
+    loadingPendingContactRequests,
+    pendingContactRequestCount,
     blockedUserIds,
     loadingContacts,
     loadingNotifications,
@@ -662,6 +717,7 @@ export const useV2ContactsStore = defineStore('v2-contacts', () => {
     updateRemark,
     deleteContact,
     refreshNotifications,
+    refreshPendingContactRequests,
     loadMoreNotifications,
     markNotificationSeen,
     handleNotificationsChanged,

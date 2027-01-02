@@ -471,6 +471,11 @@ export const useV2ChatStore = defineStore('v2-chat', () => {
       lastMentionSeq: nextMentionSeq,
       name: topic.name,
       avatarUrl: null,
+      ...(topic.announcement !== undefined
+        ? { announcement: topic.announcement }
+        : existing?.announcement !== undefined
+          ? { announcement: existing.announcement }
+          : {}),
       peerUserId: topic.parentRoomType === 'DIRECT' ? (parentRoom?.peerUserId ?? existing?.peerUserId ?? null) : null,
       ownerId: topic.parentRoomType === 'GROUP' ? (parentRoom?.ownerId ?? existing?.ownerId ?? null) : null,
       ...(topic.parentRoomType === 'GROUP' && (parentRoom?.myRole ?? existing?.myRole) !== undefined
@@ -1148,6 +1153,11 @@ export const useV2ChatStore = defineStore('v2-chat', () => {
           : {}),
       name: dto.name ?? '',
       avatarUrl: dto.avatarUrl ?? null,
+      ...(dto.announcement !== undefined
+        ? { announcement: dto.announcement }
+        : existingRoom?.announcement !== undefined
+          ? { announcement: existingRoom.announcement }
+          : {}),
       peerUserId: dto.peerUserId ?? null,
       ownerId: dto.ownerId ?? null,
       ...(myRole !== undefined ? { myRole } : {}),
@@ -3237,9 +3247,19 @@ export const useV2ChatStore = defineStore('v2-chat', () => {
       void topicActions.loadTopics(parentId, { expectedEpoch: epoch }).catch(() => {})
     }
     if (activeRoomId.value && roomsById.value[activeRoomId.value]) {
-      await loadRoomMessagesPage(activeRoomId.value, { limit: 50, expectedEpoch: epoch }).catch((err) => {
+      const targetActiveRoomId = activeRoomId.value
+      await loadRoomMessagesPage(targetActiveRoomId, { limit: 50, expectedEpoch: epoch }).catch((err) => {
         if (!isRoomForbiddenError(err)) throw err
       })
+      const isPageVisible = typeof document === 'undefined' || document.visibilityState !== 'hidden'
+      if (
+        ctx.platform.sessionEpoch.isCurrent(epoch) &&
+        activeRoomId.value === targetActiveRoomId &&
+        !isActiveTopicUnjoined.value &&
+        isPageVisible
+      ) {
+        void markRoomRead(targetActiveRoomId).catch(() => {})
+      }
     }
   }
 

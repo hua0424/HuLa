@@ -10,6 +10,7 @@ import type {
   BotDetail,
   BotHistorySessionDto,
   BotHistoryTurnDto,
+  BotRuntimeMetaDto,
   BotSharePolicy,
   FrameworkModelDto,
   HostCreateResponseDto,
@@ -39,6 +40,10 @@ export interface V2HostFrameworkModelsEntry {
 
 export function makeHostFrameworkKey(hostId: string, frameworkId: string): string {
   return `${hostId}::${frameworkId}`
+}
+
+export function makeBotRuntimeMetaKey(botId: string, roomId?: string | null): string {
+  return `${botId}::${roomId?.trim() || ''}`
 }
 
 export function resolveHistorySessionRoomKey(session: BotHistorySessionDto): string {
@@ -85,12 +90,18 @@ export const useV2BotAdminStore = defineStore('v2-bot-admin', () => {
   const botAccessError = ref<string | null>(null)
   const revokingAccessKeys = ref<Record<string, boolean>>({})
 
+  // === 非主人只读运行元数据缓存（key = `${botId}::${roomId || ''}`，严格仅含 frameworkId/modelId/reasoningEffort） ===
+  const botRuntimeMetaByKey = ref<Record<string, BotRuntimeMetaDto>>({})
+  const loadingBotRuntimeByKey = ref<Record<string, boolean>>({})
+  const botRuntimeErrorByKey = ref<Record<string, string>>({})
+
   let hostsOpGen = 0
   let botsOpGen = 0
   let botAccessGen = 0
   let historySessionsGen = 0
   let historyTurnsGen = 0
   const modelsReqGenByKey = new Map<string, number>()
+  const botRuntimeReqGenByKey = new Map<string, number>()
 
   // === 派生视图 ===
   const botsByHostId = computed<Record<string, BotDetail[]>>(() => {
@@ -822,12 +833,67 @@ export const useV2BotAdminStore = defineStore('v2-bot-admin', () => {
     }
   }
 
+  const loadBotRuntimeMeta = async (botId: string, roomId?: string | null): Promise<BotRuntimeMetaDto | null> => {
+    const ctx = getV2CoreContext()
+    const epoch = ctx.platform.sessionEpoch.current
+    if (!ctx.platform.sessionEpoch.isCurrent(epoch)) return null
+
+    const trimmedRoomId = roomId?.trim() || undefined
+    const key = makeBotRuntimeMetaKey(botId, trimmedRoomId)
+    const gen = (botRuntimeReqGenByKey.get(key) ?? 0) + 1
+    botRuntimeReqGenByKey.set(key, gen)
+    loadingBotRuntimeByKey.value = { ...loadingBotRuntimeByKey.value, [key]: true }
+    if (botRuntimeErrorByKey.value[key]) {
+      const nextErr = { ...botRuntimeErrorByKey.value }
+      delete nextErr[key]
+      botRuntimeErrorByKey.value = nextErr
+    }
+
+    try {
+      const resp = await ctx.api.getBotRuntimeMeta(botId, trimmedRoomId, epoch)
+      ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Bot.loadBotRuntimeMeta')
+      if (botRuntimeReqGenByKey.get(key) !== gen) {
+        return botRuntimeMetaByKey.value[key] ?? null
+      }
+      const normalized: BotRuntimeMetaDto = {
+        botId: resp.data.botId,
+        ...(resp.data.roomId ? { roomId: resp.data.roomId } : {}),
+        frameworkId: resp.data.frameworkId ?? null,
+        modelId: resp.data.modelId ?? null,
+        reasoningEffort: resp.data.reasoningEffort ?? null
+      }
+      botRuntimeMetaByKey.value = {
+        ...botRuntimeMetaByKey.value,
+        [key]: normalized
+      }
+      return normalized
+    } catch (error) {
+      if (error instanceof SessionEpochStaleError || !ctx.platform.sessionEpoch.isCurrent(epoch)) {
+        return null
+      }
+      if (botRuntimeReqGenByKey.get(key) === gen) {
+        botRuntimeErrorByKey.value = {
+          ...botRuntimeErrorByKey.value,
+          [key]: formatHostRpcError(error)
+        }
+      }
+      throw error
+    } finally {
+      if (botRuntimeReqGenByKey.get(key) === gen && ctx.platform.sessionEpoch.isCurrent(epoch)) {
+        const nextLoading = { ...loadingBotRuntimeByKey.value }
+        delete nextLoading[key]
+        loadingBotRuntimeByKey.value = nextLoading
+      }
+    }
+  }
+
   const reset = () => {
     hostsOpGen += 1
     botsOpGen += 1
     historySessionsGen += 1
     historyTurnsGen += 1
     modelsReqGenByKey.clear()
+    botRuntimeReqGenByKey.clear()
 
     hosts.value = []
     hostsLoaded.value = false
@@ -845,6 +911,10 @@ export const useV2BotAdminStore = defineStore('v2-bot-admin', () => {
     modelsCacheByHostFramework.value = {}
     loadingModelsByKey.value = {}
     modelsErrorByKey.value = {}
+
+    botRuntimeMetaByKey.value = {}
+    loadingBotRuntimeByKey.value = {}
+    botRuntimeErrorByKey.value = {}
 
     clearHistory()
     clearBotAccess()
@@ -891,6 +961,9 @@ export const useV2BotAdminStore = defineStore('v2-bot-admin', () => {
     loadingBotAccess,
     botAccessError,
     revokingAccessKeys,
+    botRuntimeMetaByKey,
+    loadingBotRuntimeByKey,
+    botRuntimeErrorByKey,
     selectHost,
     loadHosts,
     createHost,
@@ -899,6 +972,7 @@ export const useV2BotAdminStore = defineStore('v2-bot-admin', () => {
     rotateHostSecret,
     scanHost,
     loadFrameworkModels,
+    loadBotRuntimeMeta,
     clearIssuedHostSecret,
     loadBots,
     loadHostsAndBots,

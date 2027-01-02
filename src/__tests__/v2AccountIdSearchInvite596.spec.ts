@@ -4,8 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import V2BotManagementPanel from '@/components/V2BotManagementPanel.vue'
 import V2ContactsPane from '@/components/V2ContactsPane.vue'
+import V2GroupInviteModal from '@/components/V2GroupInviteModal.vue'
 import V2ProfilePane from '@/components/V2ProfilePane.vue'
-import V2RoomSettingsPanel from '@/components/V2RoomSettingsPanel.vue'
+import V2RoomRightRail from '@/components/V2RoomRightRail.vue'
 import { resetV2CoreContextForTest } from '@/core/context'
 import { useV2BotStore } from '@/core/stores/bot'
 import { useV2ContactsStore } from '@/core/stores/contacts'
@@ -174,19 +175,24 @@ describe('v2 #596 accountId display/copy, unified contact search, and group quic
     )
     contactsWrapper.unmount()
 
-    // 4) 群成员列表：展示 accountId、复制按钮与 Bot 标识，不暴露 Bot 占位 username
-    const settingsWrapper = mount(V2RoomSettingsPanel, {
-      props: { room: makeGroupRoom({ ownerId: humanUser.id }), botMode: 'ALL' }
+    // 4) 群成员列表（A2 极简行 + 右键菜单摘要）：保留 Bot 标识、右键摘要展示 accountId 且不暴露 Bot 占位 username
+    const railWrapper = mount(V2RoomRightRail, {
+      props: { parentRoom: makeGroupRoom({ ownerId: humanUser.id }), botMode: 'ALL' }
     })
     await flushPromises()
-    expect(settingsWrapper.get('[data-testid="v2-group-member-account-id-u_dup_human"]').text()).toBe('u_dup_human')
-    expect(settingsWrapper.find('[data-testid="v2-group-member-bot-badge-u_dup_human"]').exists()).toBe(false)
-    expect(settingsWrapper.get('[data-testid="v2-group-member-account-id-bot_dup_1"]').text()).toBe('bot_dup_1')
-    expect(settingsWrapper.get('[data-testid="v2-group-member-bot-badge-bot_dup_1"]').text()).toBe('Bot')
-    expect(settingsWrapper.get('[data-testid="v2-group-member-bot_dup_1"]').text()).not.toContain(
+    expect(railWrapper.find('[data-testid="v2-group-member-bot-badge-u_dup_human"]').exists()).toBe(false)
+    expect(railWrapper.get('[data-testid="v2-group-member-bot-badge-bot_dup_1"]').text()).toBe('Bot')
+    expect(railWrapper.get('[data-testid="v2-group-member-bot_dup_1"]').text()).not.toContain(
       'bot_internal_placeholder_01'
     )
-    settingsWrapper.unmount()
+    await railWrapper.get('[data-testid="v2-group-member-u_dup_human"]').trigger('contextmenu')
+    expect(railWrapper.get('[data-testid="v2-context-menu-header"]').text()).toContain('u_dup_human')
+    await railWrapper.get('[data-testid="v2-group-member-bot_dup_1"]').trigger('contextmenu')
+    expect(railWrapper.get('[data-testid="v2-context-menu-header"]').text()).toContain('bot_dup_1')
+    expect(railWrapper.get('[data-testid="v2-context-menu-header"]').text()).not.toContain(
+      'bot_internal_placeholder_01'
+    )
+    railWrapper.unmount()
   })
 
   it('displays both human and enabled Bot accounts in search results and refreshes contacts after Bot auto-accepted friend add', async () => {
@@ -419,33 +425,36 @@ describe('v2 #596 accountId display/copy, unified contact search, and group quic
 
     await sessionStore.login({ username: 'alice', password: 'password123' })
 
-    // Open group settings directly without visiting V2BotManagementPanel first
-    const wrapper = mount(V2RoomSettingsPanel, {
-      props: { room: makeGroupRoom(), botMode: 'ALL' }
+    // Open V2GroupInviteModal directly without visiting V2BotManagementPanel first
+    const wrapper = mount(V2GroupInviteModal, {
+      props: { open: false, room: makeGroupRoom(), members: membersDb, botMode: 'ALL' }
     })
+    await wrapper.setProps({ open: true })
     await flushPromises()
 
     expect(botFetchCount).toBe(1)
 
     // Included: non-member friend, deduplicated friended own Bot, and unfriended own enabled Bot across Hosts
-    expect(wrapper.find('[data-testid="v2-group-quick-invite-u_friend_out"]').exists()).toBe(true)
-    expect(wrapper.findAll('[data-testid="v2-group-quick-invite-bot_own_friended"]')).toHaveLength(1)
-    expect(wrapper.find('[data-testid="v2-group-quick-invite-bot_own_unfriended"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="v2-group-invite-option-u_friend_out"]').exists()).toBe(true)
+    expect(wrapper.findAll('[data-testid="v2-group-invite-option-bot_own_friended"]')).toHaveLength(1)
+    expect(wrapper.find('[data-testid="v2-group-invite-option-bot_own_unfriended"]').exists()).toBe(true)
 
-    // Excluded: existing group members & disabled Bot
-    expect(wrapper.find('[data-testid="v2-group-quick-invite-u_friend_in"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="v2-group-quick-invite-bot_own_in_group"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="v2-group-quick-invite-bot_own_disabled"]').exists()).toBe(false)
+    // Existing group members are marked as in-group & disabled; disabled Bot is excluded
+    expect(
+      (wrapper.get('[data-testid="v2-group-invite-checkbox-u_friend_in"]').element as HTMLInputElement).disabled
+    ).toBe(true)
+    expect(
+      (wrapper.get('[data-testid="v2-group-invite-checkbox-bot_own_in_group"]').element as HTMLInputElement).disabled
+    ).toBe(true)
+    expect(wrapper.find('[data-testid="v2-group-invite-option-bot_own_disabled"]').exists()).toBe(false)
 
-    // Quick-invite unfriended own enabled Bot
-    await wrapper.get('[data-testid="v2-group-quick-invite-bot_own_unfriended"]').trigger('click')
-    await flushPromises()
-    expect(invitedTargetIds).toContain('bot_own_unfriended')
-
-    // Manual accountId direct invite still works without prior friendship
+    // Invite unfriended own enabled Bot + manual accountId direct invite together
+    await wrapper.get('[data-testid="v2-group-invite-checkbox-bot_own_unfriended"]').trigger('change')
     await wrapper.get('[data-testid="v2-group-invite-input"]').setValue('bot_manual_direct_999')
+    await wrapper.get('[data-testid="v2-group-invite-direct-id"]').trigger('click')
     await wrapper.get('[data-testid="v2-group-invite-submit"]').trigger('click')
     await flushPromises()
+    expect(invitedTargetIds).toContain('bot_own_unfriended')
     expect(invitedTargetIds).toContain('bot_manual_direct_999')
 
     wrapper.unmount()

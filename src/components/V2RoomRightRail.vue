@@ -1,9 +1,12 @@
 <template>
   <aside
-    class="v2-scroll box-border max-w-full h-full overflow-y-auto bg-v2-canvas flex flex-col shrink-0 select-none"
-    :class="desktopLayout ? 'w-320px border-l border-solid border-v2-border' : 'w-full border-l-0'"
-    data-testid="v2-room-right-rail"
-    @click="closeDesktopMenu">
+    class="box-border max-w-full h-full bg-v2-canvas flex flex-col shrink-0 select-none"
+    :class="
+      desktopLayout
+        ? 'w-320px border-l border-solid border-v2-border overflow-hidden'
+        : 'v2-scroll w-full border-l-0 overflow-y-auto'
+    "
+    data-testid="v2-room-right-rail">
     <!-- 移动端顶栏（兼容既有 v2-settings-close 返回入口，桌面端无顶栏与收起按钮） -->
     <header
       v-if="!desktopLayout"
@@ -26,8 +29,8 @@
     <!-- 群聊态：顶部双 Tab（「话题与成员」默认 +「设置」） -->
     <div
       v-if="parentRoom.roomType === 'GROUP'"
-      class="h-44px shrink-0 border-b border-solid border-v2-border bg-v2-canvas flex items-stretch sticky z-10"
-      :class="desktopLayout ? 'top-0' : 'top-56px'"
+      class="h-44px shrink-0 border-b border-solid border-v2-border bg-v2-canvas flex items-stretch z-10"
+      :class="desktopLayout ? '' : 'sticky top-56px'"
       role="tablist"
       aria-label="群聊右侧栏切换"
       data-testid="v2-rail-group-tabs">
@@ -61,166 +64,227 @@
       </button>
     </div>
 
+    <!-- 右侧栏主体容器：桌面端按纵向预算分区独立滚动；移动端保持整页单滚 -->
     <div
-      class="p-16px flex flex-col gap-16px flex-1"
+      class="relative flex-1 flex flex-col"
+      :class="desktopLayout ? 'min-h-0 overflow-hidden' : ''"
       :style="!desktopLayout ? { paddingBottom: 'max(16px, env(safe-area-inset-bottom))' } : undefined">
+      <!-- A3/B1/C1：绝对定位浮层 5s 自动消失反馈 Toast（CLS=0，error 持久手动关闭） -->
       <div
         v-if="feedback"
-        class="px-10px py-8px rounded-8px text-12px border border-solid break-words"
+        class="absolute top-8px left-12px right-12px z-20 px-10px py-8px rounded-8px text-12px border border-solid shadow-[0_6px_18px_rgba(15,23,42,0.10)] flex items-start justify-between gap-8px break-words"
         :class="
           feedbackKind === 'error'
             ? 'bg-#fef2f2 text-v2-danger border-#fecaca'
             : 'bg-v2-ai-bg text-v2-ai-ink border-v2-ai-border'
         "
+        :role="feedbackKind === 'error' ? 'alert' : 'status'"
+        :aria-live="feedbackKind === 'error' ? 'assertive' : 'polite'"
         data-testid="v2-settings-feedback">
-        {{ feedback }}
+        <span class="flex-1 min-w-0">{{ feedback }}</span>
+        <button
+          type="button"
+          class="w-18px h-18px rounded-4px border-0 bg-transparent text-current opacity-70 hover:opacity-100 flex items-center justify-center cursor-pointer shrink-0"
+          data-testid="v2-settings-feedback-close"
+          aria-label="关闭提示"
+          @click="clearFeedback">
+          <X :size="12" />
+        </button>
       </div>
 
       <!-- ================= 群聊态：Tab 1 话题与成员 ================= -->
       <template v-if="parentRoom.roomType === 'GROUP' && activeGroupTab === 'topics'">
-        <!-- 上半区：话题列表 -->
-        <section class="flex flex-col gap-8px" data-testid="v2-topic-list-section">
-          <div class="flex items-center justify-between gap-8px">
-            <span class="text-12px font-600 text-v2-muted">话题列表</span>
-            <button
-              type="button"
-              class="inline-flex items-center gap-4px px-8px py-4px rounded-6px border border-solid border-v2-ai-border bg-v2-ai-bg text-v2-accent hover:border-v2-accent text-12px font-500 cursor-pointer transition-colors"
-              data-testid="v2-topic-create-open"
-              aria-label="新建话题"
-              @click="openCreateTopicModal">
-              <Plus :size="13" />
-              <span>新建话题</span>
-            </button>
-          </div>
-
-          <ul class="m-0 p-0 list-none flex flex-col gap-3px" data-testid="v2-topic-list">
-            <!-- 首项固定：主群聊 -->
-            <li>
-              <button
-                type="button"
-                class="w-full text-left flex items-center gap-8px px-10px py-8px rounded-8px border-0 cursor-pointer transition-colors text-13px"
-                :class="
-                  !activeTopic
-                    ? 'bg-v2-active text-v2-ai-ink font-600'
-                    : 'bg-transparent text-v2-ink hover:bg-v2-sidebar font-500'
-                "
-                data-testid="v2-topic-item-main"
-                @click="handleSelectMain">
-                <Pin :size="13" class="shrink-0 text-v2-muted" />
-                <span class="truncate flex-1">主群聊</span>
-              </button>
-            </li>
-
-            <!-- 群话题列表（按最近活跃时间倒序；桌面右键菜单，移动行操作菜单，严禁底部操作栏） -->
-            <li
-              v-for="topic in topics"
-              :key="topic.topicId"
-              class="group relative flex items-center gap-4px rounded-8px transition-colors"
-              :class="
-                activeTopic?.topicId === topic.topicId
-                  ? 'bg-v2-active text-v2-ai-ink'
-                  : 'text-v2-ink hover:bg-v2-sidebar'
-              "
-              :data-testid="`v2-topic-item-${topic.topicId}`"
-              @contextmenu.prevent="handleDesktopContextMenu($event, topic)">
-              <button
-                type="button"
-                class="flex-1 min-w-0 text-left flex items-center gap-7px px-10px py-8px rounded-8px border-0 bg-transparent cursor-pointer text-13px"
-                :class="activeTopic?.topicId === topic.topicId ? 'font-600 text-v2-ai-ink' : 'font-500 text-v2-ink'"
-                @click="handleSelectTopic(topic.topicId)">
-                <Hash :size="13" class="shrink-0 text-v2-muted" />
-                <span class="truncate flex-1">{{ topic.name }}</span>
-                <span
-                  v-if="!topic.joined"
-                  class="px-6px py-1px rounded-4px bg-v2-canvas border border-solid border-v2-border text-10px text-v2-muted font-500 shrink-0"
-                  :data-testid="`v2-topic-unjoined-badge-${topic.topicId}`">
-                  未加入
-                </span>
-                <span
-                  v-else-if="topic.hasUnreadMention"
-                  class="px-6px py-1px rounded-4px bg-v2-active border border-solid border-v2-ai-border text-10px font-600 text-v2-accent shrink-0"
-                  :data-testid="`v2-topic-mention-badge-${topic.topicId}`"
-                  aria-label="话题内有提及我的消息">
-                  @
-                </span>
-              </button>
-
-              <!-- 移动端话题行操作入口 -->
-              <button
-                v-if="!desktopLayout && getTopicMenuActions(topic).length > 0"
-                type="button"
-                class="w-32px h-32px mr-4px rounded-6px border-0 bg-transparent text-v2-muted hover:text-v2-ink flex items-center justify-center cursor-pointer shrink-0"
-                :data-testid="`v2-topic-row-menu-${topic.topicId}`"
-                :aria-label="`话题操作 ${topic.name}`"
-                @click.stop="openMobileTopicSheet(topic)">
-                <MoreHorizontal :size="16" />
-              </button>
-            </li>
-          </ul>
-        </section>
-
-        <!-- 下半区：成员列表（主群聊 -> 全群成员；已加入话题 -> 当前话题成员；未加入话题 -> 只读成员预览） -->
-        <V2GroupMemberList
+        <!-- A3：群公告 / 已加入群子话题独立公告区（未加入群话题隐藏，私聊无公告区） -->
+        <V2RoomAnnouncementCard
           v-if="!activeTopic"
-          :room-id="parentRoom.roomId"
-          :my-role="myGroupRole"
-          :current-user-id="currentUserId"
-          :desktop-layout="desktopLayout"
-          @feedback="handleFeedback"
-          @request-transfer-owner="requestGroupTransferOwner"
-          @request-remove-member="requestGroupRemoveMember" />
-
-        <!-- 已加入群话题：话题成员 + 邀请父群成员 + 移出 + 本人 Bot 工作目录入口 -->
-        <section
+          ref="announcementCardRef"
+          title="群公告"
+          :announcement="parentRoom.announcement ?? null"
+          :can-edit="groupPerms.canEditGroupInfo"
+          :saving="savingAnnouncement"
+          :error="announcementError"
+          test-id-prefix="v2-group-announcement"
+          @save="handleSaveGroupAnnouncement"
+          @cancel="announcementError = null" />
+        <V2RoomAnnouncementCard
           v-else-if="activeTopic.joined"
-          class="flex flex-col gap-10px pt-12px border-t border-solid border-v2-border"
-          data-testid="v2-topic-members-section">
-          <div class="flex items-center justify-between gap-8px">
-            <span class="text-12px font-600 text-v2-muted">话题成员 ({{ topicMembers.length }})</span>
-            <button
-              type="button"
-              class="inline-flex items-center gap-4px px-7px py-3px rounded-6px border border-solid border-v2-border bg-v2-canvas text-11px text-v2-accent hover:border-v2-accent cursor-pointer"
-              data-testid="v2-topic-add-member-open"
-              aria-label="邀请父群成员入话题"
-              @click="toggleAddMemberPicker">
-              <UserPlus :size="12" />
-              <span>{{ showAddMemberPicker ? '收起' : '邀请成员' }}</span>
-            </button>
-          </div>
+          ref="announcementCardRef"
+          title="话题公告"
+          :announcement="activeTopic.announcement ?? null"
+          :can-edit="canManageTopic(activeTopic)"
+          :saving="savingAnnouncement"
+          :error="announcementError"
+          test-id-prefix="v2-group-announcement"
+          @save="handleSaveTopicAnnouncement"
+          @cancel="announcementError = null" />
 
-          <div
-            v-if="showAddMemberPicker"
-            class="p-10px rounded-8px bg-v2-sidebar border border-solid border-v2-border flex flex-col gap-6px"
-            data-testid="v2-topic-add-member-picker">
-            <div class="text-11px text-v2-muted">从父群活跃成员与启用态 Bot 中拉入（免审批）</div>
-            <div v-if="addableParentMembers.length === 0" class="text-11px text-v2-muted">父群成员均已在该话题中</div>
-            <div v-else class="flex flex-wrap gap-6px">
+        <div
+          class="flex-1 flex flex-col"
+          :class="desktopLayout ? 'min-h-0 overflow-hidden' : 'px-16px py-14px gap-14px'">
+          <!-- 上半区：话题列表（桌面端硬上限 max-h-[50%] 独立滚动；移动端自然铺陈单滚） -->
+          <section
+            class="flex flex-col"
+            :class="
+              desktopLayout ? 'flex-initial max-h-[50%] min-h-0 border-b border-solid border-v2-border' : 'gap-8px'
+            "
+            data-testid="v2-topic-list-section">
+            <div
+              class="flex items-center justify-between gap-8px shrink-0"
+              :class="desktopLayout ? 'px-14px pt-10px pb-6px' : ''">
+              <span class="text-12px font-600 text-v2-muted">话题列表 ({{ topics.length }})</span>
               <button
-                v-for="candidate in addableParentMembers"
-                :key="candidate.userId"
                 type="button"
-                class="inline-flex items-center gap-4px px-8px py-4px rounded-6px border border-solid border-v2-border bg-v2-canvas text-11px text-v2-ink hover:border-v2-accent cursor-pointer disabled:opacity-50"
-                :data-testid="`v2-topic-add-member-${candidate.userId}`"
-                :disabled="addingMemberId === candidate.userId"
-                @click="handleAddTopicMember(candidate.userId)">
-                <Plus :size="11" />
-                <span>{{ resolveRoomDisplayName(candidate.nicknameInRoom, candidate.user.displayName) }}</span>
-                <span
-                  v-if="isBotAccount(candidate.user)"
-                  class="px-4px py-1px rounded-4px bg-v2-active text-v2-ai-ink font-v2-mono text-9px font-600 leading-none">
-                  Bot
-                </span>
+                class="inline-flex items-center gap-4px px-8px py-4px rounded-6px border border-solid border-v2-ai-border bg-v2-ai-bg text-v2-accent hover:border-v2-accent text-12px font-500 cursor-pointer transition-colors"
+                data-testid="v2-topic-create-open"
+                aria-label="新建话题"
+                @click="openCreateTopicModal">
+                <Plus :size="13" />
+                <span>新建话题</span>
               </button>
             </div>
-          </div>
 
-          <ul class="m-0 p-0 list-none flex flex-col gap-6px" data-testid="v2-topic-members-list">
-            <li
-              v-for="member in sortedTopicMembers"
-              :key="member.userId"
-              class="flex flex-col gap-8px p-8px rounded-8px bg-v2-sidebar/70 border border-solid border-v2-border/70"
-              :data-testid="`v2-topic-member-${member.userId}`">
-              <div class="flex items-center gap-8px">
+            <ul
+              class="m-0 list-none flex flex-col gap-3px"
+              :class="desktopLayout ? 'v2-scroll flex-1 min-h-0 overflow-y-auto px-10px pb-8px' : 'p-0'"
+              data-testid="v2-topic-list">
+              <!-- 首项固定：主群聊 -->
+              <li>
+                <button
+                  type="button"
+                  class="w-full text-left flex items-center gap-8px px-10px py-7px rounded-8px border-0 cursor-pointer transition-colors text-13px"
+                  :class="
+                    !activeTopic
+                      ? 'bg-v2-active text-v2-ai-ink font-600'
+                      : 'bg-transparent text-v2-ink hover:bg-v2-sidebar font-500'
+                  "
+                  data-testid="v2-topic-item-main"
+                  @click="handleSelectMain">
+                  <Pin :size="13" class="shrink-0 text-v2-muted" />
+                  <span class="truncate flex-1">主群聊</span>
+                </button>
+              </li>
+
+              <!-- 群话题列表 -->
+              <li
+                v-for="topic in topics"
+                :key="topic.topicId"
+                class="group relative flex items-center gap-4px rounded-8px transition-colors"
+                :class="
+                  activeTopic?.topicId === topic.topicId
+                    ? 'bg-v2-active text-v2-ai-ink'
+                    : 'text-v2-ink hover:bg-v2-sidebar'
+                "
+                :data-testid="`v2-topic-item-${topic.topicId}`"
+                @contextmenu.prevent="handleDesktopContextMenu($event, topic)">
+                <button
+                  type="button"
+                  class="flex-1 min-w-0 text-left flex items-center gap-7px px-10px py-7px rounded-8px border-0 bg-transparent cursor-pointer text-13px"
+                  :class="activeTopic?.topicId === topic.topicId ? 'font-600 text-v2-ai-ink' : 'font-500 text-v2-ink'"
+                  @click="handleSelectTopic(topic.topicId)">
+                  <Hash :size="13" class="shrink-0 text-v2-muted" />
+                  <span class="truncate flex-1">{{ topic.name }}</span>
+                  <span
+                    v-if="!topic.joined"
+                    class="px-6px py-1px rounded-4px bg-v2-canvas border border-solid border-v2-border text-10px text-v2-muted font-500 shrink-0"
+                    :data-testid="`v2-topic-unjoined-badge-${topic.topicId}`">
+                    未加入
+                  </span>
+                  <span
+                    v-else-if="topic.hasUnreadMention"
+                    class="px-6px py-1px rounded-4px bg-v2-active border border-solid border-v2-ai-border text-10px font-600 text-v2-accent shrink-0"
+                    :data-testid="`v2-topic-mention-badge-${topic.topicId}`"
+                    aria-label="话题内有提及我的消息">
+                    @
+                  </span>
+                </button>
+
+                <!-- 移动端话题行操作入口 -->
+                <button
+                  v-if="!desktopLayout && getTopicMenuActions(topic).length > 0"
+                  type="button"
+                  class="w-32px h-32px mr-4px rounded-6px border-0 bg-transparent text-v2-muted hover:text-v2-ink flex items-center justify-center cursor-pointer shrink-0"
+                  :data-testid="`v2-topic-row-menu-${topic.topicId}`"
+                  :aria-label="`话题操作 ${topic.name}`"
+                  @click.stop="openMobileTopicSheet(topic)">
+                  <MoreHorizontal :size="16" />
+                </button>
+              </li>
+            </ul>
+          </section>
+
+          <!-- 下半区：成员列表（主群聊 -> 全群成员；已加入话题 -> 当前话题成员；未加入话题 -> 只读成员预览） -->
+          <V2GroupMemberList
+            v-if="!activeTopic"
+            :room-id="parentRoom.roomId"
+            :my-role="myGroupRole"
+            :current-user-id="currentUserId"
+            :desktop-layout="desktopLayout"
+            @feedback="handleFeedback"
+            @start-direct="$emit('start-direct', $event)"
+            @request-transfer-owner="requestGroupTransferOwner"
+            @request-remove-member="requestGroupRemoveMember" />
+
+          <!-- 已加入群话题：话题成员 + 邀请父群成员 + 移出 + 本人 Bot 4 项覆写配置弹窗入口 -->
+          <section
+            v-else-if="activeTopic.joined"
+            class="flex flex-col"
+            :class="
+              desktopLayout
+                ? 'flex-1 min-h-0 overflow-hidden'
+                : 'gap-10px pt-12px border-t border-solid border-v2-border'
+            "
+            data-testid="v2-topic-members-section">
+            <div
+              class="flex items-center justify-between gap-8px shrink-0"
+              :class="desktopLayout ? 'px-14px pt-10px pb-6px' : ''">
+              <span class="text-12px font-600 text-v2-muted">话题成员 ({{ topicMembers.length }})</span>
+              <button
+                type="button"
+                class="inline-flex items-center gap-4px px-7px py-3px rounded-6px border border-solid border-v2-border bg-v2-canvas text-11px text-v2-accent hover:border-v2-accent cursor-pointer"
+                data-testid="v2-topic-add-member-open"
+                aria-label="邀请父群成员入话题"
+                @click="toggleAddMemberPicker">
+                <UserPlus :size="12" />
+                <span>{{ showAddMemberPicker ? '收起' : '邀请成员' }}</span>
+              </button>
+            </div>
+
+            <div
+              v-if="showAddMemberPicker"
+              class="p-10px rounded-8px bg-v2-sidebar border border-solid border-v2-border flex flex-col gap-6px shrink-0"
+              :class="desktopLayout ? 'mx-12px mb-6px' : ''"
+              data-testid="v2-topic-add-member-picker">
+              <div class="text-11px text-v2-muted">从父群活跃成员与启用态 Bot 中拉入（免审批）</div>
+              <div v-if="addableParentMembers.length === 0" class="text-11px text-v2-muted">父群成员均已在该话题中</div>
+              <div v-else class="flex flex-wrap gap-6px">
+                <button
+                  v-for="candidate in addableParentMembers"
+                  :key="candidate.userId"
+                  type="button"
+                  class="inline-flex items-center gap-4px px-8px py-4px rounded-6px border border-solid border-v2-border bg-v2-canvas text-11px text-v2-ink hover:border-v2-accent cursor-pointer disabled:opacity-50"
+                  :data-testid="`v2-topic-add-member-${candidate.userId}`"
+                  :disabled="addingMemberId === candidate.userId"
+                  @click="handleAddTopicMember(candidate.userId)">
+                  <Plus :size="11" />
+                  <span>{{ resolveRoomDisplayName(candidate.nicknameInRoom, candidate.user.displayName) }}</span>
+                  <span
+                    v-if="isBotAccount(candidate.user)"
+                    class="px-4px py-1px rounded-4px bg-v2-active text-v2-ai-ink font-v2-mono text-9px font-600 leading-none">
+                    Bot
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            <ul
+              class="m-0 list-none flex flex-col gap-6px"
+              :class="desktopLayout ? 'v2-scroll flex-1 min-h-0 overflow-y-auto px-12px pb-12px' : 'p-0'"
+              data-testid="v2-topic-members-list">
+              <li
+                v-for="member in sortedTopicMembers"
+                :key="member.userId"
+                class="flex items-center gap-8px p-8px rounded-8px bg-v2-sidebar/70 border border-solid border-v2-border/70"
+                :data-testid="`v2-topic-member-${member.userId}`">
                 <div
                   class="w-28px h-28px rounded-8px flex items-center justify-center shrink-0 text-12px font-600"
                   :class="
@@ -263,11 +327,12 @@
                   <button
                     v-if="ownedEnabledBotSet.has(member.userId)"
                     type="button"
-                    class="px-7px py-3px rounded-6px border border-solid border-v2-ai-border bg-v2-canvas text-v2-accent text-11px cursor-pointer"
-                    :data-testid="`v2-topic-bot-cwd-toggle-${member.userId}`"
-                    aria-label="配置 Bot 工作目录"
-                    @click="toggleGroupBotWorkspace(member.userId)">
-                    工作目录
+                    class="inline-flex items-center gap-3px px-7px py-3px rounded-6px border border-solid border-v2-ai-border bg-v2-canvas text-v2-accent hover:border-v2-accent text-11px cursor-pointer"
+                    :data-testid="`v2-topic-bot-config-open-${member.userId}`"
+                    aria-label="配置本话题 Bot 参数"
+                    @click="openGroupTopicBotConfigModal(member.userId)">
+                    <SlidersHorizontal :size="11" />
+                    <span>配置</span>
                   </button>
                   <button
                     v-if="canManageTopic(activeTopic) && member.userId !== currentUserId"
@@ -279,162 +344,134 @@
                     移出
                   </button>
                 </div>
-              </div>
+              </li>
+            </ul>
+          </section>
 
-              <!-- 群话题中本人 Bot 工作目录展开配置卡（仅主人可见可改） -->
-              <div
-                v-if="ownedEnabledBotSet.has(member.userId) && expandedGroupBotId === member.userId"
-                class="p-10px rounded-8px bg-v2-canvas border border-solid border-v2-ai-border flex flex-col gap-8px"
-                data-testid="v2-topic-bot-workspace-card">
-                <div class="flex items-center justify-between gap-6px">
-                  <span class="text-12px font-600 text-v2-ink">本话题 Bot 工作目录</span>
-                  <span
-                    class="px-5px py-1px rounded-4px bg-v2-sidebar border border-solid border-v2-border text-10px text-v2-muted">
-                    仅主人可见可改
+          <!-- 未加入群话题：只读成员预览 -->
+          <section
+            v-else
+            class="flex flex-col gap-8px"
+            :class="
+              desktopLayout
+                ? 'v2-scroll flex-1 min-h-0 overflow-y-auto px-14px py-10px'
+                : 'pt-12px border-t border-solid border-v2-border'
+            "
+            data-testid="v2-topic-members-readonly">
+            <div class="text-12px font-600 text-v2-muted">
+              话题成员{{ readonlyPreviewMembers.length > 0 ? ` (${readonlyPreviewMembers.length})` : '' }}
+            </div>
+            <ul v-if="readonlyPreviewMembers.length > 0" class="m-0 p-0 list-none flex flex-col gap-6px">
+              <li
+                v-for="member in readonlyPreviewMembers"
+                :key="member.userId"
+                class="flex items-center gap-8px p-8px rounded-8px bg-v2-sidebar/60 border border-solid border-v2-border/60">
+                <div
+                  class="w-26px h-26px rounded-8px flex items-center justify-center shrink-0 text-11px font-600"
+                  :class="
+                    isBotAccount(member.user)
+                      ? 'bg-v2-ai-bg text-v2-accent border border-solid border-v2-ai-border'
+                      : 'bg-v2-rail text-v2-ink'
+                  ">
+                  <Bot v-if="isBotAccount(member.user)" :size="13" />
+                  <span v-else>
+                    {{
+                      resolveRoomDisplayName(member.nicknameInRoom, member.user.displayName).slice(0, 1).toUpperCase()
+                    }}
                   </span>
                 </div>
-                <input
-                  v-model="botCwdDraft"
-                  type="text"
-                  maxlength="1024"
-                  class="v2-search-input w-full rounded-8px border border-solid border-v2-border bg-v2-canvas px-10px py-6px text-12px font-v2-mono text-v2-ink outline-none box-border"
-                  placeholder="留空使用系统默认隔离目录"
-                  data-testid="v2-topic-bot-cwd-input"
-                  aria-label="本话题 Bot 自定义工作目录"
-                  :disabled="savingBotCwd" />
-                <div class="flex items-center gap-6px">
-                  <button
-                    type="button"
-                    class="flex-1 py-5px rounded-8px border-0 bg-v2-accent hover:bg-v2-accent-hover text-white text-12px font-500 cursor-pointer disabled:opacity-50"
-                    data-testid="v2-topic-bot-cwd-save"
-                    :disabled="savingBotCwd"
-                    @click="requestSaveBotWorkspace(member.userId, botCwdDraft)">
-                    {{ savingBotCwd ? '保存中...' : '保存' }}
-                  </button>
-                  <button
-                    type="button"
-                    class="flex-1 py-5px rounded-8px border border-solid border-v2-border bg-v2-canvas text-v2-ink hover:border-v2-accent text-12px cursor-pointer disabled:opacity-50"
-                    data-testid="v2-topic-bot-cwd-reset"
-                    :disabled="savingBotCwd"
-                    @click="requestSaveBotWorkspace(member.userId, null)">
-                    恢复默认
-                  </button>
-                </div>
-                <div
-                  v-if="botCwdError"
-                  class="px-8px py-6px rounded-6px bg-#fef2f2 border border-solid border-#fecaca text-11px text-v2-danger break-words"
-                  data-testid="v2-topic-bot-cwd-error">
-                  {{ botCwdError }}
-                </div>
-                <p class="text-11px text-v2-muted m-0 leading-normal">
-                  留空即使用系统默认隔离目录；已有对话记录时更改路径将弹窗确认并重置本话题上下文；删除话题不删本机文件。
-                </p>
-              </div>
-            </li>
-          </ul>
-        </section>
-
-        <!-- 未加入群话题：只读成员预览，无管理操作栏 -->
-        <section
-          v-else
-          class="flex flex-col gap-8px pt-12px border-t border-solid border-v2-border"
-          data-testid="v2-topic-members-readonly">
-          <div class="text-12px font-600 text-v2-muted">
-            话题成员{{ readonlyPreviewMembers.length > 0 ? ` (${readonlyPreviewMembers.length})` : '' }}
-          </div>
-          <ul v-if="readonlyPreviewMembers.length > 0" class="m-0 p-0 list-none flex flex-col gap-6px">
-            <li
-              v-for="member in readonlyPreviewMembers"
-              :key="member.userId"
-              class="flex items-center gap-8px p-8px rounded-8px bg-v2-sidebar/60 border border-solid border-v2-border/60">
-              <div
-                class="w-26px h-26px rounded-8px flex items-center justify-center shrink-0 text-11px font-600"
-                :class="
-                  isBotAccount(member.user)
-                    ? 'bg-v2-ai-bg text-v2-accent border border-solid border-v2-ai-border'
-                    : 'bg-v2-rail text-v2-ink'
-                ">
-                <Bot v-if="isBotAccount(member.user)" :size="13" />
-                <span v-else>
-                  {{ resolveRoomDisplayName(member.nicknameInRoom, member.user.displayName).slice(0, 1).toUpperCase() }}
+                <span class="text-12px font-500 text-v2-ink truncate flex-1">
+                  {{ resolveRoomDisplayName(member.nicknameInRoom, member.user.displayName) }}
+                  <template v-if="member.userId === activeTopic.creatorId">· 创建人</template>
                 </span>
-              </div>
-              <span class="text-12px font-500 text-v2-ink truncate flex-1">
-                {{ resolveRoomDisplayName(member.nicknameInRoom, member.user.displayName) }}
-                <template v-if="member.userId === activeTopic.creatorId">· 创建人</template>
-              </span>
-              <span
-                v-if="isBotAccount(member.user)"
-                class="px-5px py-1px rounded-4px bg-v2-active text-v2-ai-ink font-v2-mono text-10px font-600">
-                Bot
-              </span>
-            </li>
-          </ul>
-          <p class="text-11px text-v2-muted m-0 leading-normal">加入话题后可查看全部话题内容与成员管理。</p>
-        </section>
+                <span
+                  v-if="isBotAccount(member.user)"
+                  class="px-5px py-1px rounded-4px bg-v2-active text-v2-ai-ink font-v2-mono text-10px font-600">
+                  Bot
+                </span>
+              </li>
+            </ul>
+            <p class="text-11px text-v2-muted m-0 leading-normal">加入话题后可查看全部话题内容与成员管理。</p>
+          </section>
+        </div>
       </template>
 
       <!-- ================= 群聊态：Tab 2 设置 ================= -->
-      <V2GroupRoomSettings
+      <div
         v-else-if="parentRoom.roomType === 'GROUP' && activeGroupTab === 'settings'"
-        :room="parentRoom"
-        :bot-mode="botMode"
-        :desktop-layout="desktopLayout"
-        :hide-member-list="true"
-        @feedback="handleFeedback"
-        @left-room="$emit('left-room')">
-        <template #preferences>
-          <div class="flex items-center justify-between text-13px text-v2-ink">
-            <span class="flex items-center gap-6px">
-              <Pin :size="14" class="text-v2-muted" />
-              <span>置顶会话</span>
-            </span>
-            <button
-              type="button"
-              class="px-10px py-4px rounded-full border border-solid text-11px font-500 cursor-pointer transition-colors"
-              :class="
-                parentRoom.pinned
-                  ? 'border-v2-accent bg-v2-accent text-white'
-                  : 'border-v2-border bg-v2-sidebar text-v2-muted hover:text-v2-ink'
-              "
-              data-testid="v2-settings-pin-toggle"
-              aria-label="切换置顶会话"
-              @click="togglePin">
-              {{ parentRoom.pinned ? '已置顶' : '未置顶' }}
-            </button>
-          </div>
+        class="p-16px flex flex-col gap-16px"
+        :class="desktopLayout ? 'v2-scroll flex-1 min-h-0 overflow-y-auto' : 'flex-1'">
+        <V2GroupRoomSettings
+          :room="parentRoom"
+          :bot-mode="botMode"
+          :desktop-layout="desktopLayout"
+          :hide-member-list="true"
+          @feedback="handleFeedback"
+          @start-direct="$emit('start-direct', $event)"
+          @left-room="$emit('left-room')">
+          <template #preferences>
+            <div class="min-h-36px flex items-center justify-between text-13px text-v2-ink">
+              <span class="flex items-center gap-6px">
+                <Pin :size="14" class="text-v2-muted" />
+                <span>置顶会话</span>
+              </span>
+              <button
+                type="button"
+                class="px-10px py-4px rounded-full border border-solid text-11px font-500 cursor-pointer transition-colors"
+                :class="
+                  parentRoom.pinned
+                    ? 'border-v2-accent bg-v2-accent text-white'
+                    : 'border-v2-border bg-v2-sidebar text-v2-muted hover:text-v2-ink'
+                "
+                data-testid="v2-settings-pin-toggle"
+                aria-label="切换置顶会话"
+                @click="togglePin">
+                {{ parentRoom.pinned ? '已置顶' : '未置顶' }}
+              </button>
+            </div>
 
-          <div class="flex items-center justify-between text-13px text-v2-ink">
-            <span class="flex items-center gap-6px">
-              <BellOff :size="14" class="text-v2-muted" />
-              <span>消息免打扰</span>
-            </span>
-            <button
-              type="button"
-              class="px-10px py-4px rounded-full border border-solid text-11px font-500 cursor-pointer transition-colors"
-              :class="
-                parentRoom.muted
-                  ? 'border-v2-accent bg-v2-accent text-white'
-                  : 'border-v2-border bg-v2-sidebar text-v2-muted hover:text-v2-ink'
-              "
-              data-testid="v2-settings-mute-toggle"
-              aria-label="切换消息免打扰"
-              @click="toggleMute">
-              {{ parentRoom.muted ? '已免打扰' : '正常提醒' }}
-            </button>
-          </div>
+            <div class="min-h-36px flex items-center justify-between text-13px text-v2-ink">
+              <span class="flex items-center gap-6px">
+                <BellOff :size="14" class="text-v2-muted" />
+                <span>消息免打扰</span>
+              </span>
+              <button
+                type="button"
+                class="px-10px py-4px rounded-full border border-solid text-11px font-500 cursor-pointer transition-colors"
+                :class="
+                  parentRoom.muted
+                    ? 'border-v2-accent bg-v2-accent text-white'
+                    : 'border-v2-border bg-v2-sidebar text-v2-muted hover:text-v2-ink'
+                "
+                data-testid="v2-settings-mute-toggle"
+                aria-label="切换消息免打扰"
+                @click="toggleMute">
+                {{ parentRoom.muted ? '已免打扰' : '正常提醒' }}
+              </button>
+            </div>
 
-          <p class="text-11px text-v2-muted m-0 leading-normal">免打扰仅抑制提醒提示，未读数与消息收发不受影响。</p>
-        </template>
-      </V2GroupRoomSettings>
+            <p class="text-11px text-v2-muted m-0 leading-normal">免打扰仅抑制提醒提示，未读数与消息收发不受影响。</p>
+          </template>
+        </V2GroupRoomSettings>
+      </div>
 
-      <!-- ================= 私聊态：无双 Tab，单栏直挂话题列表 -> 本人 Bot 工作目录卡 -> 原私聊设置 ================= -->
-      <template v-else>
+      <!-- ================= 私聊 / Bot 单聊态：桌面端上半话题限高（Bot 42% / 真人 45%）+ 下半独立滚动；移动端整页单滚 ================= -->
+      <div v-else class="flex-1 flex flex-col" :class="desktopLayout ? 'min-h-0 overflow-hidden' : 'p-16px gap-14px'">
         <section
-          class="flex flex-col gap-8px pb-14px border-b border-solid border-v2-border"
+          class="flex flex-col"
+          :class="
+            desktopLayout
+              ? [
+                  'flex-initial min-h-0 border-b border-solid border-v2-border',
+                  isDirectBotRoom ? 'max-h-[42%]' : 'max-h-[45%]'
+                ]
+              : 'gap-8px pb-14px border-b border-solid border-v2-border'
+          "
           data-testid="v2-topic-list-section">
-          <div class="flex items-center justify-between gap-8px">
-            <span class="text-12px font-600 text-v2-muted">话题列表</span>
+          <div
+            class="flex items-center justify-between gap-8px shrink-0"
+            :class="desktopLayout ? 'px-14px pt-10px pb-6px' : ''">
+            <span class="text-12px font-600 text-v2-muted">话题列表 ({{ topics.length }})</span>
             <button
               type="button"
               class="inline-flex items-center gap-4px px-8px py-4px rounded-6px border border-solid border-v2-ai-border bg-v2-ai-bg text-v2-accent hover:border-v2-accent text-12px font-500 cursor-pointer transition-colors"
@@ -446,12 +483,15 @@
             </button>
           </div>
 
-          <ul class="m-0 p-0 list-none flex flex-col gap-3px" data-testid="v2-topic-list">
+          <ul
+            class="m-0 list-none flex flex-col gap-3px"
+            :class="desktopLayout ? 'v2-scroll flex-1 min-h-0 overflow-y-auto px-10px pb-8px' : 'p-0'"
+            data-testid="v2-topic-list">
             <!-- 首项固定：主对话 -->
             <li>
               <button
                 type="button"
-                class="w-full text-left flex items-center gap-8px px-10px py-8px rounded-8px border-0 cursor-pointer transition-colors text-13px"
+                class="w-full text-left flex items-center gap-8px px-10px py-7px rounded-8px border-0 cursor-pointer transition-colors text-13px"
                 :class="
                   !activeTopic
                     ? 'bg-v2-active text-v2-ai-ink font-600'
@@ -477,7 +517,7 @@
               @contextmenu.prevent="handleDesktopContextMenu($event, topic)">
               <button
                 type="button"
-                class="flex-1 min-w-0 text-left flex items-center gap-7px px-10px py-8px rounded-8px border-0 bg-transparent cursor-pointer text-13px"
+                class="flex-1 min-w-0 text-left flex items-center gap-7px px-10px py-7px rounded-8px border-0 bg-transparent cursor-pointer text-13px"
                 :class="activeTopic?.topicId === topic.topicId ? 'font-600 text-v2-ai-ink' : 'font-500 text-v2-ink'"
                 @click="handleSelectTopic(topic.topicId)">
                 <Hash :size="13" class="shrink-0 text-v2-muted" />
@@ -497,136 +537,76 @@
           </ul>
         </section>
 
-        <!-- 私聊话题且对端为本人 Bot 时：展示「本话题 Bot 工作目录」配置卡（他人 Bot 严禁展示） -->
-        <section
-          v-if="activeTopic && isDirectPeerOwnedEnabledBot && parentRoom.peerUserId"
-          class="pb-14px border-b border-solid border-v2-border flex flex-col gap-10px"
-          data-testid="v2-topic-bot-workspace-card">
-          <div class="flex items-center justify-between gap-8px">
-            <span class="text-13px font-600 text-v2-ink">本话题 Bot 工作目录</span>
-            <span
-              class="px-6px py-2px rounded-4px bg-v2-sidebar border border-solid border-v2-border text-10px text-v2-muted shrink-0">
-              仅主人可见可改
-            </span>
+        <!-- 下半区：私聊/Bot 单聊资料与配置（桌面独立滚动，移动接续单滚） -->
+        <div
+          class="flex flex-col gap-14px"
+          :class="desktopLayout ? 'v2-scroll flex-1 min-h-0 overflow-y-auto p-16px' : 'flex-1'">
+          <V2DirectRoomSettings
+            v-if="parentRoom.peerUserId"
+            :room="parentRoom"
+            :active-topic="activeTopic"
+            :desktop-layout="desktopLayout"
+            @feedback="handleFeedback" />
+
+          <div class="mt-auto pt-12px border-t border-solid border-v2-border flex flex-col gap-8px">
+            <div class="min-h-36px flex items-center justify-between text-13px text-v2-ink">
+              <span class="flex items-center gap-6px">
+                <Pin :size="14" class="text-v2-muted" />
+                <span>置顶会话</span>
+              </span>
+              <button
+                type="button"
+                class="px-10px py-4px rounded-full border border-solid text-11px font-500 cursor-pointer transition-colors"
+                :class="
+                  parentRoom.pinned
+                    ? 'border-v2-accent bg-v2-accent text-white'
+                    : 'border-v2-border bg-v2-sidebar text-v2-muted hover:text-v2-ink'
+                "
+                data-testid="v2-settings-pin-toggle"
+                aria-label="切换置顶会话"
+                @click="togglePin">
+                {{ parentRoom.pinned ? '已置顶' : '未置顶' }}
+              </button>
+            </div>
+
+            <div class="min-h-36px flex items-center justify-between text-13px text-v2-ink">
+              <span class="flex items-center gap-6px">
+                <BellOff :size="14" class="text-v2-muted" />
+                <span>消息免打扰</span>
+              </span>
+              <button
+                type="button"
+                class="px-10px py-4px rounded-full border border-solid text-11px font-500 cursor-pointer transition-colors"
+                :class="
+                  parentRoom.muted
+                    ? 'border-v2-accent bg-v2-accent text-white'
+                    : 'border-v2-border bg-v2-sidebar text-v2-muted hover:text-v2-ink'
+                "
+                data-testid="v2-settings-mute-toggle"
+                aria-label="切换消息免打扰"
+                @click="toggleMute">
+                {{ parentRoom.muted ? '已免打扰' : '正常提醒' }}
+              </button>
+            </div>
+
+            <p class="text-11px text-v2-muted m-0 leading-normal">免打扰仅抑制提醒提示，未读数与消息收发不受影响。</p>
           </div>
-
-          <div class="flex flex-col gap-6px">
-            <label class="text-12px text-v2-muted" for="v2-dm-topic-cwd-input">自定义本机工作目录</label>
-            <input
-              id="v2-dm-topic-cwd-input"
-              v-model="botCwdDraft"
-              type="text"
-              maxlength="1024"
-              class="v2-search-input w-full rounded-8px border border-solid border-v2-border bg-v2-canvas px-10px py-7px text-12px font-v2-mono text-v2-ink outline-none box-border"
-              placeholder="留空使用系统默认隔离目录"
-              data-testid="v2-topic-bot-cwd-input"
-              aria-label="本话题 Bot 自定义工作目录"
-              :disabled="savingBotCwd" />
-          </div>
-
-          <div class="flex items-center gap-8px">
-            <button
-              type="button"
-              class="flex-1 py-7px rounded-8px border-0 bg-v2-accent hover:bg-v2-accent-hover text-white text-12px font-500 cursor-pointer disabled:opacity-50"
-              data-testid="v2-topic-bot-cwd-save"
-              :disabled="savingBotCwd"
-              @click="requestSaveBotWorkspace(parentRoom.peerUserId, botCwdDraft)">
-              {{ savingBotCwd ? '保存中...' : '保存' }}
-            </button>
-            <button
-              type="button"
-              class="flex-1 py-7px rounded-8px border border-solid border-v2-border bg-v2-canvas text-v2-ink hover:border-v2-accent text-12px cursor-pointer disabled:opacity-50"
-              data-testid="v2-topic-bot-cwd-reset"
-              :disabled="savingBotCwd"
-              @click="requestSaveBotWorkspace(parentRoom.peerUserId, null)">
-              恢复默认
-            </button>
-          </div>
-
-          <div
-            v-if="botCwdError"
-            class="px-10px py-7px rounded-8px bg-#fef2f2 border border-solid border-#fecaca text-12px text-v2-danger break-words"
-            data-testid="v2-topic-bot-cwd-error">
-            {{ botCwdError }}
-          </div>
-
-          <p class="text-11px text-v2-muted m-0 leading-relaxed">
-            留空即使用系统默认隔离目录；已有对话记录时更改路径将弹窗确认并重置本话题上下文；删除话题不删本机文件。
-          </p>
-        </section>
-
-        <!-- 下方直挂原私聊设置（始终绑定父私聊房） -->
-        <V2DirectRoomSettings v-if="parentRoom.peerUserId" :room="parentRoom" @feedback="handleFeedback" />
-
-        <div class="mt-auto pt-14px border-t border-solid border-v2-border flex flex-col gap-10px">
-          <div class="flex items-center justify-between text-13px text-v2-ink">
-            <span class="flex items-center gap-6px">
-              <Pin :size="14" class="text-v2-muted" />
-              <span>置顶会话</span>
-            </span>
-            <button
-              type="button"
-              class="px-10px py-4px rounded-full border border-solid text-11px font-500 cursor-pointer transition-colors"
-              :class="
-                parentRoom.pinned
-                  ? 'border-v2-accent bg-v2-accent text-white'
-                  : 'border-v2-border bg-v2-sidebar text-v2-muted hover:text-v2-ink'
-              "
-              data-testid="v2-settings-pin-toggle"
-              aria-label="切换置顶会话"
-              @click="togglePin">
-              {{ parentRoom.pinned ? '已置顶' : '未置顶' }}
-            </button>
-          </div>
-
-          <div class="flex items-center justify-between text-13px text-v2-ink">
-            <span class="flex items-center gap-6px">
-              <BellOff :size="14" class="text-v2-muted" />
-              <span>消息免打扰</span>
-            </span>
-            <button
-              type="button"
-              class="px-10px py-4px rounded-full border border-solid text-11px font-500 cursor-pointer transition-colors"
-              :class="
-                parentRoom.muted
-                  ? 'border-v2-accent bg-v2-accent text-white'
-                  : 'border-v2-border bg-v2-sidebar text-v2-muted hover:text-v2-ink'
-              "
-              data-testid="v2-settings-mute-toggle"
-              aria-label="切换消息免打扰"
-              @click="toggleMute">
-              {{ parentRoom.muted ? '已免打扰' : '正常提醒' }}
-            </button>
-          </div>
-
-          <p class="text-11px text-v2-muted m-0 leading-normal">免打扰仅抑制提醒提示，未读数与消息收发不受影响。</p>
         </div>
-      </template>
+      </div>
     </div>
 
-    <!-- 桌面端话题行右键上下文菜单 -->
-    <div
-      v-if="desktopLayout && desktopContextMenu"
-      class="fixed z-50 min-w-148px rounded-10px bg-v2-canvas border border-solid border-v2-border shadow-[0_12px_32px_rgba(15,23,42,0.12)] p-4px flex flex-col gap-2px"
-      :style="{ left: `${desktopContextMenu.x}px`, top: `${desktopContextMenu.y}px` }"
-      role="menu"
-      data-testid="v2-topic-context-menu"
-      @click.stop>
-      <button
-        v-for="action in getTopicMenuActions(desktopContextMenu.topic)"
-        :key="action.id"
-        type="button"
-        role="menuitem"
-        class="w-full text-left flex items-center gap-8px px-10px py-7px rounded-6px border-0 bg-transparent text-12px cursor-pointer transition-colors"
-        :class="action.danger ? 'text-v2-danger hover:bg-#fef2f2' : 'text-v2-ink hover:bg-v2-sidebar'"
-        :data-testid="action.testId"
-        @click="executeTopicMenuAction(desktopContextMenu.topic, action.id)">
-        <Pencil v-if="action.id === 'rename'" :size="13" />
-        <LogOut v-else-if="action.id === 'leave'" :size="13" />
-        <Trash2 v-else :size="13" />
-        <span>{{ action.label }}</span>
-      </button>
-    </div>
+    <!-- 桌面端话题行右键上下文菜单（复用 V2ContextMenu 原语） -->
+    <V2ContextMenu
+      v-if="desktopLayout"
+      :open="Boolean(desktopContextMenu)"
+      :x="desktopContextMenu?.x ?? 0"
+      :y="desktopContextMenu?.y ?? 0"
+      :sections="desktopContextMenu ? buildTopicContextSections(desktopContextMenu.topic) : []"
+      :return-focus-el="desktopContextMenu?.triggerEl ?? null"
+      menu-test-id="v2-topic-context-menu"
+      aria-label="话题操作菜单"
+      @close="desktopContextMenu = null"
+      @select="handleDesktopTopicMenuSelect" />
 
     <!-- 移动端话题行操作菜单（复用 V2MessageActionSheet） -->
     <V2MessageActionSheet
@@ -647,6 +627,19 @@
       :desktop-layout="desktopLayout"
       @close="createModalOpen = false"
       @created="handleTopicCreated" />
+
+    <!-- 群子话题本人 Bot 4 项覆写配置弹窗（复用 V2GroupBotConfigModal，继承 父群覆写 -> Bot 全局） -->
+    <V2GroupBotConfigModal
+      v-if="configuringTopicBot && activeTopic"
+      :open="Boolean(configuringTopicBot)"
+      :room-id="activeTopic.topicId"
+      :scope-label="`群话题「# ${activeTopic.name}」`"
+      :bot="configuringTopicBot"
+      :initial-config="topicBotConfigsByBotId[configuringTopicBot.botId] ?? null"
+      :inherited-config="parentGroupBotConfigsByBotId[configuringTopicBot.botId] ?? null"
+      :desktop-layout="desktopLayout"
+      @close="configuringTopicBot = null"
+      @saved="handleTopicBotConfigSaved" />
 
     <!-- 重命名话题弹窗 -->
     <div
@@ -751,49 +744,7 @@
       </div>
     </div>
 
-    <!-- 已有对话记录时更改 Bot 工作目录确认弹窗（重置本话题上下文，不删磁盘文件） -->
-    <div
-      v-if="pendingCwdConfirm"
-      class="fixed inset-0 z-50 bg-[rgba(15,23,42,0.35)] flex items-center justify-center p-16px box-border"
-      role="dialog"
-      aria-modal="true"
-      aria-label="确认更改工作目录并重置上下文"
-      data-testid="v2-topic-cwd-confirm-dialog"
-      @click.self="closeCwdConfirmDialog">
-      <div
-        class="w-full max-w-380px rounded-12px bg-v2-canvas border border-solid border-v2-border shadow-[0_12px_32px_rgba(15,23,42,0.14)] p-16px flex flex-col gap-12px box-border">
-        <div class="text-14px font-600 text-v2-ink">确认更改工作目录并重置上下文</div>
-        <p class="text-13px text-v2-ink m-0 leading-relaxed">
-          该 Bot 在本话题已有对话记录。{{
-            pendingCwdConfirm.nextCwd === null
-              ? '恢复系统默认隔离目录'
-              : `将工作目录更改为「${pendingCwdConfirm.nextCwd}」`
-          }}后，将重置该 Bot 在本话题的会话上下文，不会删除本机磁盘文件。确认继续？
-        </p>
-        <div class="flex items-center justify-end gap-8px">
-          <button
-            type="button"
-            class="rounded-8px border border-solid border-v2-border bg-v2-canvas text-v2-muted hover:text-v2-ink cursor-pointer disabled:opacity-50"
-            :class="desktopLayout ? 'px-12px py-6px text-12px' : 'min-h-40px px-14px text-13px'"
-            data-testid="v2-topic-cwd-confirm-cancel"
-            :disabled="savingBotCwd"
-            @click="closeCwdConfirmDialog">
-            取消
-          </button>
-          <button
-            type="button"
-            class="rounded-8px border-0 bg-v2-accent hover:bg-v2-accent-hover text-white font-500 cursor-pointer disabled:opacity-50"
-            :class="desktopLayout ? 'px-12px py-6px text-12px' : 'min-h-40px px-14px text-13px'"
-            data-testid="v2-topic-cwd-confirm-ok"
-            :disabled="savingBotCwd"
-            @click="confirmSaveBotWorkspace">
-            {{ savingBotCwd ? '保存中...' : '确认重置并保存' }}
-          </button>
-        </div>
-      </div>
-    </div>
-
-    <!-- 主群聊成员移出/转让群主二次确认弹窗（复用 v2-group-confirm-* 契约） -->
+    <!-- 主群聊成员移出/转让群主二次确认弹窗 -->
     <div
       v-if="pendingGroupConfirm"
       class="fixed inset-0 z-50 bg-[rgba(15,23,42,0.35)] flex items-center justify-center p-16px box-border"
@@ -850,34 +801,37 @@ import {
   BellOff,
   Bot,
   Hash,
-  LogOut,
   MoreHorizontal,
-  Pencil,
   Pin,
   Plus,
-  Trash2,
-  UserPlus
+  SlidersHorizontal,
+  UserPlus,
+  X
 } from 'lucide-vue-next'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useMobileBackEntry } from '@/components/useMobileBackStack'
+import { useTimedFeedback } from '@/components/useTimedFeedback'
+import V2ContextMenu, { type V2ContextMenuSection } from '@/components/V2ContextMenu.vue'
 import V2DirectRoomSettings from '@/components/V2DirectRoomSettings.vue'
+import V2GroupBotConfigModal from '@/components/V2GroupBotConfigModal.vue'
 import V2GroupMemberList from '@/components/V2GroupMemberList.vue'
 import V2GroupRoomSettings from '@/components/V2GroupRoomSettings.vue'
 import V2MessageActionSheet, { type V2MessageActionItem } from '@/components/V2MessageActionSheet.vue'
+import V2RoomAnnouncementCard from '@/components/V2RoomAnnouncementCard.vue'
 import V2TopicCreateModal from '@/components/V2TopicCreateModal.vue'
 import { formatRoomSettingsError, formatTopicError } from '@/core/errorMessages'
 import { deriveGroupPermissions, resolveMyGroupRole, sortGroupMembersForDisplay } from '@/core/groupPermissions'
 import { useV2BotAdminStore } from '@/core/stores/botAdmin'
-import { useV2BotRuntimeStore } from '@/core/stores/botRuntime'
 import { useV2ChatStore } from '@/core/stores/chat'
 import { useV2SessionStore } from '@/core/stores/session'
 import {
+  type BotDetail,
   type BotMode,
   isBotAccount,
-  normalizeTopicCustomCwd,
+  type RoomBotConfigItemDto,
   type RoomMemberDto,
   resolveRoomDisplayName,
-  type TopicBotWorkspaceItemDto,
+  type UpdateRoomBotConfigResponseDto,
   type V2RoomView,
   type V2TopicSummary
 } from '@/core/types'
@@ -900,20 +854,29 @@ const emit = defineEmits<{
   (e: 'left-room'): void
   (e: 'select-main'): void
   (e: 'select-topic', topicId: string): void
+  (e: 'start-direct', peerUserId: string): void
 }>()
 
 const chatStore = useV2ChatStore()
 const sessionStore = useV2SessionStore()
 const botAdminStore = useV2BotAdminStore()
-const botRuntimeStore = useV2BotRuntimeStore()
 
 const activeGroupTab = ref<'topics' | 'settings'>('topics')
-const feedback = ref<string | null>(null)
-const feedbackKind = ref<'info' | 'error'>('info')
+const { feedback, feedbackKind, showFeedback, clearFeedback } = useTimedFeedback({
+  durationMs: 5000,
+  resetOn: () => props.parentRoom.roomId
+})
+
+// A3：群公告 / 群子话题公告编辑状态
+const announcementCardRef = ref<InstanceType<typeof V2RoomAnnouncementCard> | null>(null)
+const savingAnnouncement = ref(false)
+const announcementError = ref<string | null>(null)
 
 // 新建/右键菜单/移动动作表/重命名/删除退出确认状态
 const createModalOpen = ref(false)
-const desktopContextMenu = ref<{ topic: V2TopicSummary; x: number; y: number } | null>(null)
+const desktopContextMenu = ref<{ topic: V2TopicSummary; x: number; y: number; triggerEl: HTMLElement | null } | null>(
+  null
+)
 const mobileActionTopic = ref<V2TopicSummary | null>(null)
 const renamingTopic = ref<V2TopicSummary | null>(null)
 const renameInput = ref('')
@@ -927,16 +890,11 @@ const topicConfirmError = ref<string | null>(null)
 const showAddMemberPicker = ref(false)
 const addingMemberId = ref<string | null>(null)
 
-// 本人 Bot 自定义工作目录状态
-const botWorkspacesByBotId = ref<Record<string, TopicBotWorkspaceItemDto>>({})
-const botWorkspacesLoaded = ref(false)
-const expandedGroupBotId = ref<string | null>(null)
-const botCwdDraft = ref('')
-const savingBotCwd = ref(false)
-const botCwdError = ref<string | null>(null)
-const pendingCwdConfirm = ref<{ botId: string; nextCwd: string | null } | null>(null)
-let workspaceLoadSeq = 0
-let workspaceSaveSeq = 0
+// 群子话题 Bot 4 项覆写配置状态
+const topicBotConfigsByBotId = ref<Record<string, RoomBotConfigItemDto>>({})
+const parentGroupBotConfigsByBotId = ref<Record<string, RoomBotConfigItemDto>>({})
+const configuringTopicBot = ref<BotDetail | null>(null)
+let topicBotConfigLoadSeq = 0
 
 // 主群成员移出/转让群主确认状态
 type RailGroupConfirmAction =
@@ -959,9 +917,9 @@ const groupPerms = computed(() => deriveGroupPermissions(myGroupRole.value))
 const ownedEnabledBotIds = computed(() => botAdminStore.ownedBotIds)
 const ownedEnabledBotSet = computed(() => new Set(ownedEnabledBotIds.value))
 
-const isDirectPeerOwnedEnabledBot = computed(() => {
-  if (props.parentRoom.roomType !== 'DIRECT' || !props.parentRoom.peerUserId) return false
-  return ownedEnabledBotSet.value.has(props.parentRoom.peerUserId)
+const isDirectBotRoom = computed(() => {
+  if (props.parentRoom.roomType !== 'DIRECT') return false
+  return isBotAccount(props.parentRoom.peerUser) || isBotAccount({ id: props.parentRoom.peerUserId ?? undefined })
 })
 
 const readonlyPreviewMembers = computed<RoomMemberDto[]>(() => {
@@ -998,27 +956,65 @@ const getTopicMenuActions = (topic: V2TopicSummary): V2MessageActionItem[] => {
   return actions
 }
 
-const handleFeedback = (payload: { message: string; kind?: 'info' | 'error' } | null) => {
-  if (!payload) {
-    feedback.value = null
-    return
-  }
-  feedbackKind.value = payload.kind ?? 'info'
-  feedback.value = payload.message
+const buildTopicContextSections = (topic: V2TopicSummary): V2ContextMenuSection[] => {
+  const actions = getTopicMenuActions(topic)
+  const normal = actions.filter((a) => !a.danger)
+  const danger = actions.filter((a) => a.danger)
+  return [
+    { id: 'main', items: normal },
+    { id: 'danger', items: danger }
+  ]
 }
 
-const closeDesktopMenu = () => {
-  desktopContextMenu.value = null
+const handleFeedback = (payload: { message: string; kind?: 'info' | 'error' } | null) => {
+  showFeedback(payload)
+}
+
+const handleSaveGroupAnnouncement = async (nextAnnouncement: string | null) => {
+  if (savingAnnouncement.value) return
+  savingAnnouncement.value = true
+  announcementError.value = null
+  try {
+    await chatStore.updateRoomAnnouncement(props.parentRoom.roomId, nextAnnouncement)
+    announcementCardRef.value?.closeEdit()
+    showFeedback({
+      message: nextAnnouncement ? '群公告已更新' : '群公告已清空',
+      kind: 'info'
+    })
+  } catch (error) {
+    announcementError.value = formatRoomSettingsError(error)
+  } finally {
+    savingAnnouncement.value = false
+  }
+}
+
+const handleSaveTopicAnnouncement = async (nextAnnouncement: string | null) => {
+  if (!props.activeTopic || savingAnnouncement.value) return
+  savingAnnouncement.value = true
+  announcementError.value = null
+  try {
+    await chatStore.updateTopicAnnouncement(props.activeTopic.topicId, nextAnnouncement)
+    announcementCardRef.value?.closeEdit()
+    showFeedback({
+      message: nextAnnouncement ? '话题公告已更新' : '话题公告已清空',
+      kind: 'info'
+    })
+  } catch (error) {
+    announcementError.value = formatTopicError(error)
+  } finally {
+    savingAnnouncement.value = false
+  }
 }
 
 const handleDesktopContextMenu = (event: MouseEvent, topic: V2TopicSummary) => {
   if (!props.desktopLayout) return
   if (getTopicMenuActions(topic).length === 0) return
-  const vw = typeof window !== 'undefined' ? window.innerWidth : 1280
-  const vh = typeof window !== 'undefined' ? window.innerHeight : 800
-  const x = Math.max(8, Math.min(event.clientX, vw - 168))
-  const y = Math.max(8, Math.min(event.clientY, vh - 160))
-  desktopContextMenu.value = { topic, x, y }
+  desktopContextMenu.value = {
+    topic,
+    x: event.clientX,
+    y: event.clientY,
+    triggerEl: event.currentTarget instanceof HTMLElement ? event.currentTarget : null
+  }
 }
 
 const openMobileTopicSheet = (topic: V2TopicSummary) => {
@@ -1027,7 +1023,7 @@ const openMobileTopicSheet = (topic: V2TopicSummary) => {
 }
 
 const openCreateTopicModal = () => {
-  closeDesktopMenu()
+  desktopContextMenu.value = null
   if (props.parentRoom.roomType === 'GROUP' && parentMembers.value.length === 0) {
     void chatStore.loadRoomMembers(props.parentRoom.roomId, { reset: true }).catch(() => {})
   }
@@ -1041,17 +1037,17 @@ const handleTopicCreated = (_topic: V2TopicSummary) => {
 }
 
 const handleSelectMain = () => {
-  closeDesktopMenu()
+  desktopContextMenu.value = null
   emit('select-main')
 }
 
 const handleSelectTopic = (topicId: string) => {
-  closeDesktopMenu()
+  desktopContextMenu.value = null
   emit('select-topic', topicId)
 }
 
 const executeTopicMenuAction = (topic: V2TopicSummary, actionId: string) => {
-  closeDesktopMenu()
+  desktopContextMenu.value = null
   if (actionId === 'rename') {
     renamingTopic.value = topic
     renameInput.value = topic.name
@@ -1063,6 +1059,13 @@ const executeTopicMenuAction = (topic: V2TopicSummary, actionId: string) => {
     pendingTopicAction.value = { kind: 'delete', topic }
     topicConfirmError.value = null
   }
+}
+
+const handleDesktopTopicMenuSelect = (actionId: string) => {
+  const topic = desktopContextMenu.value?.topic
+  desktopContextMenu.value = null
+  if (!topic) return
+  executeTopicMenuAction(topic, actionId)
 }
 
 const handleMobileTopicActionSelect = (actionId: string) => {
@@ -1087,7 +1090,7 @@ const submitRenameTopic = async () => {
   try {
     await chatStore.renameTopic(target.topicId, trimmed)
     renamingTopic.value = null
-    handleFeedback({ message: '话题已重命名', kind: 'info' })
+    showFeedback({ message: '话题已重命名', kind: 'info' })
   } catch (error) {
     renameError.value = formatTopicError(error)
   } finally {
@@ -1110,11 +1113,11 @@ const executePendingTopicAction = async () => {
     if (pending.kind === 'delete') {
       await chatStore.deleteTopic(pending.topic.topicId)
       pendingTopicAction.value = null
-      handleFeedback({ message: '话题已删除（本机工作目录文件不受影响）', kind: 'info' })
+      showFeedback({ message: '话题已删除（本机工作目录文件不受影响）', kind: 'info' })
     } else {
       await chatStore.leaveTopic(pending.topic.topicId)
       pendingTopicAction.value = null
-      handleFeedback({ message: '已退出话题', kind: 'info' })
+      showFeedback({ message: '已退出话题', kind: 'info' })
     }
   } catch (error) {
     topicConfirmError.value = formatTopicError(error)
@@ -1133,12 +1136,11 @@ const toggleAddMemberPicker = () => {
 const handleAddTopicMember = async (userId: string) => {
   if (!props.activeTopic || addingMemberId.value) return
   addingMemberId.value = userId
-  handleFeedback(null)
   try {
     await chatStore.addTopicMembers(props.activeTopic.topicId, [userId])
-    handleFeedback({ message: '已邀请加入话题', kind: 'info' })
+    showFeedback({ message: '已邀请加入话题', kind: 'info' })
   } catch (error) {
-    handleFeedback({ message: formatTopicError(error), kind: 'error' })
+    showFeedback({ message: formatTopicError(error), kind: 'error' })
   } finally {
     addingMemberId.value = null
   }
@@ -1146,259 +1148,91 @@ const handleAddTopicMember = async (userId: string) => {
 
 const handleRemoveTopicMember = async (userId: string) => {
   if (!props.activeTopic) return
-  handleFeedback(null)
   try {
     await chatStore.removeTopicMember(props.activeTopic.topicId, userId)
-    if (expandedGroupBotId.value === userId) {
-      expandedGroupBotId.value = null
+    if (configuringTopicBot.value?.botId === userId) {
+      configuringTopicBot.value = null
     }
-    handleFeedback({ message: '已将该成员移出话题', kind: 'info' })
+    showFeedback({ message: '已将该成员移出话题', kind: 'info' })
   } catch (error) {
-    handleFeedback({ message: formatTopicError(error), kind: 'error' })
+    showFeedback({ message: formatTopicError(error), kind: 'error' })
   }
 }
 
-// === 本人 Bot 工作目录加载、确认与保存 ===
+// === 群子话题本人 Bot 4 项覆写配置 ===
 
-const mentionsIncludeBot = (mentionsJson: string | null | undefined, botId: string): boolean => {
-  if (!mentionsJson) return false
-  try {
-    const parsed = JSON.parse(mentionsJson)
-    return Array.isArray(parsed) && parsed.includes(botId)
-  } catch {
-    return false
-  }
-}
-
-const hasLocalBotConversation = (topicId: string, botId: string): boolean => {
-  const msgs = chatStore.messagesByRoom[topicId] ?? []
-  const outbox = chatStore.outboxByRoom[topicId] ?? []
-  if (props.parentRoom.roomType === 'DIRECT' && props.parentRoom.peerUserId === botId) {
-    if (msgs.length > 0 || outbox.length > 0) return true
-  } else {
-    if (msgs.some((m) => m.senderId === botId || mentionsIncludeBot(m.mentionsJson, botId))) return true
-    if (outbox.some((item) => mentionsIncludeBot(item.mentionsJson, botId))) return true
-  }
-  if (botRuntimeStore.getBusyRunsForRoom(topicId).some((run) => run.targetBotId === botId)) return true
-  const tasksByMsg = botRuntimeStore.getTasksByMessageForRoom(topicId)
-  for (const tasks of Object.values(tasksByMsg)) {
-    if (tasks.some((task) => task.targetBotId === botId)) return true
-  }
-  return false
-}
-
-const isWorkspaceContextCurrent = (
-  seq: number,
-  expectedSeq: () => number,
-  capturedEpoch: number,
-  capturedTopicId: string | null,
-  capturedParentId: string
-): boolean =>
-  seq === expectedSeq() &&
-  sessionStore.sessionEpoch === capturedEpoch &&
-  (props.activeTopic?.topicId ?? null) === capturedTopicId &&
-  props.parentRoom.roomId === capturedParentId
-
-const loadBotWorkspacesForActiveTopic = async () => {
-  const reqSeq = ++workspaceLoadSeq
+const loadGroupTopicBotConfigs = async () => {
+  const seq = ++topicBotConfigLoadSeq
   const topic = props.activeTopic
-  const capturedTopicId = topic?.topicId ?? null
-  const capturedParentId = props.parentRoom.roomId
-  const capturedEpoch = sessionStore.sessionEpoch
-  botCwdError.value = null
-  if (!topic || !topic.joined) {
-    botWorkspacesByBotId.value = {}
-    botCwdDraft.value = ''
+  if (props.parentRoom.roomType !== 'GROUP' || !topic || !topic.joined || ownedEnabledBotIds.value.length === 0) {
+    topicBotConfigsByBotId.value = {}
     return
   }
-  const shouldLoad =
-    props.parentRoom.roomType === 'DIRECT' ? isDirectPeerOwnedEnabledBot.value : ownedEnabledBotIds.value.length > 0
-  if (!shouldLoad) {
-    botWorkspacesByBotId.value = {}
-    botCwdDraft.value = ''
-    return
-  }
-  try {
-    const items = await chatStore.loadTopicBotWorkspaces(topic.topicId)
-    if (!isWorkspaceContextCurrent(reqSeq, () => workspaceLoadSeq, capturedEpoch, capturedTopicId, capturedParentId)) {
-      return
-    }
-    const map: Record<string, TopicBotWorkspaceItemDto> = {}
-    for (const item of items) {
-      map[item.botId] = item
-    }
-    botWorkspacesByBotId.value = map
-    botWorkspacesLoaded.value = true
-    const activeBotId = props.parentRoom.roomType === 'DIRECT' ? props.parentRoom.peerUserId : expandedGroupBotId.value
-    if (activeBotId && map[activeBotId]) {
-      botCwdDraft.value = map[activeBotId].customCwd ?? ''
-    } else if (activeBotId) {
-      botCwdDraft.value = ''
-    }
-  } catch {
-    // 非本人 Bot 或临时失败时不阻断页面展示
-  }
-}
-
-const toggleGroupBotWorkspace = (botId: string) => {
-  botCwdError.value = null
-  if (expandedGroupBotId.value === botId) {
-    expandedGroupBotId.value = null
-    return
-  }
-  expandedGroupBotId.value = botId
-  botCwdDraft.value = botWorkspacesByBotId.value[botId]?.customCwd ?? ''
-  if (!botWorkspacesByBotId.value[botId]) {
-    void loadBotWorkspacesForActiveTopic()
-  }
-}
-
-const performSaveBotWorkspace = async (
-  botId: string,
-  nextCwd: string | null,
-  existingGuard?: {
-    reqSeq: number
-    capturedEpoch: number
-    capturedTopicId: string
-    capturedParentId: string
-  }
-) => {
-  const topic = props.activeTopic
-  if (!topic) return
-  if (!existingGuard && savingBotCwd.value) return
-  const reqSeq = existingGuard ? existingGuard.reqSeq : ++workspaceSaveSeq
-  const capturedEpoch = existingGuard ? existingGuard.capturedEpoch : sessionStore.sessionEpoch
-  const capturedTopicId = existingGuard ? existingGuard.capturedTopicId : topic.topicId
-  const capturedParentId = existingGuard ? existingGuard.capturedParentId : props.parentRoom.roomId
-  savingBotCwd.value = true
-  botCwdError.value = null
-  handleFeedback(null)
-  const stillCurrent = () =>
-    isWorkspaceContextCurrent(reqSeq, () => workspaceSaveSeq, capturedEpoch, capturedTopicId, capturedParentId)
-  try {
-    const updated = await chatStore.updateTopicBotWorkspace(capturedTopicId, botId, nextCwd)
-    if (!stillCurrent()) return
-    const existing = botWorkspacesByBotId.value[botId]
-    botWorkspacesByBotId.value = {
-      ...botWorkspacesByBotId.value,
-      [botId]: {
-        botId,
-        customCwd: updated.customCwd,
-        workspaceGeneration: updated.workspaceGeneration,
-        hasConversation: existing?.hasConversation ?? false,
-        updatedAt: updated.updatedAt ?? null
-      }
-    }
-    botCwdDraft.value = updated.customCwd ?? ''
-    handleFeedback({
-      message: updated.customCwd ? '本话题 Bot 工作目录已保存' : '已恢复系统默认工作目录',
-      kind: 'info'
-    })
-  } catch (error) {
-    if (!stillCurrent()) return
-    botCwdError.value = formatTopicError(error)
-  } finally {
-    if (stillCurrent()) {
-      savingBotCwd.value = false
-    }
-  }
-}
-
-const requestSaveBotWorkspace = async (botId: string, rawInput: string | null) => {
-  const topic = props.activeTopic
-  if (!topic || savingBotCwd.value) return
-  botCwdError.value = null
-  let normalized: string | null
-  try {
-    normalized = normalizeTopicCustomCwd(rawInput)
-  } catch (error) {
-    botCwdError.value = error instanceof Error ? error.message : String(error)
-    return
-  }
-  const hasKnownCurrent = botWorkspacesLoaded.value || Object.hasOwn(botWorkspacesByBotId.value, botId)
-  const current = botWorkspacesByBotId.value[botId]
-  const currentCwd = current?.customCwd ?? null
-  if (hasKnownCurrent && currentCwd === normalized) {
-    await performSaveBotWorkspace(botId, normalized)
-    return
-  }
-
-  const reqSeq = ++workspaceSaveSeq
-  const capturedEpoch = sessionStore.sessionEpoch
   const capturedTopicId = topic.topicId
   const capturedParentId = props.parentRoom.roomId
-  savingBotCwd.value = true
-  const stillCurrent = () =>
-    isWorkspaceContextCurrent(reqSeq, () => workspaceSaveSeq, capturedEpoch, capturedTopicId, capturedParentId)
-
-  let freshCurrent: TopicBotWorkspaceItemDto | undefined
   try {
-    const items = await chatStore.loadTopicBotWorkspaces(capturedTopicId)
-    if (!stillCurrent()) return
-    const map: Record<string, TopicBotWorkspaceItemDto> = {}
-    for (const item of items) {
-      map[item.botId] = item
+    const [topicItems, parentItems] = await Promise.all([
+      chatStore.loadRoomBotConfigs(capturedTopicId).catch(() => []),
+      chatStore.loadRoomBotConfigs(capturedParentId).catch(() => [])
+    ])
+    if (seq !== topicBotConfigLoadSeq || props.activeTopic?.topicId !== capturedTopicId) return
+    const tMap: Record<string, RoomBotConfigItemDto> = {}
+    for (const item of topicItems) tMap[item.botId] = item
+    topicBotConfigsByBotId.value = tMap
+
+    const pMap: Record<string, RoomBotConfigItemDto> = {}
+    for (const item of parentItems) pMap[item.botId] = item
+    parentGroupBotConfigsByBotId.value = pMap
+  } catch {
+    // ignore
+  }
+}
+
+const openGroupTopicBotConfigModal = (botId: string) => {
+  const bot = botAdminStore.bots.find((b) => b.botId === botId)
+  if (!bot) return
+  configuringTopicBot.value = bot
+  void loadGroupTopicBotConfigs()
+}
+
+const handleTopicBotConfigSaved = (updated: UpdateRoomBotConfigResponseDto) => {
+  const prev = topicBotConfigsByBotId.value[updated.botId]
+  topicBotConfigsByBotId.value = {
+    ...topicBotConfigsByBotId.value,
+    [updated.botId]: {
+      botId: updated.botId,
+      customCwd: updated.customCwd,
+      frameworkId: updated.frameworkId,
+      modelId: updated.modelId,
+      reasoningEffort: updated.reasoningEffort,
+      configGeneration: updated.configGeneration,
+      workspaceGeneration: updated.workspaceGeneration,
+      hasConversation: prev?.hasConversation ?? false,
+      updatedAt: updated.updatedAt ?? null
     }
-    botWorkspacesByBotId.value = map
-    botWorkspacesLoaded.value = true
-    freshCurrent = map[botId]
-  } catch (error) {
-    if (!stillCurrent()) return
-    botCwdError.value = formatTopicError(error)
-    savingBotCwd.value = false
-    return
   }
-
-  const authoritativeCwd = freshCurrent?.customCwd ?? null
-  const hasConversation = Boolean(freshCurrent?.hasConversation) || hasLocalBotConversation(capturedTopicId, botId)
-  if (authoritativeCwd !== normalized && hasConversation) {
-    savingBotCwd.value = false
-    pendingCwdConfirm.value = { botId, nextCwd: normalized }
-    return
-  }
-
-  await performSaveBotWorkspace(botId, normalized, {
-    reqSeq,
-    capturedEpoch,
-    capturedTopicId,
-    capturedParentId
-  })
-}
-
-const closeCwdConfirmDialog = () => {
-  if (savingBotCwd.value) return
-  pendingCwdConfirm.value = null
-}
-
-const confirmSaveBotWorkspace = async () => {
-  const pending = pendingCwdConfirm.value
-  if (!pending || savingBotCwd.value) return
-  pendingCwdConfirm.value = null
-  await performSaveBotWorkspace(pending.botId, pending.nextCwd)
+  showFeedback({ message: '本话题 Bot 配置已保存', kind: 'info' })
 }
 
 // === 主群偏好与主群成员确认 ===
 
 const togglePin = async () => {
-  handleFeedback(null)
   try {
     await chatStore.updateRoomPreferences(props.parentRoom.roomId, { pinned: !props.parentRoom.pinned })
   } catch (error) {
-    handleFeedback({ message: formatRoomSettingsError(error), kind: 'error' })
+    showFeedback({ message: formatRoomSettingsError(error), kind: 'error' })
   }
 }
 
 const toggleMute = async () => {
-  handleFeedback(null)
   try {
     await chatStore.updateRoomPreferences(props.parentRoom.roomId, { muted: !props.parentRoom.muted })
   } catch (error) {
-    handleFeedback({ message: formatRoomSettingsError(error), kind: 'error' })
+    showFeedback({ message: formatRoomSettingsError(error), kind: 'error' })
   }
 }
 
 const requestGroupRemoveMember = (member: RoomMemberDto) => {
-  handleFeedback(null)
   groupConfirmError.value = null
   pendingGroupConfirm.value = {
     kind: 'remove-member',
@@ -1408,7 +1242,6 @@ const requestGroupRemoveMember = (member: RoomMemberDto) => {
 }
 
 const requestGroupTransferOwner = (member: RoomMemberDto) => {
-  handleFeedback(null)
   groupConfirmError.value = null
   pendingGroupConfirm.value = {
     kind: 'transfer-owner',
@@ -1426,23 +1259,22 @@ const closeGroupConfirm = () => {
 const executeGroupConfirm = async () => {
   const action = pendingGroupConfirm.value
   if (!action || groupConfirmBusy.value) return
-  handleFeedback(null)
   groupConfirmError.value = null
   groupConfirmBusy.value = true
   try {
     if (action.kind === 'remove-member') {
       await chatStore.removeMember(props.parentRoom.roomId, action.targetUserId)
       pendingGroupConfirm.value = null
-      handleFeedback({ message: '已移出该成员', kind: 'info' })
+      showFeedback({ message: '已移出该成员', kind: 'info' })
     } else {
       await chatStore.transferGroupOwner(props.parentRoom.roomId, action.targetUserId)
       pendingGroupConfirm.value = null
-      handleFeedback({ message: `已将群主转让给「${action.targetName}」`, kind: 'info' })
+      showFeedback({ message: `已将群主转让给「${action.targetName}」`, kind: 'info' })
     }
   } catch (error) {
     const errMsg = formatRoomSettingsError(error)
     groupConfirmError.value = errMsg
-    handleFeedback({ message: errMsg, kind: 'error' })
+    showFeedback({ message: errMsg, kind: 'error' })
   } finally {
     groupConfirmBusy.value = false
   }
@@ -1474,14 +1306,6 @@ useMobileBackEntry(
 )
 
 useMobileBackEntry(
-  () => pendingCwdConfirm.value !== null,
-  () => {
-    if (savingBotCwd.value) return false
-    closeCwdConfirmDialog()
-  }
-)
-
-useMobileBackEntry(
   () => pendingGroupConfirm.value !== null,
   () => {
     if (groupConfirmBusy.value) return false
@@ -1489,12 +1313,11 @@ useMobileBackEntry(
   }
 )
 
-// === 监听父房 / 账号 / 当前话题变化 ===
-
 const resetTopicDialogStates = () => {
-  closeDesktopMenu()
+  desktopContextMenu.value = null
   mobileActionTopic.value = null
   createModalOpen.value = false
+  configuringTopicBot.value = null
   renamingTopic.value = null
   renameInput.value = ''
   renameBusy.value = false
@@ -1502,32 +1325,22 @@ const resetTopicDialogStates = () => {
   pendingTopicAction.value = null
   topicConfirmBusy.value = false
   topicConfirmError.value = null
-  pendingCwdConfirm.value = null
   pendingGroupConfirm.value = null
   groupConfirmBusy.value = false
   groupConfirmError.value = null
   showAddMemberPicker.value = false
-  expandedGroupBotId.value = null
-}
-
-const resetBotWorkspaceState = () => {
-  workspaceLoadSeq += 1
-  workspaceSaveSeq += 1
-  botWorkspacesByBotId.value = {}
-  botWorkspacesLoaded.value = false
-  botCwdDraft.value = ''
-  botCwdError.value = null
-  pendingCwdConfirm.value = null
-  savingBotCwd.value = false
+  announcementError.value = null
+  announcementCardRef.value?.closeEdit()
 }
 
 watch(
   [() => props.parentRoom.roomId, () => sessionStore.sessionEpoch, () => currentUserId.value],
   ([nextParentId]) => {
     activeGroupTab.value = 'topics'
-    feedback.value = null
+    clearFeedback()
     resetTopicDialogStates()
-    resetBotWorkspaceState()
+    topicBotConfigsByBotId.value = {}
+    parentGroupBotConfigsByBotId.value = {}
     if (nextParentId) {
       void chatStore.loadTopics(nextParentId).catch(() => {})
       if (props.parentRoom.roomType === 'GROUP' && !chatStore.membersByRoom[nextParentId]) {
@@ -1550,27 +1363,22 @@ watch(
     ] as const,
   () => {
     showAddMemberPicker.value = false
-    expandedGroupBotId.value = null
-    resetBotWorkspaceState()
-    void loadBotWorkspacesForActiveTopic()
+    configuringTopicBot.value = null
+    announcementError.value = null
+    announcementCardRef.value?.closeEdit()
+    void loadGroupTopicBotConfigs()
   },
   { immediate: true }
 )
 
 const handleGlobalKeydown = (event: KeyboardEvent) => {
   if (event.key !== 'Escape') return
-  if (desktopContextMenu.value) {
-    event.preventDefault()
-    closeDesktopMenu()
-  } else if (renamingTopic.value && !renameBusy.value) {
+  if (renamingTopic.value && !renameBusy.value) {
     event.preventDefault()
     closeRenameDialog()
   } else if (pendingTopicAction.value && !topicConfirmBusy.value) {
     event.preventDefault()
     closeTopicConfirmDialog()
-  } else if (pendingCwdConfirm.value && !savingBotCwd.value) {
-    event.preventDefault()
-    closeCwdConfirmDialog()
   } else if (pendingGroupConfirm.value && !groupConfirmBusy.value) {
     event.preventDefault()
     closeGroupConfirm()
@@ -1580,14 +1388,12 @@ const handleGlobalKeydown = (event: KeyboardEvent) => {
 onMounted(() => {
   if (typeof window !== 'undefined') {
     window.addEventListener('keydown', handleGlobalKeydown)
-    window.addEventListener('click', closeDesktopMenu)
   }
 })
 
 onBeforeUnmount(() => {
   if (typeof window !== 'undefined') {
     window.removeEventListener('keydown', handleGlobalKeydown)
-    window.removeEventListener('click', closeDesktopMenu)
   }
 })
 </script>

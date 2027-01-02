@@ -108,47 +108,11 @@
       </div>
     </div>
 
-    <!-- 侧栏滚动区：顶置「我的 AIClaw」卡 + 会话列表 -->
+    <!-- 侧栏滚动区：会话列表 -->
     <div
-      class="v2-scroll flex-1 overflow-y-auto px-10px py-10px flex flex-col gap-14px"
+      class="v2-scroll flex-1 overflow-y-auto px-10px py-8px flex flex-col gap-12px"
       :class="desktopLayout ? '' : 'pb-84px'"
       @scroll.passive="closeRoomMenu">
-      <!-- 顶置「我的 AIClaw」卡片（仅当存在已启用 Bot 时展示，0 个时完全隐藏） -->
-      <button
-        v-if="pinnedBot"
-        type="button"
-        class="w-full text-left flex items-center justify-between gap-8px p-10px rounded-10px bg-v2-canvas border border-solid border-v2-border hover:border-v2-accent cursor-pointer transition-colors shrink-0"
-        data-testid="v2-pinned-bot-card"
-        :aria-label="`打开 ${pinnedBot.displayName} 私聊`"
-        @click="$emit('start-bot-direct', pinnedBot.botId)">
-        <div class="flex items-center gap-10px min-w-0">
-          <div
-            class="relative w-32px h-32px rounded-8px bg-v2-ai-bg border border-solid border-v2-ai-border flex items-center justify-center text-v2-accent shrink-0 overflow-visible">
-            <img
-              v-if="pinnedBot.avatarUrl"
-              :src="pinnedBot.avatarUrl"
-              :alt="pinnedBot.displayName"
-              class="w-full h-full rounded-7px object-cover" />
-            <Bot v-else :size="17" />
-            <span
-              v-if="pinnedBot.hostOnline"
-              class="absolute -bottom-2px -right-2px w-8px h-8px rounded-full bg-v2-online ring-2 ring-v2-canvas"
-              data-testid="v2-pinned-bot-online" />
-          </div>
-          <div class="min-w-0">
-            <div class="flex items-center gap-6px">
-              <span class="truncate text-13px font-600 text-v2-ink">{{ pinnedBot.displayName }}</span>
-              <span
-                class="px-5px py-1px rounded-4px bg-v2-active text-v2-ai-ink font-v2-mono text-10px font-600 leading-none shrink-0">
-                AI
-              </span>
-            </div>
-            <p class="truncate text-11px text-v2-muted m-0 mt-2px">随时提问 · 纪要 · 代码</p>
-          </div>
-        </div>
-        <ChevronRight :size="15" class="text-v2-muted shrink-0" />
-      </button>
-
       <div
         v-if="displayedRooms.length === 0"
         class="flex-1 flex items-center justify-center p-16px text-12px text-v2-muted text-center">
@@ -284,18 +248,11 @@
 </template>
 
 <script setup lang="ts">
-import { Bell, BellOff, Bot, ChevronRight, Hash, MoreHorizontal, Pin, PinOff, Plus, Search, X } from 'lucide-vue-next'
+import { Bell, BellOff, Bot, Hash, MoreHorizontal, Pin, PinOff, Plus, Search, X } from 'lucide-vue-next'
 import { computed, ref, watch } from 'vue'
 import { getV2CoreContext } from '@/core/context'
 import { isBotAccount, type V2RoomView } from '@/core/types'
 import { MAX_AVATAR_BYTES, type PickedFile } from '@/platform/contracts/file'
-
-export interface V2PinnedBotInfo {
-  botId: string
-  displayName: string
-  avatarUrl: string | null
-  hostOnline: boolean
-}
 
 type RoomQuickFilter = 'all' | 'groups' | 'bots' | 'direct'
 
@@ -309,7 +266,6 @@ const props = withDefaults(
     createGroupError?: string | null
     mode?: 'all' | 'groups'
     botIds?: string[]
-    pinnedBot?: V2PinnedBotInfo | null
     showShortcutHint?: boolean
   }>(),
   {
@@ -323,7 +279,6 @@ const emit = defineEmits<{
   (e: 'toggle-pin', roomId: string, pinned: boolean): void
   (e: 'toggle-mute', roomId: string, muted: boolean): void
   (e: 'create-group', input: { name: string; avatarFile?: PickedFile | null; onSuccess?: () => void }): void
-  (e: 'start-bot-direct', botId: string): void
   (e: 'open-quick-search'): void
 }>()
 
@@ -460,7 +415,7 @@ watch(displayedRooms, (nextRooms) => {
 const emptyHintText = computed(() => {
   if (searchQuery.value.trim()) return '未找到匹配的会话'
   if (activeFilter.value === 'groups') return '暂无群聊，可点击右上角 + 创建群聊'
-  if (activeFilter.value === 'bots') return '暂无 Bot 会话'
+  if (activeFilter.value === 'bots') return '暂无 Bot 会话，可按 ⌘K 搜索或在 Bot 管理页发起对话'
   if (activeFilter.value === 'direct') return '暂无私聊会话，可在联系人页发起私聊'
   return '暂无会话，可在联系人页发起私聊或点击右上角 + 建群'
 })

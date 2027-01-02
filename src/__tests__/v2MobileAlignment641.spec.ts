@@ -18,7 +18,7 @@ import App from '@/App.vue'
 import V2BotManagementPanel from '@/components/V2BotManagementPanel.vue'
 import V2ChatPane from '@/components/V2ChatPane.vue'
 import V2ProfilePane from '@/components/V2ProfilePane.vue'
-import V2RoomSettingsPanel from '@/components/V2RoomSettingsPanel.vue'
+import V2RoomRightRail from '@/components/V2RoomRightRail.vue'
 import { loadRuntimeConfig, showMessageSeq } from '@/config/runtimeConfig'
 import { resetV2CoreContextForTest } from '@/core/context'
 import { useV2BotStore, type V2RunProgressEntry } from '@/core/stores/bot'
@@ -49,10 +49,10 @@ describe('v2 #641 mobile alignment P1: viewport safe-area, room settings shell &
   })
 
   // =========================================================================
-  // Group 1: V2RoomSettingsPanel + V2GroupRoomSettings + V2GroupMemberList (desktopLayout: false)
+  // Group 1: V2RoomRightRail + V2GroupRoomSettings + V2GroupMemberList (desktopLayout: false)
   // =========================================================================
-  describe('Group 1: Mobile room settings header, centered group confirm modal & member touch targets', () => {
-    it('renders mobile left back button reusing v2-settings-close, handles all 4 destructive actions in centered fixed modal with Escape/backdrop/error, and enlarges mobile member touch targets', async () => {
+  describe('Group 1: Mobile room settings header, centered group confirm modal & member action sheet', () => {
+    it('renders mobile left back button reusing v2-settings-close, handles all 4 destructive actions in centered fixed modal with Escape/backdrop/error, and uses ··· action sheet on mobile', async () => {
       const platform = createPlatformContainer({ mode: 'mock', runtimePlatform: 'web' })
       const sessionStore = useV2SessionStore()
       const chatStore = useV2ChatStore()
@@ -137,8 +137,9 @@ describe('v2 #641 mobile alignment P1: viewport safe-area, room settings shell &
         myRole: 'OWNER'
       })
 
-      const wrapper = mount(V2RoomSettingsPanel, {
-        props: { room, desktopLayout: false }
+      const wrapper = mount(V2RoomRightRail, {
+        attachTo: document.body,
+        props: { parentRoom: room, desktopLayout: false }
       })
       await flushPromises()
 
@@ -148,28 +149,37 @@ describe('v2 #641 mobile alignment P1: viewport safe-area, room settings shell &
         expect(header.classes()).toContain('px-12px')
         const closeBtn = wrapper.get('[data-testid="v2-settings-close"]')
         expect(closeBtn.text()).toContain('返回')
-        expect(closeBtn.attributes('aria-label')).toBe('关闭会话设置')
+        expect(closeBtn.attributes('aria-label')).toBe('关闭话题与设置抽屉')
         await closeBtn.trigger('click')
         expect(wrapper.emitted('close')).toHaveLength(1)
 
-        const settingsSrc = readFileSync(resolve(process.cwd(), 'src/components/V2RoomSettingsPanel.vue'), 'utf8')
-        expect(settingsSrc).toContain("paddingBottom: 'max(16px, env(safe-area-inset-bottom))'")
+        const railSrc = readFileSync(resolve(process.cwd(), 'src/components/V2RoomRightRail.vue'), 'utf8')
+        expect(railSrc).toContain("paddingBottom: 'max(16px, env(safe-area-inset-bottom))'")
 
-        // 2) 移动端成员行触控热区 class 校验
-        const copyIdBtn = wrapper.get('[data-testid="v2-group-member-copy-id-usr_bob_02"]')
-        expect(copyIdBtn.classes()).toEqual(expect.arrayContaining(['min-h-28px', 'px-8px', 'py-3px', 'text-11px']))
-
-        const removeBtn = wrapper.get('[data-testid="v2-group-remove-usr_bob_02"]')
-        expect(removeBtn.classes()).toEqual(expect.arrayContaining(['min-h-34px', 'px-10px', 'py-6px', 'text-12px']))
-        expect(removeBtn.element.parentElement?.classList.contains('gap-8px')).toBe(true)
-
-        await wrapper.get('[data-testid="v2-group-mute-trigger-usr_bob_02"]').trigger('click')
-        const muteOptBtn = wrapper.get('[data-testid="v2-group-mute-opt-usr_bob_02-10m"]')
-        expect(muteOptBtn.classes()).toEqual(expect.arrayContaining(['min-h-34px', 'px-10px', 'py-6px', 'text-12px']))
-        expect(wrapper.get('[data-testid="v2-group-mute-picker-usr_bob_02"]').classes()).toContain('gap-8px')
+        // 2) 移动端成员行使用 ··· 按钮唤起 V2MessageActionSheet（含二级禁言动作表）
+        await wrapper.get('[data-testid="v2-group-member-menu-usr_bob_02"]').trigger('click')
+        await nextTick()
+        const sheet = document.body.querySelector('[data-testid="v2-message-action-sheet"]')
+        expect(sheet).not.toBeNull()
+        const muteTrigger = document.body.querySelector<HTMLButtonElement>(
+          '[data-testid="v2-group-mute-trigger-usr_bob_02"]'
+        )
+        expect(muteTrigger).not.toBeNull()
+        muteTrigger!.click()
+        await nextTick()
+        expect(document.body.querySelector('[data-testid="v2-group-mute-opt-usr_bob_02-10m"]')).not.toBeNull()
+        document.body.querySelector<HTMLButtonElement>('[data-testid="v2-message-action-sheet-cancel"]')?.click()
+        await nextTick()
 
         // 3) 移出成员走居中弹窗（fixed inset-0 z-50，直渲不 Teleport），先测取消/遮罩/Escape，再测报错留窗与确认成功
-        await removeBtn.trigger('click')
+        const openRemoveConfirm = async () => {
+          await wrapper.get('[data-testid="v2-group-member-menu-usr_bob_02"]').trigger('click')
+          await nextTick()
+          document.body.querySelector<HTMLButtonElement>('[data-testid="v2-group-remove-usr_bob_02"]')?.click()
+          await nextTick()
+        }
+
+        await openRemoveConfirm()
         const dialog = wrapper.get('[data-testid="v2-group-confirm-dialog"]')
         expect(dialog.classes()).toEqual(expect.arrayContaining(['fixed', 'inset-0', 'z-50']))
         expect(dialog.text()).toContain('确认移出群成员')
@@ -187,20 +197,20 @@ describe('v2 #641 mobile alignment P1: viewport safe-area, room settings shell &
         expect(wrapper.find('[data-testid="v2-group-confirm-dialog"]').exists()).toBe(false)
 
         // Escape 关闭
-        await removeBtn.trigger('click')
+        await openRemoveConfirm()
         expect(wrapper.find('[data-testid="v2-group-confirm-dialog"]').exists()).toBe(true)
         window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
         await nextTick()
         expect(wrapper.find('[data-testid="v2-group-confirm-dialog"]').exists()).toBe(false)
 
         // 遮罩点击 @click.self 关闭
-        await removeBtn.trigger('click')
+        await openRemoveConfirm()
         await wrapper.get('[data-testid="v2-group-confirm-dialog"]').trigger('click')
         expect(wrapper.find('[data-testid="v2-group-confirm-dialog"]').exists()).toBe(false)
 
         // 报错时弹窗内可见局部 confirmError，同时保留顶部 feedback 契约
         failNextRemove = true
-        await removeBtn.trigger('click')
+        await openRemoveConfirm()
         await wrapper.get('[data-testid="v2-group-confirm-ok"]').trigger('click')
         await flushPromises()
         expect(wrapper.find('[data-testid="v2-group-confirm-dialog"]').exists()).toBe(true)
@@ -226,13 +236,19 @@ describe('v2 #641 mobile alignment P1: viewport safe-area, room settings shell &
         expect(wrapper.find('[data-testid="v2-group-confirm-dialog"]').exists()).toBe(false)
 
         // 4) 转让群主居中弹窗 -> 确认成功
-        await wrapper.get('[data-testid="v2-group-transfer-owner-usr_charlie_03"]').trigger('click')
+        await wrapper.get('[data-testid="v2-group-member-menu-usr_charlie_03"]').trigger('click')
+        await nextTick()
+        document.body
+          .querySelector<HTMLButtonElement>('[data-testid="v2-group-transfer-owner-usr_charlie_03"]')
+          ?.click()
+        await nextTick()
         expect(wrapper.get('[data-testid="v2-group-confirm-dialog"]').text()).toContain('确认转让群主')
         await wrapper.get('[data-testid="v2-group-confirm-ok"]').trigger('click')
         await flushPromises()
         expect(requests.some((r) => r.method === 'PUT' && r.path === '/api/v2/rooms/grp_641/owner')).toBe(true)
 
-        // 5) 解散群聊居中弹窗 -> 确认成功并 emit left-room
+        // 5) 切设置 Tab：解散群聊居中弹窗 -> 确认成功并 emit left-room
+        await wrapper.get('[data-testid="v2-rail-tab-settings"]').trigger('click')
         await wrapper.get('[data-testid="v2-group-dissolve"]').trigger('click')
         expect(wrapper.get('[data-testid="v2-group-confirm-dialog"]').text()).toContain('确认解散群聊')
         await wrapper.get('[data-testid="v2-group-confirm-ok"]').trigger('click')
@@ -243,14 +259,15 @@ describe('v2 #641 mobile alignment P1: viewport safe-area, room settings shell &
         wrapper.unmount()
       }
 
-      // 6) 普通成员退群居中弹窗 -> 确认成功；同时校验桌面端保持原有右侧 X 关闭按钮与紧凑热区
-      const memberWrapper = mount(V2RoomSettingsPanel, {
+      // 6) 普通成员退群居中弹窗 -> 确认成功；桌面端常驻右侧栏无返回顶栏
+      const memberWrapper = mount(V2RoomRightRail, {
         props: {
-          room: makeRoomView({ roomId: 'grp_641', ownerId: 'usr_charlie_03', myRole: 'MEMBER' }),
+          parentRoom: makeRoomView({ roomId: 'grp_641', ownerId: 'usr_charlie_03', myRole: 'MEMBER' }),
           desktopLayout: false
         }
       })
       try {
+        await memberWrapper.get('[data-testid="v2-rail-tab-settings"]').trigger('click')
         await memberWrapper.get('[data-testid="v2-group-leave"]').trigger('click')
         expect(memberWrapper.get('[data-testid="v2-group-confirm-dialog"]').text()).toContain('确认退出群聊')
         await memberWrapper.get('[data-testid="v2-group-confirm-ok"]').trigger('click')
@@ -262,14 +279,12 @@ describe('v2 #641 mobile alignment P1: viewport safe-area, room settings shell &
       }
 
       chatStore.membersByRoom = { grp_641: members }
-      const desktopWrapper = mount(V2RoomSettingsPanel, {
-        props: { room, desktopLayout: true }
+      const desktopWrapper = mount(V2RoomRightRail, {
+        props: { parentRoom: room, desktopLayout: true }
       })
       await flushPromises()
       try {
-        expect(desktopWrapper.get('header').classes()).toContain('px-16px')
-        expect(desktopWrapper.get('[data-testid="v2-settings-close"]').text()).toBe('')
-        expect(desktopWrapper.get('[data-testid="v2-group-remove-usr_bob_02"]').classes()).not.toContain('min-h-34px')
+        expect(desktopWrapper.find('[data-testid="v2-settings-close"]').exists()).toBe(false)
       } finally {
         desktopWrapper.unmount()
       }
@@ -551,7 +566,7 @@ describe('v2 #641 mobile alignment P1: viewport safe-area, room settings shell &
       const shellChildFiles = [
         'src/components/V2ChatPane.vue',
         'src/components/V2RoomList.vue',
-        'src/components/V2RoomSettingsPanel.vue',
+        'src/components/V2RoomRightRail.vue',
         'src/components/V2ContactsPane.vue',
         'src/components/V2NotificationsPane.vue',
         'src/components/V2ProfilePane.vue',

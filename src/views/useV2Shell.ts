@@ -2,7 +2,12 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { setBotTerminalSelectRoomHandler } from '@/core/botTerminalNotifier'
 import { getV2CoreContext } from '@/core/context'
-import { formatCancelBotTaskError, formatChatSendError, formatTopicError } from '@/core/errorMessages'
+import {
+  formatCancelBotTaskError,
+  formatChatSendError,
+  formatRoomSettingsError,
+  formatTopicError
+} from '@/core/errorMessages'
 import { useV2BotStore } from '@/core/stores/bot'
 import { useV2ChatStore } from '@/core/stores/chat'
 import { useV2ContactsStore } from '@/core/stores/contacts'
@@ -44,7 +49,9 @@ export function useV2Shell() {
   const quickSearchOpen = ref(false)
   const quotaWarning = ref<string | null>(null)
   const incomingToast = ref<string | null>(null)
+  const actionErrorToast = ref<string | null>(null)
   let incomingToastTimer: ReturnType<typeof setTimeout> | null = null
+  let actionErrorToastTimer: ReturnType<typeof setTimeout> | null = null
   let topicNoticeTimer: ReturnType<typeof setTimeout> | null = null
   let cancelErrorTimer: ReturnType<typeof setTimeout> | null = null
   let unsubQuotaWarning: (() => void) | null = null
@@ -129,6 +136,7 @@ export function useV2Shell() {
       quickSearchOpen.value = false
       quotaWarning.value = null
       incomingToast.value = null
+      actionErrorToast.value = null
       activeTab.value = 'chat'
     }
   )
@@ -171,6 +179,7 @@ export function useV2Shell() {
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
     if (sessionStore.isAuthenticated && chatStore.activeRoomId && !chatStore.isActiveTopicUnjoined) {
       void botStore.calibrateActiveRoomTasks()
+      void chatStore.markRoomRead(chatStore.activeRoomId).catch(() => {})
     }
   }
 
@@ -242,6 +251,10 @@ export function useV2Shell() {
     if (incomingToastTimer !== null) {
       clearTimeout(incomingToastTimer)
       incomingToastTimer = null
+    }
+    if (actionErrorToastTimer !== null) {
+      clearTimeout(actionErrorToastTimer)
+      actionErrorToastTimer = null
     }
     if (topicNoticeTimer !== null) {
       clearTimeout(topicNoticeTimer)
@@ -325,11 +338,27 @@ export function useV2Shell() {
     chatStore.clearActiveSelection()
   }
 
+  const showActionErrorToast = (message: string) => {
+    if (actionErrorToastTimer !== null) {
+      clearTimeout(actionErrorToastTimer)
+    }
+    actionErrorToast.value = message
+    actionErrorToastTimer = setTimeout(() => {
+      actionErrorToast.value = null
+      actionErrorToastTimer = null
+    }, 5000)
+  }
+
   const handleStartDirect = async (peerUserId: string) => {
     sendError.value = null
-    settingsOpen.value = false
-    activeTab.value = 'chat'
-    await chatStore.openDirectChat(peerUserId)
+    try {
+      await chatStore.openDirectChat(peerUserId)
+      settingsOpen.value = false
+      activeTab.value = 'chat'
+    } catch (error) {
+      if (error instanceof SessionEpochStaleError) return
+      showActionErrorToast(formatRoomSettingsError(error))
+    }
   }
 
   const handleCreateGroup = async (input: { name: string; avatarFile?: PickedFile | null; onSuccess?: () => void }) => {
@@ -581,6 +610,7 @@ export function useV2Shell() {
     quickSearchOpen,
     quotaWarning,
     incomingToast,
+    actionErrorToast,
     activeRoomHasMore,
     activeRoomLoadingHistory,
     activeRoomMembers,

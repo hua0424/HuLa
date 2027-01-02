@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import V2BotManagementPanel from '@/components/V2BotManagementPanel.vue'
 import V2ChatPane from '@/components/V2ChatPane.vue'
 import V2ContactsPane from '@/components/V2ContactsPane.vue'
-import V2RoomSettingsPanel from '@/components/V2RoomSettingsPanel.vue'
+import V2GroupInviteModal from '@/components/V2GroupInviteModal.vue'
 import { HOST_RPC_TIMEOUT_MS } from '@/core/api'
 import { resetV2CoreContextForTest } from '@/core/context'
 import { formatHostRpcError, makeHostFrameworkKey, useV2BotStore } from '@/core/stores/bot'
@@ -640,15 +640,15 @@ describe('v2 #602 Host->Bot two-tier desktop management, 3-level cascading confi
       previewText: '',
       unreadCount: 0
     }
-    const settingsWrapper = mount(V2RoomSettingsPanel, {
-      props: { room: groupRoomView, botMode: 'ALL' }
+    const inviteModalWrapper = mount(V2GroupInviteModal, {
+      props: { open: true, room: groupRoomView, members: [], botMode: 'ALL' }
     })
     await flushPromises()
     expect(botStore.ownedBotIds).toEqual(['bot_host_a', 'bot_host_b'])
-    expect(settingsWrapper.find('[data-testid="v2-group-quick-invite-bot_host_a"]').exists()).toBe(true)
-    expect(settingsWrapper.find('[data-testid="v2-group-quick-invite-bot_host_b"]').exists()).toBe(true)
-    expect(settingsWrapper.find('[data-testid="v2-group-quick-invite-bot_host_b_off"]').exists()).toBe(false)
-    settingsWrapper.unmount()
+    expect(inviteModalWrapper.find('[data-testid="v2-group-invite-option-bot_host_a"]').exists()).toBe(true)
+    expect(inviteModalWrapper.find('[data-testid="v2-group-invite-option-bot_host_b"]').exists()).toBe(true)
+    expect(inviteModalWrapper.find('[data-testid="v2-group-invite-option-bot_host_b_off"]').exists()).toBe(false)
+    inviteModalWrapper.unmount()
 
     // 3) Unified contact search renders bot_xxx + Bot badge without leaking placeholder username
     const contactsWrapper = mount(V2ContactsPane)

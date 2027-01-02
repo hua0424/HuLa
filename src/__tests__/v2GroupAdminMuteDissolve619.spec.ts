@@ -2,7 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import V2ChatPane from '@/components/V2ChatPane.vue'
-import V2RoomSettingsPanel from '@/components/V2RoomSettingsPanel.vue'
+import V2RoomRightRail from '@/components/V2RoomRightRail.vue'
 import { resetV2CoreContextForTest } from '@/core/context'
 import {
   deriveCurrentUserMuteState,
@@ -359,10 +359,10 @@ describe('aichat V2 #619: group admin, mute, owner transfer & soft dissolve', ()
   })
 
   // =========================================================================
-  // Group 2 — Component tests (V2RoomSettingsPanel & V2ChatPane)
+  // Group 2 — Component tests (V2RoomRightRail & V2ChatPane)
   // =========================================================================
-  describe('Group 2: V2RoomSettingsPanel & V2ChatPane components', () => {
-    it('renders role-gated controls, sorted badges, partial allMuted PATCH, mute presets/unmute, transfer & dissolve confirmation in V2RoomSettingsPanel', async () => {
+  describe('Group 2: V2RoomRightRail & V2ChatPane components', () => {
+    it('renders role-gated controls, sorted badges, partial allMuted PATCH, context menu mute presets/unmute, transfer & dissolve confirmation in V2RoomRightRail', async () => {
       const platform = createPlatformContainer({ mode: 'mock', runtimePlatform: 'web' })
       const sessionStore = useV2SessionStore()
       const chatStore = useV2ChatStore()
@@ -446,7 +446,7 @@ describe('aichat V2 #619: group admin, mute, owner transfer & soft dissolve', ()
 
       // 1) OWNER view
       const ownerRoom = makeGroupRoomView({ ownerId: 'usr_alice_01', myRole: 'OWNER', allMuted: false })
-      const ownerWrapper = mount(V2RoomSettingsPanel, { props: { room: ownerRoom } })
+      const ownerWrapper = mount(V2RoomRightRail, { props: { parentRoom: ownerRoom } })
       await flushPromises()
 
       // Sorted display order: OWNER -> ADMIN -> MEMBER -> BOT
@@ -464,40 +464,38 @@ describe('aichat V2 #619: group admin, mute, owner transfer & soft dissolve', ()
         'v2-group-member-bot_alpha'
       ])
 
-      // Admin & muted badges
+      // Admin & compact muted icon badges with tooltip title
       expect(ownerWrapper.find('[data-testid="v2-member-role-admin-usr_bob_02"]').text()).toContain('管理员')
-      expect(ownerWrapper.find('[data-testid="v2-member-muted-badge-usr_member_03"]').text()).toContain('禁言中 · 至')
-      expect(ownerWrapper.find('[data-testid="v2-member-muted-badge-bot_alpha"]').text()).toContain('禁言中 · 永久')
+      expect(ownerWrapper.get('[data-testid="v2-member-muted-badge-usr_member_03"]').attributes('title')).toContain(
+        '禁言中 · 至'
+      )
+      expect(ownerWrapper.get('[data-testid="v2-member-muted-badge-bot_alpha"]').attributes('title')).toContain(
+        '禁言中 · 永久'
+      )
 
-      // Bot has NO set-admin or transfer-owner buttons, but CAN be muted/kicked
+      // Bot context menu: NO set-admin or transfer-owner, CAN be muted/kicked
+      await ownerWrapper.get('[data-testid="v2-group-member-bot_alpha"]').trigger('contextmenu')
       expect(ownerWrapper.find('[data-testid="v2-group-set-admin-bot_alpha"]').exists()).toBe(false)
       expect(ownerWrapper.find('[data-testid="v2-group-transfer-owner-bot_alpha"]').exists()).toBe(false)
       expect(ownerWrapper.find('[data-testid="v2-group-mute-trigger-bot_alpha"]').exists()).toBe(true)
       expect(ownerWrapper.find('[data-testid="v2-group-remove-bot_alpha"]').exists()).toBe(true)
 
-      // Bottom danger zone: OWNER sees dissolve ONLY
-      expect(ownerWrapper.find('[data-testid="v2-group-dissolve"]').exists()).toBe(true)
-      expect(ownerWrapper.find('[data-testid="v2-group-leave"]').exists()).toBe(false)
-
-      // Partial PATCH { allMuted: true } without name/avatarUrl
-      await ownerWrapper.get('[data-testid="v2-group-all-muted-toggle"]').trigger('click')
-      await flushPromises()
-      const patchReq = requests.find((r) => r.method === 'PATCH' && r.path === '/api/v2/rooms/grp_619')
-      expect(patchReq?.body).toEqual({ allMuted: true })
-
-      // Set admin (MEMBER -> ADMIN) & remove admin (ADMIN -> MEMBER)
+      // Set admin (MEMBER -> ADMIN) & remove admin (ADMIN -> MEMBER) via context menu
+      await ownerWrapper.get('[data-testid="v2-group-member-usr_member_03"]').trigger('contextmenu')
       await ownerWrapper.get('[data-testid="v2-group-set-admin-usr_member_03"]').trigger('click')
       await flushPromises()
       expect(requests.some((r) => r.method === 'PUT' && r.path === '/api/v2/rooms/grp_619/admins/usr_member_03')).toBe(
         true
       )
+      await ownerWrapper.get('[data-testid="v2-group-member-usr_bob_02"]').trigger('contextmenu')
       await ownerWrapper.get('[data-testid="v2-group-remove-admin-usr_bob_02"]').trigger('click')
       await flushPromises()
       expect(requests.some((r) => r.method === 'DELETE' && r.path === '/api/v2/rooms/grp_619/admins/usr_bob_02')).toBe(
         true
       )
 
-      // 4 mute duration presets (600, 3600, 86400, null) + unmute
+      // 4 mute duration presets (600, 3600, 86400, null) + unmute via context menu submenu
+      await ownerWrapper.get('[data-testid="v2-group-member-usr_bob_02"]').trigger('contextmenu')
       await ownerWrapper.get('[data-testid="v2-group-mute-trigger-usr_bob_02"]').trigger('click')
       expect(ownerWrapper.find('[data-testid="v2-group-mute-opt-usr_bob_02-10m"]').exists()).toBe(true)
       expect(ownerWrapper.find('[data-testid="v2-group-mute-opt-usr_bob_02-1h"]').exists()).toBe(true)
@@ -515,6 +513,7 @@ describe('aichat V2 #619: group admin, mute, owner transfer & soft dissolve', ()
       ).toBe(true)
 
       // Re-mute with permanent (null) directly overwrites without needing unmute first
+      await ownerWrapper.get('[data-testid="v2-group-member-usr_bob_02"]').trigger('contextmenu')
       await ownerWrapper.get('[data-testid="v2-group-mute-trigger-usr_bob_02"]').trigger('click')
       await ownerWrapper.get('[data-testid="v2-group-mute-opt-usr_bob_02-permanent"]').trigger('click')
       await flushPromises()
@@ -528,6 +527,7 @@ describe('aichat V2 #619: group admin, mute, owner transfer & soft dissolve', ()
       ).toBe(true)
 
       // Unmute muted member
+      await ownerWrapper.get('[data-testid="v2-group-member-usr_member_03"]').trigger('contextmenu')
       await ownerWrapper.get('[data-testid="v2-group-unmute-usr_member_03"]').trigger('click')
       await flushPromises()
       expect(
@@ -535,6 +535,7 @@ describe('aichat V2 #619: group admin, mute, owner transfer & soft dissolve', ()
       ).toBe(true)
 
       // Transfer owner confirmation dialog -> PUT /owner
+      await ownerWrapper.get('[data-testid="v2-group-member-usr_bob_02"]').trigger('contextmenu')
       await ownerWrapper.get('[data-testid="v2-group-transfer-owner-usr_bob_02"]').trigger('click')
       expect(ownerWrapper.find('[data-testid="v2-group-confirm-dialog"]').exists()).toBe(true)
       await ownerWrapper.get('[data-testid="v2-group-confirm-ok"]').trigger('click')
@@ -547,6 +548,16 @@ describe('aichat V2 #619: group admin, mute, owner transfer & soft dissolve', ()
             JSON.stringify(r.body) === JSON.stringify({ targetUserId: 'usr_bob_02' })
         )
       ).toBe(true)
+
+      // Switch to Tab 2 Settings: OWNER sees dissolve ONLY + partial PATCH { allMuted: true }
+      await ownerWrapper.get('[data-testid="v2-rail-tab-settings"]').trigger('click')
+      expect(ownerWrapper.find('[data-testid="v2-group-dissolve"]').exists()).toBe(true)
+      expect(ownerWrapper.find('[data-testid="v2-group-leave"]').exists()).toBe(false)
+
+      await ownerWrapper.get('[data-testid="v2-group-all-muted-toggle"]').trigger('click')
+      await flushPromises()
+      const patchReq = requests.find((r) => r.method === 'PATCH' && r.path === '/api/v2/rooms/grp_619')
+      expect(patchReq?.body).toEqual({ allMuted: true })
 
       // Dissolve group confirmation dialog -> DELETE /rooms/grp_619 + emits left-room
       await ownerWrapper.get('[data-testid="v2-group-dissolve"]').trigger('click')
@@ -567,38 +578,45 @@ describe('aichat V2 #619: group admin, mute, owner transfer & soft dissolve', ()
           makeMember({ userId: 'bot_alpha', role: 'BOT', accountType: 'BOT', displayName: 'AlphaBot' })
         ]
       }
-      const adminWrapper = mount(V2RoomSettingsPanel, {
-        props: { room: makeGroupRoomView({ ownerId: 'usr_bob_02', myRole: 'ADMIN' }) }
+      const adminWrapper = mount(V2RoomRightRail, {
+        props: { parentRoom: makeGroupRoomView({ ownerId: 'usr_bob_02', myRole: 'ADMIN' }) }
       })
-      expect(adminWrapper.find('[data-testid="v2-group-name-input"]').exists()).toBe(true)
+      await adminWrapper.get('[data-testid="v2-group-member-usr_bob_02"]').trigger('contextmenu')
+      expect(adminWrapper.find('[data-testid="v2-group-mute-trigger-usr_bob_02"]').exists()).toBe(false)
+      await adminWrapper.get('[data-testid="v2-group-member-usr_admin_2"]').trigger('contextmenu')
+      expect(adminWrapper.find('[data-testid="v2-group-mute-trigger-usr_admin_2"]').exists()).toBe(false)
+      await adminWrapper.get('[data-testid="v2-group-member-usr_member_03"]').trigger('contextmenu')
+      expect(adminWrapper.find('[data-testid="v2-group-mute-trigger-usr_member_03"]').exists()).toBe(true)
+      expect(adminWrapper.find('[data-testid="v2-group-remove-usr_member_03"]').exists()).toBe(true)
+      expect(adminWrapper.find('[data-testid="v2-group-set-admin-usr_member_03"]').exists()).toBe(false)
+      expect(adminWrapper.find('[data-testid="v2-group-transfer-owner-usr_member_03"]').exists()).toBe(false)
+      await adminWrapper.get('[data-testid="v2-group-member-bot_alpha"]').trigger('contextmenu')
+      expect(adminWrapper.find('[data-testid="v2-group-mute-trigger-bot_alpha"]').exists()).toBe(true)
+
+      await adminWrapper.get('[data-testid="v2-rail-tab-settings"]').trigger('click')
+      expect(adminWrapper.find('[data-testid="v2-group-name-edit-trigger"]').exists()).toBe(true)
       expect(adminWrapper.find('[data-testid="v2-group-all-muted-toggle"]').exists()).toBe(true)
       expect(adminWrapper.find('[data-testid="v2-group-leave"]').exists()).toBe(true)
       expect(adminWrapper.find('[data-testid="v2-group-dissolve"]').exists()).toBe(false)
-      expect(adminWrapper.find('[data-testid="v2-group-mute-trigger-usr_bob_02"]').exists()).toBe(false)
-      expect(adminWrapper.find('[data-testid="v2-group-mute-trigger-usr_admin_2"]').exists()).toBe(false)
-      expect(adminWrapper.find('[data-testid="v2-group-mute-trigger-usr_member_03"]').exists()).toBe(true)
-      expect(adminWrapper.find('[data-testid="v2-group-remove-usr_member_03"]').exists()).toBe(true)
-      expect(adminWrapper.find('[data-testid="v2-group-mute-trigger-bot_alpha"]').exists()).toBe(true)
-      expect(adminWrapper.find('[data-testid="v2-group-set-admin-usr_member_03"]').exists()).toBe(false)
-      expect(adminWrapper.find('[data-testid="v2-group-transfer-owner-usr_member_03"]').exists()).toBe(false)
       adminWrapper.unmount()
 
-      // 3) MEMBER view (even when individually muted): NO management controls, sees leave ONLY, can still edit nickname & invite
-      const memberWrapper = mount(V2RoomSettingsPanel, {
+      // 3) MEMBER view (even when individually muted): NO management controls, sees leave ONLY, can still edit nickname
+      const memberWrapper = mount(V2RoomRightRail, {
         props: {
-          room: makeGroupRoomView({
+          parentRoom: makeGroupRoomView({
             ownerId: 'usr_bob_02',
             myRole: 'MEMBER',
             mySpeakMutedUntil: permanentUntil
           })
         }
       })
-      expect(memberWrapper.find('[data-testid="v2-group-name-input"]').exists()).toBe(false)
+      await memberWrapper.get('[data-testid="v2-rail-tab-settings"]').trigger('click')
+      expect(memberWrapper.find('[data-testid="v2-group-name-edit-trigger"]').exists()).toBe(false)
       expect(memberWrapper.find('[data-testid="v2-group-all-muted-toggle"]').exists()).toBe(false)
       expect(memberWrapper.find('[data-testid="v2-group-leave"]').exists()).toBe(true)
       expect(memberWrapper.find('[data-testid="v2-group-dissolve"]').exists()).toBe(false)
+      await memberWrapper.get('[data-testid="v2-group-my-nickname-edit"]').trigger('click')
       expect(memberWrapper.find('[data-testid="v2-group-my-nickname-input"]').attributes('disabled')).toBeUndefined()
-      expect(memberWrapper.find('[data-testid="v2-group-invite-input"]').attributes('disabled')).toBeUndefined()
 
       // Non-owner leave requires confirmation dialog -> POST /leave + emits left-room
       await memberWrapper.get('[data-testid="v2-group-leave"]').trigger('click')

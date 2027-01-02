@@ -1,5 +1,6 @@
 import { getV2CoreContext } from '@/core/context'
 import type {
+  BotNicknameInRoomResponseDto,
   CreateGroupResponseDto,
   GroupAdminRoleResponseDto,
   GroupDissolveResponseDto,
@@ -8,8 +9,11 @@ import type {
   LeaveRoomResponseDto,
   NicknameInRoomResponseDto,
   RemoveRoomMemberResponseDto,
+  RoomBotConfigItemDto,
   RoomInviteResponseDto,
   RoomMemberDto,
+  UpdateRoomBotConfigPayload,
+  UpdateRoomBotConfigResponseDto,
   UpdateRoomResponseDto
 } from '@/core/types'
 import type { PickedFile } from '@/platform/contracts/file'
@@ -61,7 +65,13 @@ export function createGroupAdminActions(host: ChatGroupAdminHost) {
 
   const updateGroupInfo = async (
     roomId: string,
-    patch: { name?: string; avatarUrl?: string | null; avatarFile?: PickedFile | null; allMuted?: boolean }
+    patch: {
+      name?: string
+      avatarUrl?: string | null
+      avatarFile?: PickedFile | null
+      allMuted?: boolean
+      announcement?: string | null
+    }
   ): Promise<UpdateRoomResponseDto> => {
     const ctx = getV2CoreContext()
     const epoch = ctx.platform.sessionEpoch.current
@@ -77,7 +87,11 @@ export function createGroupAdminActions(host: ChatGroupAdminHost) {
     }
     let resp: Awaited<ReturnType<typeof ctx.api.updateRoom>>
     try {
-      resp = await ctx.api.updateRoom(roomId, { name: patch.name, avatarUrl, allMuted: patch.allMuted }, epoch)
+      resp = await ctx.api.updateRoom(
+        roomId,
+        { name: patch.name, avatarUrl, allMuted: patch.allMuted, announcement: patch.announcement },
+        epoch
+      )
     } catch (error) {
       if (
         isRoomForbiddenError(error) &&
@@ -100,10 +114,17 @@ export function createGroupAdminActions(host: ChatGroupAdminHost) {
           : patch.allMuted !== undefined
             ? patch.allMuted
             : existing.allMuted
+      const nextAnnouncement =
+        resp.data.announcement !== undefined
+          ? resp.data.announcement
+          : patch.announcement !== undefined
+            ? patch.announcement
+            : existing.announcement
       const updated: LocalRoomRecord = {
         ...existing,
         name: resp.data.name ?? existing.name,
         avatarUrl: resp.data.avatarUrl !== undefined ? resp.data.avatarUrl : existing.avatarUrl,
+        ...(nextAnnouncement !== undefined ? { announcement: nextAnnouncement } : {}),
         ...(nextAllMuted !== undefined ? { allMuted: nextAllMuted } : {}),
         membershipVersion: resp.data.membershipVersion
       }
@@ -111,6 +132,13 @@ export function createGroupAdminActions(host: ChatGroupAdminHost) {
       await ctx.platform.storage.upsertRooms([updated], epoch).catch(() => {})
     }
     return resp.data
+  }
+
+  const updateRoomAnnouncement = async (
+    roomId: string,
+    announcement: string | null
+  ): Promise<UpdateRoomResponseDto> => {
+    return await updateGroupInfo(roomId, { announcement })
   }
 
   const setGroupAllMuted = async (roomId: string, allMuted: boolean): Promise<UpdateRoomResponseDto> => {
@@ -331,9 +359,61 @@ export function createGroupAdminActions(host: ChatGroupAdminHost) {
     return resp.data
   }
 
+  const updateGroupBotNickname = async (
+    roomId: string,
+    botId: string,
+    nicknameInRoom: string | null
+  ): Promise<BotNicknameInRoomResponseDto> => {
+    const ctx = getV2CoreContext()
+    const epoch = ctx.platform.sessionEpoch.current
+    const capturedLifecycleGen = host.getRoomLifecycleGen(roomId)
+    let resp: Awaited<ReturnType<typeof ctx.api.updateGroupBotNickname>>
+    try {
+      resp = await ctx.api.updateGroupBotNickname(roomId, botId, nicknameInRoom, epoch)
+    } catch (error) {
+      if (
+        isRoomForbiddenError(error) &&
+        ctx.platform.sessionEpoch.isCurrent(epoch) &&
+        host.getRoomLifecycleGen(roomId) === capturedLifecycleGen
+      ) {
+        await host.evictRoomLocalState(roomId, epoch)
+      }
+      throw error
+    }
+    ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Chat.updateGroupBotNickname')
+    if (host.getRoomLifecycleGen(roomId) !== capturedLifecycleGen) {
+      return resp.data
+    }
+    host.patchMembers(roomId, (currentMembers) =>
+      currentMembers.map((m) => (m.userId === botId ? { ...m, nicknameInRoom: resp.data.nicknameInRoom } : m))
+    )
+    return resp.data
+  }
+
+  const loadRoomBotConfigs = async (roomId: string): Promise<RoomBotConfigItemDto[]> => {
+    const ctx = getV2CoreContext()
+    const epoch = ctx.platform.sessionEpoch.current
+    const resp = await ctx.api.listRoomBotConfigs(roomId, epoch)
+    ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Chat.loadRoomBotConfigs')
+    return resp.data.items ?? []
+  }
+
+  const updateRoomBotConfig = async (
+    roomId: string,
+    botId: string,
+    patch: UpdateRoomBotConfigPayload
+  ): Promise<UpdateRoomBotConfigResponseDto> => {
+    const ctx = getV2CoreContext()
+    const epoch = ctx.platform.sessionEpoch.current
+    const resp = await ctx.api.updateRoomBotConfig(roomId, botId, patch, epoch)
+    ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Chat.updateRoomBotConfig')
+    return resp.data
+  }
+
   return {
     createGroup,
     updateGroupInfo,
+    updateRoomAnnouncement,
     setGroupAllMuted,
     setGroupAdmin,
     removeGroupAdmin,
@@ -344,6 +424,9 @@ export function createGroupAdminActions(host: ChatGroupAdminHost) {
     inviteMember,
     leaveGroup,
     removeMember,
-    updateMyRoomNickname
+    updateMyRoomNickname,
+    updateGroupBotNickname,
+    loadRoomBotConfigs,
+    updateRoomBotConfig
   }
 }

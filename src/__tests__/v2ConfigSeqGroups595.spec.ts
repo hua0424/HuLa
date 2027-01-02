@@ -231,7 +231,7 @@ describe('v2 #595 runtime config seq gate & groups nav tab', () => {
       'Bot',
       '私聊'
     ])
-    // 0 enabled bots -> pinned AIClaw card stays hidden
+    // A1 (#651): top duplicate pinned Bot card is removed on desktop & mobile
     expect(wrapper.find('[data-testid="v2-pinned-bot-card"]').exists()).toBe(false)
     wrapper.unmount()
   })
@@ -541,9 +541,8 @@ describe('v2 #595 runtime config seq gate & groups nav tab', () => {
     await router.isReady()
     const shellWrapper = mount(V2DesktopShellView, { global: { plugins: [router] } })
     await flushPromises()
-    expect(shellWrapper.get('[data-testid="v2-pinned-bot-card"] img').attributes('src')).toBe(
-      'http://huahome.top:18760/api/v2/assets/avatars/bot-safe.png'
-    )
+    // A1 (#651): pinned Bot card removed; Bot conversations render inside the Bot section of room list
+    expect(shellWrapper.find('[data-testid="v2-pinned-bot-card"]').exists()).toBe(false)
     shellWrapper.unmount()
   })
 

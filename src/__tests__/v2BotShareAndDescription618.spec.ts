@@ -8,7 +8,8 @@ import V2ContactsPane from '@/components/V2ContactsPane.vue'
 import V2NotificationsPane from '@/components/V2NotificationsPane.vue'
 import V2ProfilePane from '@/components/V2ProfilePane.vue'
 import V2QuickSearchModal from '@/components/V2QuickSearchModal.vue'
-import V2RoomSettingsPanel from '@/components/V2RoomSettingsPanel.vue'
+import V2GroupInviteModal from '@/components/V2GroupInviteModal.vue'
+import V2RoomRightRail from '@/components/V2RoomRightRail.vue'
 import { resetV2CoreContextForTest } from '@/core/context'
 import { formatNotificationActionError, formatNotificationCard } from '@/core/notificationFormat'
 import { useV2BotStore } from '@/core/stores/bot'
@@ -578,13 +579,13 @@ describe('v2 #618 Bot Share Security Baseline & Public Account Description', () 
     )
     quickSearch.unmount()
 
-    // V2ContactsPane: search results and contact cards omit null description
+    // V2ContactsPane: search results and contact list cards omit null description (desktop detail card shows 暂无简介 per #651 D2)
     contactsStore.contacts = [
       { user: searchHits[0], remark: null },
       { user: searchHits[1], remark: null }
     ]
     contactsStore.searchResults = [...searchHits]
-    const contactsPane = mount(V2ContactsPane)
+    const contactsPane = mount(V2ContactsPane, { props: { desktopLayout: false } })
     await flushPromises()
     expect(contactsPane.get('[data-testid="v2-search-result-desc-bot_with_desc"]').text()).toBe('擅长 API 文档问答')
     expect(contactsPane.find('[data-testid="v2-search-result-desc-bot_no_desc"]').exists()).toBe(false)
@@ -594,15 +595,26 @@ describe('v2 #618 Bot Share Security Baseline & Public Account Description', () 
     expect(contactsPane.text()).not.toContain('SECRET_PERSONA')
     contactsPane.unmount()
 
-    // V2RoomSettingsPanel: group member list and direct room settings omit null description
+    // Desktop V2ContactsPane detail card: shows 暂无简介 for null description (never falls back to persona)
+    const desktopContactsPane = mount(V2ContactsPane, { props: { desktopLayout: true } })
+    await flushPromises()
+    expect(desktopContactsPane.get('[data-testid="v2-contact-detail-description"]').text()).toContain(
+      '擅长 API 文档问答'
+    )
+    await desktopContactsPane.get('[data-testid="v2-contacts-sidebar-item-bot_no_desc"]').trigger('click')
+    expect(desktopContactsPane.get('[data-testid="v2-contact-detail-description"]').text()).toContain('暂无简介')
+    expect(desktopContactsPane.text()).not.toContain('SECRET_PERSONA')
+    desktopContactsPane.unmount()
+
+    // V2RoomRightRail: group member context menu & direct room settings omit null description
     const groupMembers: RoomMemberDto[] = [
       { userId: 'bot_with_desc', role: 'BOT', memberEpoch: '1', user: searchHits[0] },
       { userId: 'bot_no_desc', role: 'BOT', memberEpoch: '1', user: searchHits[1] }
     ]
     chatStore.membersByRoom = { grp_desc: groupMembers }
-    const groupSettings = mount(V2RoomSettingsPanel, {
+    const groupRail = mount(V2RoomRightRail, {
       props: {
-        room: makeRoomView({
+        parentRoom: makeRoomView({
           roomId: 'grp_desc',
           roomType: 'GROUP',
           peerUserId: null,
@@ -614,20 +626,21 @@ describe('v2 #618 Bot Share Security Baseline & Public Account Description', () 
       }
     })
     await flushPromises()
-    expect(groupSettings.get('[data-testid="v2-group-member-desc-bot_with_desc"]').text()).toBe('擅长 API 文档问答')
-    expect(groupSettings.find('[data-testid="v2-group-member-desc-bot_no_desc"]').exists()).toBe(false)
-    expect(groupSettings.text()).not.toContain('暂无简介')
-    expect(groupSettings.text()).not.toContain('SECRET_PERSONA')
-    groupSettings.unmount()
+    await groupRail.get('[data-testid="v2-group-member-bot_with_desc"]').trigger('contextmenu')
+    expect(groupRail.get('[data-testid="v2-context-menu-header"]').text()).toContain('擅长 API 文档问答')
+    await groupRail.get('[data-testid="v2-group-member-bot_no_desc"]').trigger('contextmenu')
+    expect(groupRail.get('[data-testid="v2-context-menu-header"]').text()).not.toContain('暂无简介')
+    expect(groupRail.text()).not.toContain('SECRET_PERSONA')
+    groupRail.unmount()
 
-    const directWithDesc = mount(V2RoomSettingsPanel, {
-      props: { room: makeRoomView({ peerUserId: 'bot_with_desc', peerUser: searchHits[0] }) }
+    const directWithDesc = mount(V2RoomRightRail, {
+      props: { parentRoom: makeRoomView({ peerUserId: 'bot_with_desc', peerUser: searchHits[0] }) }
     })
     expect(directWithDesc.get('[data-testid="v2-direct-peer-desc"]').text()).toBe('擅长 API 文档问答')
     directWithDesc.unmount()
 
-    const directNoDesc = mount(V2RoomSettingsPanel, {
-      props: { room: makeRoomView({ peerUserId: 'bot_no_desc', peerUser: searchHits[1] }) }
+    const directNoDesc = mount(V2RoomRightRail, {
+      props: { parentRoom: makeRoomView({ peerUserId: 'bot_no_desc', peerUser: searchHits[1] }) }
     })
     expect(directNoDesc.find('[data-testid="v2-direct-peer-desc"]').exists()).toBe(false)
     expect(directNoDesc.text()).not.toContain('暂无简介')
@@ -1111,10 +1124,11 @@ describe('v2 #618 Bot Share Security Baseline & Public Account Description', () 
     expect(contactsPane.get('[data-testid="v2-contacts-feedback"]').text()).toContain('等待 Bot 主人审批')
     contactsPane.unmount()
 
-    // V2RoomSettingsPanel group invite: 403 BOT_PRIVATE and 201 PENDING approval notice
+    // V2GroupInviteModal group invite: 403 BOT_PRIVATE and 201 PENDING approval notice
     chatStore.botMode = 'ALL'
-    const settingsPane = mount(V2RoomSettingsPanel, {
+    const inviteModal = mount(V2GroupInviteModal, {
       props: {
+        open: true,
         room: makeRoomView({
           roomId: 'grp_test',
           roomType: 'GROUP',
@@ -1124,20 +1138,27 @@ describe('v2 #618 Bot Share Security Baseline & Public Account Description', () 
           name: '联调群',
           displayName: '联调群'
         }),
+        members: [],
         botMode: 'ALL'
       }
     })
     await flushPromises()
 
-    await settingsPane.get('[data-testid="v2-group-invite-input"]').setValue('bot_priv_1')
-    await settingsPane.get('[data-testid="v2-group-invite-submit"]').trigger('click')
+    await inviteModal.get('[data-testid="v2-group-invite-input"]').setValue('bot_priv_1')
+    await inviteModal.get('[data-testid="v2-group-invite-direct-id"]').trigger('click')
+    await inviteModal.get('[data-testid="v2-group-invite-submit"]').trigger('click')
     await flushPromises()
-    expect(settingsPane.get('[data-testid="v2-settings-feedback"]').text()).toContain('BOT_PRIVATE')
+    expect(inviteModal.get('[data-testid="v2-group-invite-errors"]').text()).toContain('BOT_PRIVATE')
 
-    await settingsPane.get('[data-testid="v2-group-invite-input"]').setValue('bot_appr_1')
-    await settingsPane.get('[data-testid="v2-group-invite-submit"]').trigger('click')
+    await inviteModal.get('[data-testid="v2-group-invite-clear"]').trigger('click')
+    await inviteModal.get('[data-testid="v2-group-invite-input"]').setValue('bot_appr_1')
+    await inviteModal.get('[data-testid="v2-group-invite-direct-id"]').trigger('click')
+    await inviteModal.get('[data-testid="v2-group-invite-submit"]').trigger('click')
     await flushPromises()
-    expect(settingsPane.get('[data-testid="v2-settings-feedback"]').text()).toContain('等待 Bot 主人审批')
-    settingsPane.unmount()
+    const invitedEvents = inviteModal.emitted('invited') as Array<[{ pending: number; summaryText: string }]>
+    expect(invitedEvents).toHaveLength(1)
+    expect(invitedEvents[0][0].pending).toBe(1)
+    expect(invitedEvents[0][0].summaryText).toContain('待审批')
+    inviteModal.unmount()
   })
 })
