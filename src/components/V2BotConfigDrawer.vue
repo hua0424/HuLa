@@ -340,18 +340,14 @@
 <script setup lang="ts">
 import { AlertTriangle, ArrowLeft, Bot, RefreshCw, X } from 'lucide-vue-next'
 import { computed, onBeforeUnmount, ref } from 'vue'
+import { useBotRuntimeCascade } from '@/components/useBotRuntimeCascade'
 import type { V2BotConfigTarget } from '@/components/useV2BotManagement'
 import { resolveV2Endpoints } from '@/config/deployment'
 import { resolveAvatarDisplayUrl } from '@/core/api'
 import { getV2CoreContext } from '@/core/context'
 import { formatHostRpcError } from '@/core/errorMessages'
-import { makeHostFrameworkKey, useV2BotAdminStore } from '@/core/stores/botAdmin'
-import {
-  type BotSharePolicy,
-  type FrameworkModelDto,
-  type HostFrameworkDto,
-  normalizeBotSharePolicy
-} from '@/core/types'
+import { useV2BotAdminStore } from '@/core/stores/botAdmin'
+import { type BotSharePolicy, normalizeBotSharePolicy } from '@/core/types'
 import { MAX_AVATAR_BYTES, type PickedFile } from '@/platform/contracts/file'
 import { SessionEpochStaleError } from '@/platform/contracts/http'
 
@@ -413,7 +409,17 @@ onBeforeUnmount(() => {
   isUnmounted = true
 })
 
-const selectedHost = computed(() => botAdminStore.selectedHost)
+const targetHostId = computed(() => initialBot?.hostId ?? botAdminStore.selectedHost?.hostId ?? null)
+
+const cascade = useBotRuntimeCascade({
+  hostId: targetHostId,
+  frameworkId: formFrameworkId,
+  modelId: formModelId,
+  reasoningEffort: formReasoningEffort,
+  effortOnModelChange: 'auto'
+})
+
+const selectedHost = cascade.host
 
 const apiBaseUrl = computed(() => {
   try {
@@ -429,127 +435,30 @@ const formAvatarPreviewUrl = computed<string | null>(() => {
   return resolveAvatarDisplayUrl(formAvatarUrl.value, apiBaseUrl.value)
 })
 
-const installedFrameworksForSelectedHost = computed<HostFrameworkDto[]>(() => {
-  if (!selectedHost.value) return []
-  return (selectedHost.value.frameworks ?? []).filter((fw) => fw.installed === true)
-})
-
-const selectedInstalledFramework = computed<HostFrameworkDto | null>(() => {
-  if (!formFrameworkId.value) return null
-  return installedFrameworksForSelectedHost.value.find((fw) => fw.id === formFrameworkId.value) ?? null
-})
-
-const isSavedFrameworkUnavailable = computed(() => {
-  return Boolean(formFrameworkId.value && !selectedInstalledFramework.value)
-})
-
-const currentModelsKey = computed(() => {
-  if (!selectedHost.value || !formFrameworkId.value) return null
-  return makeHostFrameworkKey(selectedHost.value.hostId, formFrameworkId.value)
-})
-
-const currentModels = computed<FrameworkModelDto[]>(() => {
-  if (!currentModelsKey.value) return []
-  return botAdminStore.modelsCacheByHostFramework[currentModelsKey.value]?.models ?? []
-})
-
-const loadingCurrentModels = computed(() => {
-  if (!currentModelsKey.value) return false
-  return Boolean(botAdminStore.loadingModelsByKey[currentModelsKey.value])
-})
-
-const currentModelsError = computed(() => {
-  if (!currentModelsKey.value) return null
-  return botAdminStore.modelsErrorByKey[currentModelsKey.value] ?? null
-})
-
-const ungroupedCurrentModels = computed(() => currentModels.value.filter((m) => !m.provider?.trim()))
-
-const groupedCurrentModels = computed<Array<{ provider: string; models: FrameworkModelDto[] }>>(() => {
-  const byProvider = new Map<string, FrameworkModelDto[]>()
-  for (const model of currentModels.value) {
-    const provider = model.provider?.trim()
-    if (!provider) continue
-    const list = byProvider.get(provider) ?? []
-    list.push(model)
-    byProvider.set(provider, list)
-  }
-  return Array.from(byProvider.entries()).map(([provider, models]) => ({ provider, models }))
-})
-
-const selectedModelDto = computed<FrameworkModelDto | null>(() => {
-  if (!formModelId.value) return null
-  return currentModels.value.find((m) => m.id === formModelId.value) ?? null
-})
-
-const availableEffortLevels = computed<string[]>(() => {
-  const levels = selectedModelDto.value?.effortLevels
-  if (!Array.isArray(levels) || levels.length === 0) return []
-  return levels.filter((lvl) => typeof lvl === 'string' && lvl.trim().length > 0)
-})
-
-const formatFrameworkOptionLabel = (fw: HostFrameworkDto): string => {
-  const parts = [fw.displayName]
-  if (fw.version) parts.push(`v${fw.version}`)
-  if (fw.authStatus === 'logged_out') parts.push('(未登录)')
-  return parts.join(' ')
-}
-
-const formatModelOptionLabel = (model: FrameworkModelDto): string => {
-  if (model.disabledReason) {
-    return `${model.label}（不可用：${model.disabledReason}）`
-  }
-  return model.label
-}
-
-const triggerLoadModels = (hostId: string, frameworkId: string, refresh = false) => {
-  if (!hostId || !frameworkId) return
-  void botAdminStore.loadFrameworkModels(hostId, frameworkId, { refresh }).catch(() => {})
-}
-
-if (
-  initialBot &&
-  selectedHost.value &&
-  initialBot.frameworkId &&
-  installedFrameworksForSelectedHost.value.some((fw) => fw.id === initialBot.frameworkId)
-) {
-  triggerLoadModels(selectedHost.value.hostId, initialBot.frameworkId, false)
-}
+const installedFrameworksForSelectedHost = cascade.installedFrameworks
+const selectedInstalledFramework = cascade.selectedInstalledFramework
+const isSavedFrameworkUnavailable = cascade.isSavedFrameworkUnavailable
+const currentModels = cascade.currentModels
+const loadingCurrentModels = cascade.loadingCurrentModels
+const currentModelsError = cascade.currentModelsError
+const ungroupedCurrentModels = cascade.ungroupedCurrentModels
+const groupedCurrentModels = cascade.groupedCurrentModels
+const availableEffortLevels = cascade.availableEffortLevels
+const formatFrameworkOptionLabel = cascade.formatFrameworkOptionLabel
+const formatModelOptionLabel = cascade.formatModelOptionLabel
 
 const handleFrameworkChange = (nextFrameworkId: string) => {
-  formFrameworkId.value = nextFrameworkId
-  formModelId.value = ''
-  formReasoningEffort.value = ''
   showFrameworkSwitchConfirm.value = false
-  if (
-    selectedHost.value &&
-    nextFrameworkId &&
-    installedFrameworksForSelectedHost.value.some((fw) => fw.id === nextFrameworkId)
-  ) {
-    triggerLoadModels(selectedHost.value.hostId, nextFrameworkId, false)
-  }
+  cascade.handleFrameworkChange(nextFrameworkId)
 }
 
 const handleModelChange = (nextModelId: string) => {
-  formModelId.value = nextModelId
-  const model = currentModels.value.find((m) => m.id === nextModelId)
-  const levels = Array.isArray(model?.effortLevels)
-    ? model.effortLevels.filter((lvl) => typeof lvl === 'string' && lvl.trim().length > 0)
-    : []
-  if (levels.length === 0) {
-    formReasoningEffort.value = ''
-    return
-  }
-  if (model?.defaultEffort && levels.includes(model.defaultEffort)) {
-    formReasoningEffort.value = model.defaultEffort
-  } else {
-    formReasoningEffort.value = levels[0]
-  }
+  cascade.handleModelChange(nextModelId)
 }
 
 const refreshModelsForCurrentFramework = () => {
-  if (!selectedHost.value || !formFrameworkId.value || isSavedFrameworkUnavailable.value) return
-  triggerLoadModels(selectedHost.value.hostId, formFrameworkId.value, true)
+  if (isSavedFrameworkUnavailable.value) return
+  cascade.refreshModelsForCurrentFramework()
 }
 
 const pickBotAvatar = async () => {

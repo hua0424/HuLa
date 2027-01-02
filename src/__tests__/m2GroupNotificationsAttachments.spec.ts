@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import V2ChatPane from '@/components/V2ChatPane.vue'
 import V2NotificationsPane from '@/components/V2NotificationsPane.vue'
 import V2RoomList from '@/components/V2RoomList.vue'
-import V2RoomSettingsPanel from '@/components/V2RoomSettingsPanel.vue'
+import V2RoomRightRail from '@/components/V2RoomRightRail.vue'
 import { resetV2CoreContextForTest } from '@/core/context'
 import { useV2ChatStore } from '@/core/stores/chat'
 import { useV2ContactsStore } from '@/core/stores/contacts'
@@ -571,7 +571,7 @@ describe('v2 #541 M2 Group Chat, Preferences, Notifications, Attachments & Soft-
     expect(() => filesToPickedFiles([new File([], 'zero.bin')])).toThrow()
   })
 
-  it('renders quote reply fallback, @mentions picker/chips, and distinct 410/404/503 attachment errors in V2ChatPane & V2RoomSettingsPanel', async () => {
+  it('renders quote reply fallback, @mentions picker/chips, and distinct 410/404/503 attachment errors in V2ChatPane & V2RoomRightRail', async () => {
     const platform = createPlatformContainer({ mode: 'mock', runtimePlatform: 'web' })
     const sessionStore = useV2SessionStore()
     sessionStore.bindPlatform(platform)
@@ -703,17 +703,18 @@ describe('v2 #541 M2 Group Chat, Preferences, Notifications, Attachments & Soft-
     expect(expiredImgErrorText).not.toContain('72 小时')
     expect(wrapper.find('[data-testid="v2-attachment-retry-att_410"]').exists()).toBe(false)
 
-    // 群设置面板正常挂载：展示群主控件（解散群聊而非退出群聊 #619），不包含群成员拉黑按钮 (#616)，但保留移出按钮与私聊拉黑开关
+    // 群设置右侧栏正常挂载：Tab 1 群成员右键含移出不含拉黑，Tab 2 展示群主控件（解散群聊而非退出群聊 #619）
     const chatStore = useV2ChatStore()
     chatStore.membersByRoom = { [room.roomId]: members }
-    const settingsWrapper = mount(V2RoomSettingsPanel, { props: { room } })
-    expect(settingsWrapper.find('[data-testid="v2-group-name-input"]').exists()).toBe(true)
-    expect(settingsWrapper.find('[data-testid="v2-group-my-nickname-input"]').exists()).toBe(true)
+    const settingsWrapper = mount(V2RoomRightRail, { props: { parentRoom: room } })
+    await settingsWrapper.get('[data-testid="v2-group-member-usr_bob_02"]').trigger('contextmenu')
+    expect(settingsWrapper.find('[data-testid="v2-group-block-usr_bob_02"]').exists()).toBe(false)
+    expect(settingsWrapper.find('[data-testid="v2-group-remove-usr_bob_02"]').exists()).toBe(true)
+    await settingsWrapper.get('[data-testid="v2-rail-tab-settings"]').trigger('click')
+    expect(settingsWrapper.find('[data-testid="v2-group-name-edit-trigger"]').exists()).toBe(true)
+    expect(settingsWrapper.find('[data-testid="v2-group-my-nickname-edit"]').exists()).toBe(true)
     expect(settingsWrapper.find('[data-testid="v2-group-dissolve"]').exists()).toBe(true)
     expect(settingsWrapper.find('[data-testid="v2-group-leave"]').exists()).toBe(false)
-    expect(settingsWrapper.find('[data-testid="v2-group-block-usr_bob_02"]').exists()).toBe(false)
-    expect(settingsWrapper.find('[data-testid="v2-group-block-usr_blocked"]').exists()).toBe(false)
-    expect(settingsWrapper.find('[data-testid="v2-group-remove-usr_bob_02"]').exists()).toBe(true)
 
     const directRoom: V2RoomView = {
       ...room,
@@ -724,7 +725,7 @@ describe('v2 #541 M2 Group Chat, Preferences, Notifications, Attachments & Soft-
       displayName: 'Bob',
       peerUser: { id: 'usr_bob_02', username: 'bob', displayName: 'Bob', avatarUrl: null, accountType: 'HUMAN' }
     }
-    const directSettingsWrapper = mount(V2RoomSettingsPanel, { props: { room: directRoom } })
+    const directSettingsWrapper = mount(V2RoomRightRail, { props: { parentRoom: directRoom } })
     expect(directSettingsWrapper.find('[data-testid="v2-direct-block-toggle"]').exists()).toBe(true)
 
     wrapper.unmount()

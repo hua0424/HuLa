@@ -32,6 +32,13 @@
         data-testid="v2-shell-incoming-toast">
         新消息提醒：{{ incomingToast }}
       </div>
+      <div
+        v-if="actionErrorToast"
+        class="px-12px py-8px bg-#fef2f2 text-v2-danger text-12px border-b border-solid border-#fecaca shrink-0"
+        role="alert"
+        data-testid="v2-shell-action-toast">
+        {{ actionErrorToast }}
+      </div>
 
       <div class="relative flex-1 min-h-0 flex flex-col overflow-hidden">
         <template v-if="activeTab === 'chat' && chatStore.activeRoomId">
@@ -51,7 +58,8 @@
             @close="settingsOpen = false"
             @left-room="handleMobileLeftRoom"
             @select-main="handleMobileSelectMain"
-            @select-topic="handleMobileSelectTopic" />
+            @select-topic="handleMobileSelectTopic"
+            @start-direct="handleStartDirect" />
         </template>
         <V2RoomList
           v-else-if="activeTab === 'chat'"
@@ -62,15 +70,17 @@
           :creating-group="creatingGroup"
           :create-group-error="createGroupError"
           :bot-ids="ownedBotIds"
-          :pinned-bot="pinnedBotInfo"
           @select="handleSelectRoom"
           @refresh="chatStore.syncRooms()"
           @toggle-pin="handleTogglePin"
           @toggle-mute="handleToggleMute"
           @create-group="handleCreateGroup"
-          @start-bot-direct="handleStartDirect"
           @open-quick-search="quickSearchOpen = true" />
-        <V2ContactsPane v-else-if="activeTab === 'contacts'" @start-direct="handleStartDirect" />
+        <V2ContactsPane
+          v-else-if="activeTab === 'contacts'"
+          :desktop-layout="false"
+          @start-direct="handleStartDirect"
+          @open-notifications="activeTab = 'notifications'" />
         <V2NotificationsPane v-else-if="activeTab === 'notifications'" />
         <div
           v-else-if="activeTab === 'bot'"
@@ -171,10 +181,8 @@ import V2ContactsPane from '@/components/V2ContactsPane.vue'
 import V2NotificationsPane from '@/components/V2NotificationsPane.vue'
 import V2ProfilePane from '@/components/V2ProfilePane.vue'
 import V2QuickSearchModal from '@/components/V2QuickSearchModal.vue'
-import V2RoomList, { type V2PinnedBotInfo } from '@/components/V2RoomList.vue'
+import V2RoomList from '@/components/V2RoomList.vue'
 import V2RoomRightRail from '@/components/V2RoomRightRail.vue'
-import { DEFAULT_V2_API_PATH, resolveV2Endpoints } from '@/config/deployment'
-import { resolveAvatarDisplayUrl } from '@/core/api'
 import { getV2CoreContext } from '@/core/context'
 import { useV2BotStore } from '@/core/stores/bot'
 import { useV2Shell } from '@/views/useV2Shell'
@@ -193,6 +201,7 @@ const {
   quickSearchOpen,
   quotaWarning,
   incomingToast,
+  actionErrorToast,
   ownedBotIds,
   chatPaneProps,
   chatPaneListeners,
@@ -307,25 +316,4 @@ const isAndroidNative = computed(() => {
 const tabbarStyle = computed(() => ({
   paddingBottom: isAndroidNative.value ? '0px' : 'max(20px, env(safe-area-inset-bottom))'
 }))
-
-const apiBaseUrl = computed(() => {
-  try {
-    const ctx = getV2CoreContext()
-    return resolveV2Endpoints({ runtimePlatform: ctx.platform.runtime.runtimePlatform }).apiBaseUrl
-  } catch {
-    return DEFAULT_V2_API_PATH
-  }
-})
-
-const pinnedBotInfo = computed<V2PinnedBotInfo | null>(() => {
-  const firstBot = botStore.enabledBots[0]
-  if (!firstBot) return null
-  const host = botStore.hosts.find((item) => item.hostId === firstBot.hostId)
-  return {
-    botId: firstBot.botId,
-    displayName: firstBot.displayName,
-    avatarUrl: resolveAvatarDisplayUrl(firstBot.avatarUrl, apiBaseUrl.value),
-    hostOnline: Boolean(host?.online)
-  }
-})
 </script>

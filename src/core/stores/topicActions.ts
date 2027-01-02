@@ -11,6 +11,7 @@ import type {
   TopicBotWorkspaceItemDto,
   TopicCreateBotWorkspaceInput,
   UpdateTopicBotWorkspaceResponseDto,
+  UpdateTopicResponseDto,
   V2TopicSummary
 } from '@/core/types'
 import { SessionEpochStaleError, V2HttpError } from '@/platform/contracts/http'
@@ -131,6 +132,7 @@ export function createTopicActions(host: ChatTopicHost) {
           const updated: LocalRoomRecord = {
             ...existing,
             name: item.name,
+            ...(item.announcement !== undefined ? { announcement: item.announcement } : {}),
             parentRoomId: item.parentRoomId,
             parentRoomType: item.parentRoomType,
             creatorId: item.creatorId,
@@ -197,18 +199,32 @@ export function createTopicActions(host: ChatTopicHost) {
     return created
   }
 
-  const renameTopic = async (topicId: string, name: string): Promise<RenameTopicResponseDto> => {
+  const updateTopic = async (
+    topicId: string,
+    patch: { name?: string; announcement?: string | null }
+  ): Promise<UpdateTopicResponseDto> => {
     const ctx = getV2CoreContext()
     const epoch = ctx.platform.sessionEpoch.current
-    const resp = await ctx.api.renameTopic(topicId, name, epoch)
-    ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Chat.renameTopic')
+    const resp = await ctx.api.updateTopic(topicId, patch, epoch)
+    ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Chat.updateTopic')
 
     const parentRoomId = resp.data.parentRoomId
     const currentList = host.getTopicsForParent(parentRoomId)
     if (currentList.length > 0) {
       const updatedList = sortTopics(
         currentList.map((t) =>
-          t.topicId === topicId ? { ...t, name: resp.data.name, updatedAt: resp.data.updatedAt } : t
+          t.topicId === topicId
+            ? {
+                ...t,
+                name: resp.data.name,
+                ...(resp.data.announcement !== undefined
+                  ? { announcement: resp.data.announcement }
+                  : patch.announcement !== undefined
+                    ? { announcement: patch.announcement }
+                    : {}),
+                updatedAt: resp.data.updatedAt
+              }
+            : t
         )
       )
       host.setTopicsForParent(parentRoomId, updatedList)
@@ -216,15 +232,33 @@ export function createTopicActions(host: ChatTopicHost) {
 
     const existing = host.getRoom(topicId)
     if (existing) {
+      const nextAnnouncement =
+        resp.data.announcement !== undefined
+          ? resp.data.announcement
+          : patch.announcement !== undefined
+            ? patch.announcement
+            : existing.announcement
       const updatedRoom: LocalRoomRecord = {
         ...existing,
         name: resp.data.name,
+        ...(nextAnnouncement !== undefined ? { announcement: nextAnnouncement } : {}),
         updatedAt: resp.data.updatedAt
       }
       host.patchRoom(topicId, updatedRoom)
       await ctx.platform.storage.upsertRooms([updatedRoom], epoch).catch(() => {})
     }
     return resp.data
+  }
+
+  const renameTopic = async (topicId: string, name: string): Promise<RenameTopicResponseDto> => {
+    return await updateTopic(topicId, { name })
+  }
+
+  const updateTopicAnnouncement = async (
+    topicId: string,
+    announcement: string | null
+  ): Promise<UpdateTopicResponseDto> => {
+    return await updateTopic(topicId, { announcement })
   }
 
   const deleteTopic = async (topicId: string): Promise<DeleteTopicResponseDto> => {
@@ -395,7 +429,9 @@ export function createTopicActions(host: ChatTopicHost) {
     resetLoadGens,
     loadTopics,
     createTopic,
+    updateTopic,
     renameTopic,
+    updateTopicAnnouncement,
     deleteTopic,
     joinTopic,
     addTopicMembers,

@@ -22,6 +22,7 @@ export interface LocalRoomRecord {
   lastMentionSeq?: string | null
   name: string
   avatarUrl: string | null
+  announcement?: string | null
   peerUserId: string | null
   ownerId: string | null
   myRole?: LocalRoomMemberRole | null

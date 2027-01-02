@@ -3,7 +3,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import V2ChatPane from '@/components/V2ChatPane.vue'
-import V2RoomSettingsPanel from '@/components/V2RoomSettingsPanel.vue'
+import V2GroupInviteModal from '@/components/V2GroupInviteModal.vue'
 import { resetV2CoreContextForTest } from '@/core/context'
 import { useV2BotStore } from '@/core/stores/bot'
 import { useV2ChatStore } from '@/core/stores/chat'
@@ -427,7 +427,7 @@ describe('v2 #553/#602 Contract botMode policy gates & 403 denial handling', () 
     expect(dmAll.emitted('send-composed')).toHaveLength(1)
     dmAll.unmount()
 
-    // 4) GROUP room across DIRECT_ONLY, OFF, ALL in V2RoomSettingsPanel & V2ChatPane
+    // 4) GROUP room across DIRECT_ONLY, OFF, ALL in V2GroupInviteModal & V2ChatPane
     const groupRoomView = makeRoomView({ roomId: 'grp_1', roomType: 'GROUP', displayName: '协作群' })
     const groupMembers: RoomMemberDto[] = [
       {
@@ -443,17 +443,17 @@ describe('v2 #553/#602 Contract botMode policy gates & 403 denial handling', () 
     ]
 
     for (const restrictedMode of ['DIRECT_ONLY', 'OFF'] as BotMode[]) {
-      const settings = mount(V2RoomSettingsPanel, {
-        props: { room: groupRoomView, botMode: restrictedMode }
+      const inviteModal = mount(V2GroupInviteModal, {
+        props: { open: true, room: groupRoomView, members: [], botMode: restrictedMode }
       })
-      expect(settings.get('[data-testid="v2-group-invite-input"]').attributes('placeholder')).toBe(
-        '输入目标真人账号 ID'
+      expect(inviteModal.get('[data-testid="v2-group-invite-input"]').attributes('placeholder')).toContain(
+        '真人账号 ID'
       )
-      expect(settings.find('[data-testid="v2-group-quick-invite-usr_bob_02"]').exists()).toBe(true)
-      expect(settings.find('[data-testid="v2-group-quick-invite-bot_1"]').exists()).toBe(false)
-      expect(settings.find('[data-testid="v2-group-quick-invite-owner_bot_only"]').exists()).toBe(false)
-      expect(settings.find('[data-testid="v2-group-invite-submit"]').exists()).toBe(true)
-      settings.unmount()
+      expect(inviteModal.find('[data-testid="v2-group-invite-option-usr_bob_02"]').exists()).toBe(true)
+      expect(inviteModal.find('[data-testid="v2-group-invite-option-bot_1"]').exists()).toBe(false)
+      expect(inviteModal.find('[data-testid="v2-group-invite-option-owner_bot_only"]').exists()).toBe(false)
+      expect(inviteModal.find('[data-testid="v2-group-invite-submit"]').exists()).toBe(true)
+      inviteModal.unmount()
 
       const groupPane = mount(V2ChatPane, {
         props: {
@@ -489,16 +489,14 @@ describe('v2 #553/#602 Contract botMode policy gates & 403 denial handling', () 
       groupPane.unmount()
     }
 
-    // ALL mode restores Bot quick-invite and @Bot picker option
-    const settingsAll = mount(V2RoomSettingsPanel, {
-      props: { room: groupRoomView, botMode: 'ALL' }
+    // ALL mode restores Bot invite candidates and @Bot picker option
+    const inviteModalAll = mount(V2GroupInviteModal, {
+      props: { open: true, room: groupRoomView, members: [], botMode: 'ALL' }
     })
-    expect(settingsAll.get('[data-testid="v2-group-invite-input"]').attributes('placeholder')).toBe(
-      '输入目标账号 ID（真人或 Bot）'
-    )
-    expect(settingsAll.find('[data-testid="v2-group-quick-invite-bot_1"]').exists()).toBe(true)
-    expect(settingsAll.find('[data-testid="v2-group-quick-invite-owner_bot_only"]').exists()).toBe(true)
-    settingsAll.unmount()
+    expect(inviteModalAll.get('[data-testid="v2-group-invite-input"]').attributes('placeholder')).toContain('账号 ID')
+    expect(inviteModalAll.find('[data-testid="v2-group-invite-option-bot_1"]').exists()).toBe(true)
+    expect(inviteModalAll.find('[data-testid="v2-group-invite-option-owner_bot_only"]').exists()).toBe(true)
+    inviteModalAll.unmount()
 
     const groupPaneAll = mount(V2ChatPane, {
       props: {
@@ -704,28 +702,27 @@ describe('v2 #553/#602 Contract botMode policy gates & 403 denial handling', () 
     expect(sessionStore.status).toBe('authenticated')
     expect(chatStore.roomsById.dm_unknown).toBeDefined()
 
-    // 5) Manual group invite 403 BOT_POLICY_DENIED (both non-empty server message and empty fallback)
+    // 5) Manual group invite 403 BOT_POLICY_DENIED via topbar invite modal (both non-empty server message and empty fallback)
     await chatStore.selectRoom('grp_policy')
     await flushPromises()
-    if (shell.find('[data-testid="v2-chat-settings-toggle"]').exists()) {
-      await shell.get('[data-testid="v2-chat-settings-toggle"]').trigger('click')
-      await flushPromises()
-    }
-    await shell.get('[data-testid="v2-rail-tab-settings"]').trigger('click')
+    await shell.get('[data-testid="v2-group-invite-open"]').trigger('click')
     await flushPromises()
     await shell.get('[data-testid="v2-group-invite-input"]').setValue('bot_unknown_id')
+    await shell.get('[data-testid="v2-group-invite-direct-id"]').trigger('click')
     await shell.get('[data-testid="v2-group-invite-submit"]').trigger('click')
     await flushPromises()
     expect(inviteCalls).toBe(1)
-    expect(shell.get('[data-testid="v2-settings-feedback"]').text()).toContain('当前策略禁止邀请 Bot 入群')
-    expect(shell.get('[data-testid="v2-settings-feedback"]').text()).toContain('BOT_POLICY_DENIED')
+    expect(shell.get('[data-testid="v2-group-invite-errors"]').text()).toContain('当前策略禁止邀请 Bot 入群')
+    expect(shell.get('[data-testid="v2-group-invite-errors"]').text()).toContain('BOT_POLICY_DENIED')
 
     inviteServerMessage = ''
+    await shell.get('[data-testid="v2-group-invite-clear"]').trigger('click')
     await shell.get('[data-testid="v2-group-invite-input"]').setValue('bot_unknown_id_2')
+    await shell.get('[data-testid="v2-group-invite-direct-id"]').trigger('click')
     await shell.get('[data-testid="v2-group-invite-submit"]').trigger('click')
     await flushPromises()
     expect(inviteCalls).toBe(2)
-    expect(shell.get('[data-testid="v2-settings-feedback"]').text()).toContain(
+    expect(shell.get('[data-testid="v2-group-invite-errors"]').text()).toContain(
       '当前策略已限制该 Bot 操作（BOT_POLICY_DENIED）'
     )
     expect(sessionStore.sessionEpoch).toBe(epochBefore)

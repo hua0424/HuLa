@@ -74,7 +74,7 @@ Linux 下 Tauri 需要系统依赖：`libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `l
 - `src/router/index.ts`: 路由定义与守卫
 - `src/stores/index.ts`: Pinia 实例入口
 - `src/views/`: `V2AuthView.vue`, `V2ShellView.vue`, `V2DiagnosticsView.vue`
-- `src/components/`: `V2AiclawPanel.vue`, `V2ChatPane.vue`, `V2ContactsPane.vue`, `V2NotificationsPane.vue`, `V2ProfilePane.vue`, `V2RoomList.vue`, `V2RoomSettingsPanel.vue`
+- `src/components/`: `V2AiclawPanel.vue`, `V2ChatPane.vue`, `V2ContactsPane.vue`, `V2NotificationsPane.vue`, `V2ProfilePane.vue`, `V2RoomList.vue`, `V2RoomRightRail.vue`
 - `src/core/`: API 客户端、核心上下文、Pinia stores (`src/core/stores/{session,chat,contacts,aiclaw}.ts`)、Markdown/IME/序列号工具与类型定义
 - `src/config/`: 部署地址规范化与诊断开关
 - `src/platform/`: 跨端契约、Native/Web/Mock 实现与会话代次控制 (`sessionEpoch.ts`)

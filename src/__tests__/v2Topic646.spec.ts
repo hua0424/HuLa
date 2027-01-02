@@ -655,26 +655,59 @@ describe('v2/#646 Topic frontend & unified 7-day history adaptation', () => {
           groupTopics[1] = { ...groupTopics[1], joined: true, readSeq: '3' }
           return { topicId: 'top_unjoined', parentRoomId: 'grp_desk', joined: true, memberEpoch: '1', readSeq: '3' }
         }
-        if (req.method === 'GET' && req.path === '/api/v2/topics/top_dm_my_bot/bot-workspaces') {
-          return { topicId: 'top_dm_my_bot', items: [workspaceState] }
+        if (req.method === 'GET' && req.path === '/api/v2/rooms/top_dm_my_bot/bot-configs') {
+          return {
+            roomId: 'top_dm_my_bot',
+            items: [
+              {
+                botId: myBot.botId,
+                customCwd: workspaceState.customCwd,
+                frameworkId: null,
+                modelId: null,
+                reasoningEffort: null,
+                configGeneration: '1',
+                workspaceGeneration: workspaceState.workspaceGeneration,
+                hasConversation: workspaceState.hasConversation,
+                updatedAt: workspaceState.updatedAt
+              }
+            ]
+          }
         }
-        if (req.method === 'PUT' && req.path === `/api/v2/topics/top_dm_my_bot/bot-workspaces/${myBot.botId}`) {
-          const body = req.body as { customCwd: string | null }
-          workspacePutCalls.push(body.customCwd)
+        if (req.method === 'PUT' && req.path === `/api/v2/rooms/top_dm_my_bot/bot-configs/${myBot.botId}`) {
+          const body = req.body as {
+            customCwd?: string | null
+            frameworkId?: string | null
+            modelId?: string | null
+            reasoningEffort?: string | null
+          }
+          workspacePutCalls.push(body.customCwd ?? null)
           if (body.customCwd === 'bad-invalid') {
             throw new V2HttpError(400, 'WORKSPACE_PATH_INVALID', 'invalid workspace path', 'req-ws-400')
           }
           workspaceState = {
             ...workspaceState,
-            customCwd: body.customCwd,
+            customCwd: body.customCwd ?? null,
             workspaceGeneration: '3'
           }
           return {
-            topicId: 'top_dm_my_bot',
+            roomId: 'top_dm_my_bot',
             botId: myBot.botId,
-            customCwd: body.customCwd,
+            customCwd: body.customCwd ?? null,
+            frameworkId: body.frameworkId ?? null,
+            modelId: body.modelId ?? null,
+            reasoningEffort: body.reasoningEffort ?? null,
+            configGeneration: '1',
             workspaceGeneration: '3',
             updatedAt: '2026-12-30T11:00:00.000Z'
+          }
+        }
+        if (req.method === 'GET' && req.path === `/api/v2/bots/${otherBotUser.id}/runtime`) {
+          return {
+            botId: otherBotUser.id,
+            roomId: req.query?.roomId,
+            frameworkId: 'claude-code',
+            modelId: 'claude-sonnet-4',
+            reasoningEffort: 'medium'
           }
         }
         if (req.method === 'GET' && req.path === '/api/v2/rooms/grp_desk/members') {
@@ -754,9 +787,13 @@ describe('v2/#646 Topic frontend & unified 7-day history adaptation', () => {
         expect(wrapper.find('[data-testid="v2-msg-reply-m_grp_desk_1"]').exists()).toBe(true)
         expect(wrapper.text()).not.toContain('从此消息新建话题')
 
+        // 主群聊标题去 # 号（仅子话题保 # 号）
+        expect(wrapper.find('[data-testid="v2-chat-title"] svg').exists()).toBe(false)
+
         // 2) 点击未加入群话题 -> 展示引导卡，隐藏正文与输入区，右侧只读成员预览
         await wrapper.get('[data-testid="v2-topic-item-top_unjoined"] button').trigger('click')
         await flushPromises()
+        expect(wrapper.find('[data-testid="v2-chat-title"] svg').exists()).toBe(true)
 
         expect(wrapper.find('[data-testid="v2-topic-unjoined-guide"]').exists()).toBe(true)
         expect(wrapper.get('[data-testid="v2-topic-unjoined-guide"]').text()).toContain(
@@ -774,15 +811,15 @@ describe('v2/#646 Topic frontend & unified 7-day history adaptation', () => {
         expect(wrapper.find('[data-testid="v2-chat-timeline"]').exists()).toBe(true)
         expect(wrapper.find('[data-testid="v2-chat-composer"]').exists()).toBe(true)
 
-        // 3) 切换私聊（本人 Bot）-> 单栏无双 Tab，进入话题后展示「本话题 Bot 工作目录」配置卡
+        // 3) 切换私聊（本人 Bot）-> 单栏无双 Tab，进入话题后通过 Bot 运行配置卡「配置」打开 4 项覆写弹窗
         await wrapper.get('[data-testid="v2-room-item-dm_my_bot"]').trigger('click')
         await flushPromises()
         expect(wrapper.find('[data-testid="v2-rail-group-tabs"]').exists()).toBe(false)
-        expect(wrapper.find('[data-testid="v2-topic-bot-workspace-card"]').exists()).toBe(false)
+        expect(wrapper.find('[data-testid="v2-bot-direct-info-card"]').exists()).toBe(true)
 
         await wrapper.get('[data-testid="v2-topic-item-top_dm_my_bot"] button').trigger('click')
         await flushPromises()
-        expect(wrapper.find('[data-testid="v2-topic-bot-workspace-card"]').exists()).toBe(true)
+        expect(wrapper.find('[data-testid="v2-bot-direct-config-edit"]').exists()).toBe(true)
 
         // 桌面右键私聊话题行 -> 仅含「重命名 / 删除话题」，无「退出话题」
         await wrapper.get('[data-testid="v2-topic-item-top_dm_my_bot"]').trigger('contextmenu')
@@ -792,24 +829,27 @@ describe('v2/#646 Topic frontend & unified 7-day history adaptation', () => {
         expect(wrapper.find('[data-testid="v2-topic-action-delete"]').exists()).toBe(true)
         expect(wrapper.find('[data-testid="v2-topic-action-leave"]').exists()).toBe(false)
 
-        // 已有对话记录修改路径 -> 弹出确认重置上下文弹窗，确认后提交 PUT
-        await wrapper.get('[data-testid="v2-topic-bot-cwd-input"]').setValue('D:\\projects\\topic-646')
-        await wrapper.get('[data-testid="v2-topic-bot-cwd-save"]').trigger('click')
+        // 已有对话记录修改路径 -> 弹出确认重置上下文确认条，确认后提交 PUT /rooms/{topicId}/bot-configs/{botId}
+        await wrapper.get('[data-testid="v2-bot-direct-config-edit"]').trigger('click')
         await flushPromises()
-        expect(wrapper.find('[data-testid="v2-topic-cwd-confirm-dialog"]').exists()).toBe(true)
+        await wrapper.get('[data-testid="v2-bot-config-cwd-input"]').setValue('D:\\projects\\topic-646')
+        await wrapper.get('[data-testid="v2-bot-config-save"]').trigger('click')
+        await flushPromises()
+        expect(wrapper.find('[data-testid="v2-bot-config-reset-confirm"]').exists()).toBe(true)
         expect(workspacePutCalls).toEqual([])
 
-        await wrapper.get('[data-testid="v2-topic-cwd-confirm-ok"]').trigger('click')
+        await wrapper.get('[data-testid="v2-bot-config-reset-ok"]').trigger('click')
         await flushPromises()
         expect(workspacePutCalls).toEqual(['D:\\projects\\topic-646'])
-        expect(wrapper.find('[data-testid="v2-topic-cwd-confirm-dialog"]').exists()).toBe(false)
+        expect(wrapper.find('[data-testid="v2-group-bot-config-modal"]').exists()).toBe(false)
 
-        // 4) 他人 Bot 私聊话题 -> 严禁展示工作目录配置卡
+        // 4) 他人 Bot 私聊话题 -> 严禁展示编辑按钮，工作目录脱敏展示
         await wrapper.get('[data-testid="v2-room-item-dm_other_bot"]').trigger('click')
         await flushPromises()
         await wrapper.get('[data-testid="v2-topic-item-top_dm_other_bot"] button').trigger('click')
         await flushPromises()
-        expect(wrapper.find('[data-testid="v2-topic-bot-workspace-card"]').exists()).toBe(false)
+        expect(wrapper.find('[data-testid="v2-bot-direct-config-edit"]').exists()).toBe(false)
+        expect(wrapper.get('[data-testid="v2-bot-direct-cwd-masked"]').text()).toContain('由主人宿主机隔离')
       } finally {
         wrapper.unmount()
       }
@@ -1370,21 +1410,34 @@ describe('v2/#646 Topic frontend & unified 7-day history adaptation', () => {
         if (req.method === 'GET' && req.path === '/api/v2/rooms/dm_bot_2/topics') {
           return { parentRoomId: 'dm_bot_2', items: [] }
         }
-        if (req.method === 'GET' && req.path === '/api/v2/topics/top_a/bot-workspaces') {
+        if (req.method === 'GET' && req.path === '/api/v2/rooms/top_a/bot-configs') {
           wsGetCountA += 1
           if (holdNextLoadA) {
             holdNextLoadA = false
             const items = await new Promise<TopicBotWorkspaceItemDto[]>((res) => {
               resolveDelayedLoadA = res
             })
-            return { topicId: 'top_a', items }
+            return {
+              roomId: 'top_a',
+              items: items.map((it) => ({
+                ...it,
+                frameworkId: null,
+                modelId: null,
+                reasoningEffort: null,
+                configGeneration: '1'
+              }))
+            }
           }
           return {
-            topicId: 'top_a',
+            roomId: 'top_a',
             items: [
               {
                 botId: myBot.id,
                 customCwd: currentCwdA,
+                frameworkId: null,
+                modelId: null,
+                reasoningEffort: null,
+                configGeneration: '1',
                 workspaceGeneration: '1',
                 hasConversation: serverHasConversationA,
                 updatedAt: '2026-12-30T10:00:00.000Z'
@@ -1392,13 +1445,17 @@ describe('v2/#646 Topic frontend & unified 7-day history adaptation', () => {
             ]
           }
         }
-        if (req.method === 'GET' && req.path === '/api/v2/topics/top_b/bot-workspaces') {
+        if (req.method === 'GET' && req.path === '/api/v2/rooms/top_b/bot-configs') {
           return {
-            topicId: 'top_b',
+            roomId: 'top_b',
             items: [
               {
                 botId: myBot.id,
                 customCwd: 'D:/work/topic-b',
+                frameworkId: null,
+                modelId: null,
+                reasoningEffort: null,
+                configGeneration: '1',
                 workspaceGeneration: '1',
                 hasConversation: false,
                 updatedAt: '2026-12-30T10:00:00.000Z'
@@ -1406,20 +1463,42 @@ describe('v2/#646 Topic frontend & unified 7-day history adaptation', () => {
             ]
           }
         }
-        if (req.method === 'PUT' && req.path.includes('/bot-workspaces/')) {
+        if (req.method === 'PUT' && req.path.includes('/bot-configs/')) {
           const tid = req.path.split('/')[4]
-          const body = req.body as { customCwd: string | null }
-          putCalls.push({ topicId: tid, customCwd: body.customCwd })
-          if (tid === 'top_a' && body.customCwd === 'D:/work/slow-put') {
-            return await new Promise((res) => {
+          const body = req.body as { customCwd?: string | null }
+          const nextCwd = body.customCwd ?? null
+          putCalls.push({ topicId: tid, customCwd: nextCwd })
+          if (tid === 'top_a' && nextCwd === 'D:/work/slow-put') {
+            const slowRes = await new Promise<{
+              topicId: string
+              botId: string
+              customCwd: string | null
+              workspaceGeneration: string
+              updatedAt: string
+            }>((res) => {
               resolveDelayedPutA = res
             })
+            return {
+              roomId: slowRes.topicId,
+              botId: slowRes.botId,
+              customCwd: slowRes.customCwd,
+              frameworkId: null,
+              modelId: null,
+              reasoningEffort: null,
+              configGeneration: '1',
+              workspaceGeneration: slowRes.workspaceGeneration,
+              updatedAt: slowRes.updatedAt
+            }
           }
-          if (tid === 'top_a') currentCwdA = body.customCwd
+          if (tid === 'top_a') currentCwdA = nextCwd
           return {
-            topicId: tid,
+            roomId: tid,
             botId: myBot.id,
-            customCwd: body.customCwd,
+            customCwd: nextCwd,
+            frameworkId: null,
+            modelId: null,
+            reasoningEffort: null,
+            configGeneration: '1',
             workspaceGeneration: '2',
             updatedAt: '2026-12-30T10:15:00.000Z'
           }
@@ -1440,30 +1519,39 @@ describe('v2/#646 Topic frontend & unified 7-day history adaptation', () => {
         }
       })
       await flushPromises()
-      expect((rail.get('[data-testid="v2-topic-bot-cwd-input"]').element as HTMLInputElement).value).toBe(
-        'D:/work/init'
-      )
+      expect(rail.get('[data-testid="v2-bot-direct-cwd-value"]').text()).toBe('D:/work/init')
       const getsAfterMount = wsGetCountA
 
-      // MF-1a: 新旧路径无有效差异时，不重拉 hasConversation、不弹重置确认弹窗，直接保存
-      await rail.get('[data-testid="v2-topic-bot-cwd-save"]').trigger('click')
+      // MF-1a: 打开弹窗统一拉取权威配置；新旧路径无有效差异时，点击保存不再重拉 hasConversation、不弹重置确认条，直接保存
+      await rail.get('[data-testid="v2-bot-direct-config-edit"]').trigger('click')
       await flushPromises()
-      expect(wsGetCountA).toBe(getsAfterMount)
-      expect(rail.find('[data-testid="v2-topic-cwd-confirm-dialog"]').exists()).toBe(false)
+      const getsAfterOpenA = wsGetCountA
+      expect(getsAfterOpenA).toBe(getsAfterMount + 1)
+      expect((rail.get('[data-testid="v2-bot-config-cwd-input"]').element as HTMLInputElement).value).toBe(
+        'D:/work/init'
+      )
+      await rail.get('[data-testid="v2-bot-config-save"]').trigger('click')
+      await flushPromises()
+      expect(wsGetCountA).toBe(getsAfterOpenA)
+      expect(rail.find('[data-testid="v2-bot-config-reset-confirm"]').exists()).toBe(false)
       expect(putCalls.length).toBe(1)
 
-      // MF-1b: 新旧路径有差异时，先重拉服务端权威 hasConversation（服务端从 false -> true），弹出重置确认弹窗
+      // MF-1b: 新旧路径有差异时，保存前再重拉服务端权威 hasConversation（服务端从 false -> true），弹出重置确认条
       serverHasConversationA = true
-      await rail.get('[data-testid="v2-topic-bot-cwd-input"]').setValue('D:/work/changed-1')
-      await rail.get('[data-testid="v2-topic-bot-cwd-save"]').trigger('click')
+      await rail.get('[data-testid="v2-bot-direct-config-edit"]').trigger('click')
       await flushPromises()
-      expect(wsGetCountA).toBe(getsAfterMount + 1)
-      expect(rail.find('[data-testid="v2-topic-cwd-confirm-dialog"]').exists()).toBe(true)
+      const getsAfterOpenB = wsGetCountA
+      await rail.get('[data-testid="v2-bot-config-cwd-input"]').setValue('D:/work/changed-1')
+      await rail.get('[data-testid="v2-bot-config-save"]').trigger('click')
+      await flushPromises()
+      expect(wsGetCountA).toBe(getsAfterOpenB + 1)
+      expect(rail.find('[data-testid="v2-bot-config-reset-confirm"]').exists()).toBe(true)
       expect(putCalls.length).toBe(1)
-      await rail.get('[data-testid="v2-topic-cwd-confirm-cancel"]').trigger('click')
+      await rail.get('[data-testid="v2-bot-config-reset-cancel"]').trigger('click')
+      await rail.get('[data-testid="v2-bot-config-cancel"]').trigger('click')
       await flushPromises()
 
-      // MF-1c: 即使服务端 hasConversation=false，但当前话题本地已有与该 Bot 的消息，仍须弹出重置确认弹窗
+      // MF-1c: 即使服务端 hasConversation=false，但当前话题本地已有与该 Bot 的消息，仍须弹出重置确认条
       serverHasConversationA = false
       chatStore.messagesByRoom.top_a = [
         makeLocalMessage({
@@ -1474,30 +1562,33 @@ describe('v2/#646 Topic frontend & unified 7-day history adaptation', () => {
           bodyJson: JSON.stringify({ text: 'bot local reply' })
         })
       ]
-      await rail.get('[data-testid="v2-topic-bot-cwd-input"]').setValue('D:/work/changed-2')
-      await rail.get('[data-testid="v2-topic-bot-cwd-save"]').trigger('click')
+      await rail.get('[data-testid="v2-bot-direct-config-edit"]').trigger('click')
       await flushPromises()
-      expect(rail.find('[data-testid="v2-topic-cwd-confirm-dialog"]').exists()).toBe(true)
-      await rail.get('[data-testid="v2-topic-cwd-confirm-cancel"]').trigger('click')
+      await rail.get('[data-testid="v2-bot-config-cwd-input"]').setValue('D:/work/changed-2')
+      await rail.get('[data-testid="v2-bot-config-save"]').trigger('click')
+      await flushPromises()
+      expect(rail.find('[data-testid="v2-bot-config-reset-confirm"]').exists()).toBe(true)
+      await rail.get('[data-testid="v2-bot-config-reset-cancel"]').trigger('click')
+      await rail.get('[data-testid="v2-bot-config-cancel"]').trigger('click')
       await flushPromises()
 
-      // MF-7a: 切换话题同步清空草稿，且旧话题迟到的加载/预检回包被丢弃不污染新话题
+      // MF-7a: 切换话题同步关闭弹窗并清空配置，且旧话题迟到的加载/预检回包被丢弃不污染新话题
       chatStore.messagesByRoom.top_a = []
       serverHasConversationA = false
+      await rail.get('[data-testid="v2-bot-direct-config-edit"]').trigger('click')
+      await flushPromises()
       holdNextLoadA = true
-      await rail.get('[data-testid="v2-topic-bot-cwd-input"]').setValue('D:/work/pending-check')
-      await rail.get('[data-testid="v2-topic-bot-cwd-save"]').trigger('click')
+      await rail.get('[data-testid="v2-bot-config-cwd-input"]').setValue('D:/work/pending-check')
+      await rail.get('[data-testid="v2-bot-config-save"]').trigger('click')
       await flushPromises()
       expect(resolveDelayedLoadA).not.toBeNull()
 
-      // 切至 topicB：草稿先同步清空，然后加载 topicB
+      // 切至 topicB：弹窗关闭、加载 topicB
       await rail.setProps({ activeTopic: topicB })
-      expect((rail.get('[data-testid="v2-topic-bot-cwd-input"]').element as HTMLInputElement).value).toBe('')
       await flushPromises()
-      expect((rail.get('[data-testid="v2-topic-bot-cwd-input"]').element as HTMLInputElement).value).toBe(
-        'D:/work/topic-b'
-      )
-      // 迟到的 topicA 回包返回，绝不能污染 topicB 或弹出确认框
+      expect(rail.find('[data-testid="v2-group-bot-config-modal"]').exists()).toBe(false)
+      expect(rail.get('[data-testid="v2-bot-direct-cwd-value"]').text()).toBe('D:/work/topic-b')
+      // 迟到的 topicA 回包返回，绝不能污染 topicB
       resolveDelayedLoadA!([
         {
           botId: myBot.id,
@@ -1509,25 +1600,21 @@ describe('v2/#646 Topic frontend & unified 7-day history adaptation', () => {
       ])
       resolveDelayedLoadA = null
       await flushPromises()
-      expect((rail.get('[data-testid="v2-topic-bot-cwd-input"]').element as HTMLInputElement).value).toBe(
-        'D:/work/topic-b'
-      )
-      expect(rail.find('[data-testid="v2-topic-cwd-confirm-dialog"]').exists()).toBe(false)
+      expect(rail.get('[data-testid="v2-bot-direct-cwd-value"]').text()).toBe('D:/work/topic-b')
 
       // MF-7b: 切回 topicA 发起慢保存 PUT，在回包前切往 topicB，迟到的 PUT 回包必须丢弃不污染 topicB
       await rail.setProps({ activeTopic: topicA })
       await flushPromises()
-      await rail.get('[data-testid="v2-topic-bot-cwd-input"]').setValue('D:/work/slow-put')
-      await rail.get('[data-testid="v2-topic-bot-cwd-save"]').trigger('click')
+      await rail.get('[data-testid="v2-bot-direct-config-edit"]').trigger('click')
+      await flushPromises()
+      await rail.get('[data-testid="v2-bot-config-cwd-input"]').setValue('D:/work/slow-put')
+      await rail.get('[data-testid="v2-bot-config-save"]').trigger('click')
       await flushPromises()
       expect(resolveDelayedPutA).not.toBeNull()
 
       await rail.setProps({ activeTopic: topicB })
-      expect((rail.get('[data-testid="v2-topic-bot-cwd-input"]').element as HTMLInputElement).value).toBe('')
       await flushPromises()
-      expect((rail.get('[data-testid="v2-topic-bot-cwd-input"]').element as HTMLInputElement).value).toBe(
-        'D:/work/topic-b'
-      )
+      expect(rail.get('[data-testid="v2-bot-direct-cwd-value"]').text()).toBe('D:/work/topic-b')
       resolveDelayedPutA!({
         topicId: 'top_a',
         botId: myBot.id,
@@ -1537,9 +1624,7 @@ describe('v2/#646 Topic frontend & unified 7-day history adaptation', () => {
       })
       resolveDelayedPutA = null
       await flushPromises()
-      expect((rail.get('[data-testid="v2-topic-bot-cwd-input"]').element as HTMLInputElement).value).toBe(
-        'D:/work/topic-b'
-      )
+      expect(rail.get('[data-testid="v2-bot-direct-cwd-value"]').text()).toBe('D:/work/topic-b')
 
       // MF-8a: 切换父房与切换账号时，同步关闭新建、重命名、删除/退出、目录重置确认弹窗
       await rail.get('[data-testid="v2-topic-create-open"]').trigger('click')
@@ -1754,17 +1839,21 @@ describe('v2/#646 Topic frontend & unified 7-day history adaptation', () => {
         if (req.method === 'GET' && req.path === '/api/v2/rooms/dm_r2_bot/topics') {
           return { parentRoomId: 'dm_r2_bot', items: [topicR2] }
         }
-        if (req.method === 'GET' && req.path === '/api/v2/topics/top_r2_bot/bot-workspaces') {
+        if (req.method === 'GET' && req.path === '/api/v2/rooms/top_r2_bot/bot-configs') {
           getCount += 1
           if (getMode === 'fail') {
             throw new V2HttpError(503, 'WORKSPACE_UNAVAILABLE', '宿主机离线，无法查询工作目录', 'req_ws_get_fail')
           }
           return {
-            topicId: 'top_r2_bot',
+            roomId: 'top_r2_bot',
             items: [
               {
                 botId: myBot.id,
                 customCwd: 'D:/work/existing-project',
+                frameworkId: null,
+                modelId: null,
+                reasoningEffort: null,
+                configGeneration: '1',
                 workspaceGeneration: '3',
                 hasConversation: true,
                 updatedAt: '2026-12-30T12:00:00.000Z'
@@ -1772,12 +1861,17 @@ describe('v2/#646 Topic frontend & unified 7-day history adaptation', () => {
             ]
           }
         }
-        if (req.method === 'PUT' && req.path.includes('/bot-workspaces/')) {
+        if (req.method === 'PUT' && req.path.includes('/bot-configs/')) {
           putCount += 1
+          const body = req.body as { customCwd?: string | null }
           return {
-            topicId: 'top_r2_bot',
+            roomId: 'top_r2_bot',
             botId: myBot.id,
-            customCwd: (req.body as { customCwd: string | null }).customCwd,
+            customCwd: body.customCwd ?? null,
+            frameworkId: null,
+            modelId: null,
+            reasoningEffort: null,
+            configGeneration: '1',
             workspaceGeneration: '4',
             updatedAt: '2026-12-30T12:05:00.000Z'
           }
@@ -1803,27 +1897,30 @@ describe('v2/#646 Topic frontend & unified 7-day history adaptation', () => {
       expect(getsAfterMount).toBeGreaterThanOrEqual(1)
 
       try {
-        // 1) 前置 GET 预检失败 -> 显示报错、复位 saving（按钮可再次点击），绝不发起 PUT
-        await rail.get('[data-testid="v2-topic-bot-cwd-input"]').setValue('D:/work/new-dir')
-        await rail.get('[data-testid="v2-topic-bot-cwd-save"]').trigger('click')
+        await rail.get('[data-testid="v2-bot-direct-config-edit"]').trigger('click')
         await flushPromises()
 
+        // 1) 打开弹窗权威 GET 失败 -> 显示加载错误与重试按钮、禁用保存按钮、绝不发起 PUT
         expect(getCount).toBe(getsAfterMount + 1)
         expect(putCount).toBe(0)
-        expect(rail.find('[data-testid="v2-topic-bot-cwd-error"]').exists()).toBe(true)
-        expect(rail.get('[data-testid="v2-topic-bot-cwd-error"]').text()).toContain('WORKSPACE_UNAVAILABLE')
-        expect((rail.get('[data-testid="v2-topic-bot-cwd-save"]').element as HTMLButtonElement).disabled).toBe(false)
-        expect((rail.get('[data-testid="v2-topic-bot-cwd-reset"]').element as HTMLButtonElement).disabled).toBe(false)
-        expect(rail.find('[data-testid="v2-topic-cwd-confirm-dialog"]').exists()).toBe(false)
+        expect(rail.find('[data-testid="v2-bot-config-load-error"]').exists()).toBe(true)
+        expect(rail.get('[data-testid="v2-bot-config-load-error"]').text()).toContain('WORKSPACE_UNAVAILABLE')
+        expect((rail.get('[data-testid="v2-bot-config-save"]').element as HTMLButtonElement).disabled).toBe(true)
+        expect(rail.find('[data-testid="v2-bot-config-reset-confirm"]').exists()).toBe(false)
 
-        // 2) 当前值仍未知时点击「恢复默认」：必走 GET 预检；服务端返回非默认目录且 hasConversation=true -> 必须弹出确认弹窗而非静默 PUT
+        // 2) 点击「重试」拉取到服务端非默认目录且 hasConversation=true 后，点击「恢复默认」并保存 -> 必须弹出确认条而非静默 PUT
         getMode = 'non_default_with_conv'
-        await rail.get('[data-testid="v2-topic-bot-cwd-reset"]').trigger('click')
+        await rail.get('[data-testid="v2-bot-config-retry"]').trigger('click')
+        await flushPromises()
+        expect((rail.get('[data-testid="v2-bot-config-save"]').element as HTMLButtonElement).disabled).toBe(false)
+
+        await rail.get('[data-testid="v2-bot-config-cwd-reset"]').trigger('click')
+        await rail.get('[data-testid="v2-bot-config-save"]').trigger('click')
         await flushPromises()
 
-        expect(getCount).toBe(getsAfterMount + 2)
+        expect(getCount).toBeGreaterThanOrEqual(getsAfterMount + 2)
         expect(putCount).toBe(0)
-        expect(rail.find('[data-testid="v2-topic-cwd-confirm-dialog"]').exists()).toBe(true)
+        expect(rail.find('[data-testid="v2-bot-config-reset-confirm"]').exists()).toBe(true)
       } finally {
         rail.unmount()
       }

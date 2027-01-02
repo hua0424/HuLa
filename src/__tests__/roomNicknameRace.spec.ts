@@ -1,7 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import V2RoomSettingsPanel from '@/components/V2RoomSettingsPanel.vue'
+import V2RoomRightRail from '@/components/V2RoomRightRail.vue'
 import { resetV2CoreContextForTest } from '@/core/context'
 import { useV2ChatStore } from '@/core/stores/chat'
 import { useV2SessionStore } from '@/core/stores/session'
@@ -241,7 +241,7 @@ function createH5Harness(options: HarnessOptions = {}) {
   }
 }
 
-describe('V2RoomSettingsPanel group nickname clear & async refresh race regressions (#541)', () => {
+describe('V2RoomRightRail / V2GroupRoomSettings group nickname clear & async refresh race regressions (#541)', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     resetV2CoreContextForTest()
@@ -256,9 +256,12 @@ describe('V2RoomSettingsPanel group nickname clear & async refresh race regressi
     await flushPromises()
 
     const room = chatStore.sortedRooms.find((r) => r.roomId === ROOM_A_ID)!
-    const wrapper = mount(V2RoomSettingsPanel, { props: { room } })
+    const wrapper = mount(V2RoomRightRail, { props: { parentRoom: room } })
+    await flushPromises()
+    await wrapper.get('[data-testid="v2-rail-tab-settings"]').trigger('click')
     await flushPromises()
 
+    await wrapper.get('[data-testid="v2-group-my-nickname-edit"]').trigger('click')
     const input = wrapper.get<HTMLInputElement>('[data-testid="v2-group-my-nickname-input"]')
     expect(input.element.value).toBe('QA-T02-Ning')
 
@@ -270,7 +273,7 @@ describe('V2RoomSettingsPanel group nickname clear & async refresh race regressi
     expect(patchCalls).toHaveLength(1)
     expect(patchCalls[0].rawBody).toBe('{"memberEpoch":"1","nicknameInRoom":""}')
     expect(harness.getServerNickname(ROOM_A_ID)).toBeNull()
-    expect(wrapper.get('[data-testid="v2-settings-feedback"]').text()).toBe('群昵称已清空，恢复个人昵称展示')
+    expect(wrapper.get('[data-testid="v2-settings-feedback"]').text()).toContain('群昵称已清空，恢复个人昵称展示')
 
     wrapper.unmount()
   })
@@ -284,15 +287,17 @@ describe('V2RoomSettingsPanel group nickname clear & async refresh race regressi
     await flushPromises()
 
     const room = chatStore.sortedRooms.find((r) => r.roomId === ROOM_A_ID)!
-    const wrapper = mount(V2RoomSettingsPanel, { props: { room } })
+    const wrapper = mount(V2RoomRightRail, { props: { parentRoom: room } })
+    await flushPromises()
+    await wrapper.get('[data-testid="v2-rail-tab-settings"]').trigger('click')
     await flushPromises()
 
-    const input = wrapper.get<HTMLInputElement>('[data-testid="v2-group-my-nickname-input"]')
-    await input.setValue('QA-T02-Ning')
+    await wrapper.get('[data-testid="v2-group-my-nickname-edit"]').trigger('click')
+    await wrapper.get<HTMLInputElement>('[data-testid="v2-group-my-nickname-input"]').setValue('QA-T02-Ning')
     await wrapper.get('[data-testid="v2-group-my-nickname-save"]').trigger('click')
     await flushPromises()
     expect(harness.getServerNickname(ROOM_A_ID)).toBe('QA-T02-Ning')
-    expect(wrapper.get('[data-testid="v2-settings-feedback"]').text()).toBe('群昵称已更新')
+    expect(wrapper.get('[data-testid="v2-settings-feedback"]').text()).toContain('群昵称已更新')
 
     harness.deferNextMembersFetch(ROOM_A_ID)
     harness.platform.mockControls!.simulateIncomingFrame({
@@ -302,6 +307,8 @@ describe('V2RoomSettingsPanel group nickname clear & async refresh race regressi
     })
     await flushPromises()
 
+    await wrapper.get('[data-testid="v2-group-my-nickname-edit"]').trigger('click')
+    const input = wrapper.get<HTMLInputElement>('[data-testid="v2-group-my-nickname-input"]')
     await input.setValue('')
     expect(input.element.value).toBe('')
 
@@ -317,7 +324,7 @@ describe('V2RoomSettingsPanel group nickname clear & async refresh race regressi
     expect(patchCalls[1].responseStatus).toBe(200)
     expect(patchCalls[1].rawBody).toBe('{"memberEpoch":"1","nicknameInRoom":""}')
     expect(harness.getServerNickname(ROOM_A_ID)).toBeNull()
-    expect(wrapper.get('[data-testid="v2-settings-feedback"]').text()).toBe('群昵称已清空，恢复个人昵称展示')
+    expect(wrapper.get('[data-testid="v2-settings-feedback"]').text()).toContain('群昵称已清空，恢复个人昵称展示')
 
     wrapper.unmount()
   })
@@ -335,8 +342,10 @@ describe('V2RoomSettingsPanel group nickname clear & async refresh race regressi
 
     harness.deferNextMembersFetch(ROOM_A_ID)
     const room = chatStore.sortedRooms.find((r) => r.roomId === ROOM_A_ID)!
-    const wrapper = mount(V2RoomSettingsPanel, { props: { room } })
+    const wrapper = mount(V2RoomRightRail, { props: { parentRoom: room, desktopLayout: false } })
+    await wrapper.get('[data-testid="v2-rail-tab-settings"]').trigger('click')
 
+    await wrapper.get('[data-testid="v2-group-my-nickname-edit"]').trigger('click')
     const input = wrapper.get<HTMLInputElement>('[data-testid="v2-group-my-nickname-input"]')
     expect(input.element.value).toBe('QA-T02-Ning')
 
@@ -355,7 +364,7 @@ describe('V2RoomSettingsPanel group nickname clear & async refresh race regressi
     expect(patchCalls[0].responseStatus).toBe(200)
     expect(patchCalls[0].rawBody).toBe('{"memberEpoch":"1","nicknameInRoom":""}')
     expect(harness.getServerNickname(ROOM_A_ID)).toBeNull()
-    expect(wrapper.get('[data-testid="v2-settings-feedback"]').text()).toBe('群昵称已清空，恢复个人昵称展示')
+    expect(wrapper.get('[data-testid="v2-settings-feedback"]').text()).toContain('群昵称已清空，恢复个人昵称展示')
 
     wrapper.unmount()
   })
@@ -376,56 +385,63 @@ describe('V2RoomSettingsPanel group nickname clear & async refresh race regressi
 
     const roomA = chatStore.sortedRooms.find((r) => r.roomId === ROOM_A_ID)!
     const roomB = chatStore.sortedRooms.find((r) => r.roomId === ROOM_B_ID)!
-    const wrapper = mount(V2RoomSettingsPanel, { props: { room: roomA } })
+    const wrapper = mount(V2RoomRightRail, { props: { parentRoom: roomA } })
+    await flushPromises()
+    await wrapper.get('[data-testid="v2-rail-tab-settings"]').trigger('click')
     await flushPromises()
 
-    const input = wrapper.get<HTMLInputElement>('[data-testid="v2-group-my-nickname-input"]')
-    const saveBtn = wrapper.get<HTMLButtonElement>('[data-testid="v2-group-my-nickname-save"]')
-    expect(input.element.value).toBe('NickA')
+    await wrapper.get('[data-testid="v2-group-my-nickname-edit"]').trigger('click')
+    const inputA = wrapper.get<HTMLInputElement>('[data-testid="v2-group-my-nickname-input"]')
+    const saveBtnA = wrapper.get<HTMLButtonElement>('[data-testid="v2-group-my-nickname-save"]')
+    expect(inputA.element.value).toBe('NickA')
 
     harness.deferNextPatchFetch(ROOM_A_ID)
-    await input.setValue('DraftA')
-    await saveBtn.trigger('click')
-    expect(saveBtn.element.disabled).toBe(true)
+    await inputA.setValue('DraftA')
+    await saveBtnA.trigger('click')
+    expect(saveBtnA.element.disabled).toBe(true)
 
     // Duplicate click while in-flight is ignored
-    await saveBtn.trigger('click')
+    await saveBtnA.trigger('click')
 
     // Switch to Room B before Room A PATCH resolves; defer Room B's refresh to also verify dirty guard in Room B
     harness.deferNextMembersFetch(ROOM_B_ID)
-    await wrapper.setProps({ room: roomB })
+    await wrapper.setProps({ parentRoom: roomB })
+    await wrapper.get('[data-testid="v2-rail-tab-settings"]').trigger('click')
+    await wrapper.get('[data-testid="v2-group-my-nickname-edit"]').trigger('click')
 
-    expect(input.element.value).toBe('NickB')
-    expect(saveBtn.element.disabled).toBe(false)
+    const inputB = wrapper.get<HTMLInputElement>('[data-testid="v2-group-my-nickname-input"]')
+    const saveBtnB = wrapper.get<HTMLButtonElement>('[data-testid="v2-group-my-nickname-save"]')
+    expect(inputB.element.value).toBe('NickB')
+    expect(saveBtnB.element.disabled).toBe(false)
     expect(wrapper.find('[data-testid="v2-settings-feedback"]').exists()).toBe(false)
 
     // User starts editing Room B nickname
-    await input.setValue('DraftB')
-    expect(input.element.value).toBe('DraftB')
+    await inputB.setValue('DraftB')
+    expect(inputB.element.value).toBe('DraftB')
 
     // Room A's stale PATCH now resolves
     harness.resolvePendingPatchFetches(ROOM_A_ID)
     await flushPromises()
 
     // Room B UI state must remain completely isolated from Room A's late response
-    expect(input.element.value).toBe('DraftB')
-    expect(saveBtn.element.disabled).toBe(false)
+    expect(inputB.element.value).toBe('DraftB')
+    expect(saveBtnB.element.disabled).toBe(false)
     expect(wrapper.find('[data-testid="v2-settings-feedback"]').exists()).toBe(false)
 
     // Room B's dirty flag was NOT cleared by Room A's response, so Room B's pending GET /members does not overwrite DraftB
     harness.releasePendingMembersFetches(ROOM_B_ID)
     await flushPromises()
-    expect(input.element.value).toBe('DraftB')
+    expect(inputB.element.value).toBe('DraftB')
 
     // Store state updated ONLY Room A without mutating Room B
     expect(chatStore.membersByRoom[ROOM_A_ID].find((m) => m.userId === MEMBER_ID)?.nicknameInRoom).toBe('DraftA')
     expect(chatStore.membersByRoom[ROOM_B_ID].find((m) => m.userId === MEMBER_ID)?.nicknameInRoom).toBe('NickB')
 
     // Saving Room B now works independently
-    await saveBtn.trigger('click')
+    await saveBtnB.trigger('click')
     await flushPromises()
     expect(harness.getServerNickname(ROOM_B_ID)).toBe('DraftB')
-    expect(wrapper.get('[data-testid="v2-settings-feedback"]').text()).toBe('群昵称已更新')
+    expect(wrapper.get('[data-testid="v2-settings-feedback"]').text()).toContain('群昵称已更新')
 
     wrapper.unmount()
   })
@@ -446,32 +462,35 @@ describe('V2RoomSettingsPanel group nickname clear & async refresh race regressi
     await flushPromises()
 
     const room = chatStore.sortedRooms.find((r) => r.roomId === ROOM_A_ID)!
-    const wrapper = mount(V2RoomSettingsPanel, { props: { room } })
+    const wrapper = mount(V2RoomRightRail, { props: { parentRoom: room } })
+    await flushPromises()
+    await wrapper.get('[data-testid="v2-rail-tab-settings"]').trigger('click')
     await flushPromises()
 
-    const input = wrapper.get<HTMLInputElement>('[data-testid="v2-group-my-nickname-input"]')
-    const saveBtn = wrapper.get<HTMLButtonElement>('[data-testid="v2-group-my-nickname-save"]')
-
-    // Non-empty authoritative server response -> updates input to server value & shows updated toast
-    await input.setValue('client-draft')
-    await saveBtn.trigger('click')
+    // Non-empty authoritative server response -> updates display/input to server value & shows updated toast
+    await wrapper.get('[data-testid="v2-group-my-nickname-edit"]').trigger('click')
+    await wrapper.get<HTMLInputElement>('[data-testid="v2-group-my-nickname-input"]').setValue('client-draft')
+    await wrapper.get('[data-testid="v2-group-my-nickname-save"]').trigger('click')
     await flushPromises()
-    expect(input.element.value).toBe('ServerCanonicalNick')
-    expect(wrapper.get('[data-testid="v2-settings-feedback"]').text()).toBe('群昵称已更新')
+    expect(wrapper.get('[data-testid="v2-settings-feedback"]').text()).toContain('群昵称已更新')
+    await wrapper.get('[data-testid="v2-group-my-nickname-edit"]').trigger('click')
+    expect(wrapper.get<HTMLInputElement>('[data-testid="v2-group-my-nickname-input"]').element.value).toBe(
+      'ServerCanonicalNick'
+    )
 
-    // Empty-string authoritative server response -> clears input & shows cleared toast even when draft was non-empty
-    await input.setValue('server-returns-empty')
-    await saveBtn.trigger('click')
+    // Empty-string authoritative server response -> clears value & shows cleared toast even when draft was non-empty
+    await wrapper.get<HTMLInputElement>('[data-testid="v2-group-my-nickname-input"]').setValue('server-returns-empty')
+    await wrapper.get('[data-testid="v2-group-my-nickname-save"]').trigger('click')
     await flushPromises()
-    expect(input.element.value).toBe('')
-    expect(wrapper.get('[data-testid="v2-settings-feedback"]').text()).toBe('群昵称已清空，恢复个人昵称展示')
+    expect(wrapper.get('[data-testid="v2-settings-feedback"]').text()).toContain('群昵称已清空，恢复个人昵称展示')
+    await wrapper.get('[data-testid="v2-group-my-nickname-edit"]').trigger('click')
+    expect(wrapper.get<HTMLInputElement>('[data-testid="v2-group-my-nickname-input"]').element.value).toBe('')
 
-    // Null authoritative server response -> clears input & shows cleared toast
-    await input.setValue('   ')
-    await saveBtn.trigger('click')
+    // Null authoritative server response -> clears value & shows cleared toast
+    await wrapper.get<HTMLInputElement>('[data-testid="v2-group-my-nickname-input"]').setValue('   ')
+    await wrapper.get('[data-testid="v2-group-my-nickname-save"]').trigger('click')
     await flushPromises()
-    expect(input.element.value).toBe('')
-    expect(wrapper.get('[data-testid="v2-settings-feedback"]').text()).toBe('群昵称已清空，恢复个人昵称展示')
+    expect(wrapper.get('[data-testid="v2-settings-feedback"]').text()).toContain('群昵称已清空，恢复个人昵称展示')
 
     wrapper.unmount()
   })

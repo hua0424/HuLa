@@ -670,7 +670,13 @@ describe('v2 #642 mobile alignment P2: back-stack navigation, unified search & r
         await flushPromises()
         expect(wrapper.find('[data-testid="v2-room-right-rail"]').exists()).toBe(true)
 
-        await wrapper.get('[data-testid="v2-group-remove-usr_bob_02"]').trigger('click')
+        await wrapper.get('[data-testid="v2-group-member-menu-usr_bob_02"]').trigger('click')
+        await flushPromises()
+        const removeSheetItem = document.body.querySelector(
+          '[data-testid="v2-group-remove-usr_bob_02"]'
+        ) as HTMLButtonElement | null
+        expect(removeSheetItem).not.toBeNull()
+        removeSheetItem!.click()
         await flushPromises()
         expect(wrapper.find('[data-testid="v2-group-confirm-dialog"]').exists()).toBe(true)
 

@@ -34,7 +34,7 @@
             <h2
               class="text-16px font-600 m-0 text-v2-ink truncate flex items-center gap-5px tracking-[-0.015em]"
               data-testid="v2-chat-title">
-              <Hash v-if="isGroupScoped || isCurrentTopic" :size="16" class="text-v2-muted shrink-0" />
+              <Hash v-if="isCurrentTopic" :size="16" class="text-v2-muted shrink-0" />
               <span class="truncate">{{ room ? room.displayName : '请选择一个会话' }}</span>
             </h2>
             <span
@@ -105,8 +105,22 @@
           <ArrowLeft :size="13" />
           <span>返回主对话</span>
         </button>
+        <!-- A7：群主对话顶栏以多选邀请按钮取代「标记已读」（群子话题顶栏隐藏群邀请） -->
         <button
-          v-if="!isUnjoinedTopic"
+          v-if="isGroupScoped && !isCurrentTopic"
+          type="button"
+          class="inline-flex items-center justify-center rounded-8px border border-solid border-v2-border bg-v2-canvas text-v2-ink hover:border-v2-accent hover:text-v2-accent cursor-pointer transition-colors"
+          :class="desktopLayout ? 'gap-5px h-32px px-10px text-12px font-500' : 'w-32px h-32px'"
+          data-testid="v2-group-invite-open"
+          aria-label="邀请好友加入群聊"
+          title="邀请成员"
+          @click="inviteModalOpen = true">
+          <UserPlus :size="desktopLayout ? 14 : 16" />
+          <span v-if="desktopLayout">邀请成员</span>
+        </button>
+        <!-- 私聊 / Bot 单聊保留「标记已读」按钮；群聊与群子话题已由切回前台/重连自动已读覆盖 -->
+        <button
+          v-if="!isUnjoinedTopic && !isGroupScoped"
           type="button"
           class="w-32px h-32px rounded-8px border border-solid border-transparent bg-transparent text-v2-muted hover:bg-v2-sidebar hover:text-v2-ink flex items-center justify-center cursor-pointer transition-colors"
           data-testid="v2-chat-mark-read"
@@ -129,10 +143,12 @@
     </header>
 
     <div
-      v-if="topicNotice"
+      v-if="topicNotice || inviteToast"
       class="px-16px py-8px bg-v2-ai-bg text-v2-ai-ink text-12px border-b border-solid border-v2-ai-border shrink-0"
-      data-testid="v2-topic-notice">
-      {{ topicNotice }}
+      role="status"
+      aria-live="polite"
+      :data-testid="topicNotice ? 'v2-topic-notice' : 'v2-group-invite-toast'">
+      {{ topicNotice || inviteToast }}
     </div>
 
     <div
@@ -612,6 +628,17 @@
       @close="closeActionSheet"
       @select="handleActionSheetSelect" />
 
+    <!-- 群主对话多选邀请成员弹窗（A7，移动端自动接入 useMobileBackEntry） -->
+    <V2GroupInviteModal
+      v-if="room && isGroupScoped && !isCurrentTopic"
+      :open="inviteModalOpen"
+      :room="room"
+      :members="members ?? []"
+      :bot-mode="botMode ?? 'DIRECT_ONLY'"
+      :desktop-layout="desktopLayout"
+      @close="inviteModalOpen = false"
+      @invited="handleInvitedSummary" />
+
     <!-- 文件应用内预览弹层（z-50）与图片/Mermaid 灯箱（z-60，Teleport to body） -->
     <V2FilePreviewDialog
       :attachment="previewAttachment"
@@ -636,14 +663,17 @@ import {
   Quote,
   SlidersHorizontal,
   Sparkles,
-  Square
+  Square,
+  UserPlus
 } from 'lucide-vue-next'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import V2FilePreviewDialog from '@/components/chat-render/V2FilePreviewDialog.vue'
 import V2ImageLightbox from '@/components/chat-render/V2ImageLightbox.vue'
 import { useMobileBackEntry } from '@/components/useMobileBackStack'
+import { useTimedFeedback } from '@/components/useTimedFeedback'
 import { useV2RoomAttachments } from '@/components/useV2RoomAttachments'
 import V2ChatComposer from '@/components/V2ChatComposer.vue'
+import V2GroupInviteModal, { type InviteBatchSummary } from '@/components/V2GroupInviteModal.vue'
 import V2MessageActionSheet, {
   useLongPressTrigger,
   type V2MessageActionItem
@@ -754,8 +784,25 @@ const nativeFileDropActive = ref(false)
 let unsubNativeFileDrop: (() => void) | null = null
 const activeReplyTarget = ref<V2TimelineItem | null>(null)
 const actionSheetItem = ref<V2TimelineItem | null>(null)
+const inviteModalOpen = ref(false)
 const scrollContainerRef = ref<HTMLElement | null>(null)
 const composerRef = ref<InstanceType<typeof V2ChatComposer> | null>(null)
+
+const { feedback: inviteToast, showFeedback: showInviteToast } = useTimedFeedback({
+  durationMs: 5000,
+  resetOn: () => props.room?.roomId ?? null
+})
+
+watch(
+  () => props.room?.roomId,
+  () => {
+    inviteModalOpen.value = false
+  }
+)
+
+const handleInvitedSummary = (summary: InviteBatchSummary) => {
+  showInviteToast({ message: summary.summaryText, kind: 'info' })
+}
 
 const messageLongPress = useLongPressTrigger<V2TimelineItem>({
   onTrigger: (item) => {

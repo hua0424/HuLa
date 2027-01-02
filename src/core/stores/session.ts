@@ -103,6 +103,7 @@ export const useV2SessionStore = defineStore('v2-session', () => {
       chatStore.syncRooms(capturedEpoch),
       contactsStore.syncContacts(capturedEpoch),
       contactsStore.refreshNotifications(capturedEpoch),
+      contactsStore.refreshPendingContactRequests(capturedEpoch),
       contactsStore.syncBlocks(capturedEpoch)
     ])
 
@@ -129,6 +130,7 @@ export const useV2SessionStore = defineStore('v2-session', () => {
         void Promise.allSettled([
           useV2ChatStore().resyncAfterReconnect(epoch),
           useV2ContactsStore().refreshNotifications(epoch),
+          useV2ContactsStore().refreshPendingContactRequests(epoch),
           useV2BotRuntimeStore().calibrateActiveRoomTasks(epoch)
         ])
       }

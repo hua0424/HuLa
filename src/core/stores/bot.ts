@@ -60,6 +60,9 @@ export const useV2BotStore = defineStore('v2-bot', () => {
     loadingBotAccess: toRef(admin, 'loadingBotAccess'),
     botAccessError: toRef(admin, 'botAccessError'),
     revokingAccessKeys: toRef(admin, 'revokingAccessKeys'),
+    botRuntimeMetaByKey: toRef(admin, 'botRuntimeMetaByKey'),
+    loadingBotRuntimeByKey: toRef(admin, 'loadingBotRuntimeByKey'),
+    botRuntimeErrorByKey: toRef(admin, 'botRuntimeErrorByKey'),
 
     // === Writable state (runtime) ===
     tasksByRoom: toRef(runtime, 'tasksByRoom'),
@@ -83,6 +86,7 @@ export const useV2BotStore = defineStore('v2-bot', () => {
     rotateHostSecret: admin.rotateHostSecret,
     scanHost: admin.scanHost,
     loadFrameworkModels: admin.loadFrameworkModels,
+    loadBotRuntimeMeta: admin.loadBotRuntimeMeta,
     clearIssuedHostSecret: admin.clearIssuedHostSecret,
     loadBots: admin.loadBots,
     loadHostsAndBots: admin.loadHostsAndBots,

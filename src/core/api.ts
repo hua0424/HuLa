@@ -10,10 +10,13 @@ import {
   type BotHistorySessionsPageDto,
   type BotHistoryTurnsPageDto,
   type BotListResponseDto,
+  type BotNicknameInRoomResponseDto,
   type BotPatchResponseDto,
   type BotRunRefreshResponseDto,
+  type BotRuntimeMetaDto,
   type BotSharePolicy,
   type BotTasksStatusResponseDto,
+  buildBotNicknameInRoomPatchPayload,
   buildCreateBotPayload,
   buildCreateGroupPayload,
   buildCreateHostPayload,
@@ -23,11 +26,12 @@ import {
   buildPatchHostPayload,
   buildProfilePatchPayload,
   buildRemarkPatchPayload,
-  buildRenameTopicPayload,
   buildRoomPreferencesPayload,
   buildSendMessagePayload,
+  buildUpdateRoomBotConfigPayload,
   buildUpdateRoomPayload,
   buildUpdateTopicBotWorkspacePayload,
+  buildUpdateTopicPayload,
   type CancelBotTaskResponseDto,
   type ContactListPageDto,
   type ContactRequestCreateResponseDto,
@@ -51,8 +55,10 @@ import {
   type LeaveRoomResponseDto,
   type LeaveTopicResponseDto,
   type NicknameInRoomResponseDto,
+  type NotificationKindFilter,
   type NotificationListPageDto,
   type NotificationSeenResponseDto,
+  type NotificationStatusFilter,
   type PresignAttachmentPayload,
   type PresignAttachmentResponseDto,
   type ProfilePatchResponseDto,
@@ -61,6 +67,7 @@ import {
   type RemoveRoomMemberResponseDto,
   type RemoveTopicMemberResponseDto,
   type RenameTopicResponseDto,
+  type RoomBotConfigsResponseDto,
   type RoomInviteDecision,
   type RoomInviteDecisionResponseDto,
   type RoomInviteResponseDto,
@@ -73,8 +80,11 @@ import {
   type TopicBotWorkspacesResponseDto,
   type TopicCreateBotWorkspaceInput,
   type TopicListResponseDto,
+  type UpdateRoomBotConfigPayload,
+  type UpdateRoomBotConfigResponseDto,
   type UpdateRoomResponseDto,
   type UpdateTopicBotWorkspaceResponseDto,
+  type UpdateTopicResponseDto,
   type UserSearchPageDto
 } from '@/core/types'
 import type { HttpPort, HttpRequestOptions, HttpResponse } from '@/platform/contracts/http'
@@ -290,16 +300,27 @@ export function createV2ApiClient(options: V2ApiClientOptions) {
     },
 
     async listNotifications(
-      params: { cursor?: string; limit?: number } = {},
+      params: {
+        cursor?: string
+        limit?: number
+        kind?: NotificationKindFilter
+        status?: NotificationStatusFilter
+      } = {},
       sessionEpoch?: number
     ): Promise<HttpResponse<NotificationListPageDto>> {
-      // 严格遵循 notification-cursor-addendum-20261211.md：
+      // 严格遵循 notification-cursor-addendum-20261211.md 与 #650 服务端过滤契约：
       // 首页省略 cursor；翻页原样透传服务端返回的不透明 nextCursor 字符串（n2.* 或旧 bare ID）
       const query: Record<string, string | number | undefined> = {
         limit: params.limit ?? 30
       }
       if (params.cursor !== undefined && params.cursor !== '') {
         query.cursor = params.cursor
+      }
+      if (params.kind) {
+        query.kind = params.kind
+      }
+      if (params.status) {
+        query.status = params.status
       }
       return await request<NotificationListPageDto>({
         method: 'GET',
@@ -362,7 +383,7 @@ export function createV2ApiClient(options: V2ApiClientOptions) {
 
     async updateRoom(
       roomId: string,
-      patch: { name?: string; avatarUrl?: string | null; allMuted?: boolean },
+      patch: { name?: string; avatarUrl?: string | null; allMuted?: boolean; announcement?: string | null },
       sessionEpoch?: number
     ): Promise<HttpResponse<UpdateRoomResponseDto>> {
       const body = buildUpdateRoomPayload(patch)
@@ -374,9 +395,23 @@ export function createV2ApiClient(options: V2ApiClientOptions) {
       })
     },
 
+    async updateRoomAnnouncement(
+      roomId: string,
+      announcement: string | null,
+      sessionEpoch?: number
+    ): Promise<HttpResponse<UpdateRoomResponseDto>> {
+      const body = buildUpdateRoomPayload({ announcement })
+      return await request<UpdateRoomResponseDto>({
+        method: 'PATCH',
+        path: `/api/v2/rooms/${encodeURIComponent(roomId)}`,
+        body,
+        sessionEpoch
+      })
+    },
+
     async updateGroup(
       roomId: string,
-      patch: { name?: string; avatarUrl?: string | null; allMuted?: boolean },
+      patch: { name?: string; avatarUrl?: string | null; allMuted?: boolean; announcement?: string | null },
       sessionEpoch?: number
     ): Promise<HttpResponse<UpdateRoomResponseDto>> {
       const body = buildUpdateRoomPayload(patch)
@@ -537,6 +572,44 @@ export function createV2ApiClient(options: V2ApiClientOptions) {
       return await request<NicknameInRoomResponseDto>({
         method: 'PATCH',
         path: `/api/v2/rooms/${encodeURIComponent(roomId)}/members/me`,
+        body,
+        sessionEpoch
+      })
+    },
+
+    async updateGroupBotNickname(
+      roomId: string,
+      botId: string,
+      nicknameInRoom: string | null,
+      sessionEpoch?: number
+    ): Promise<HttpResponse<BotNicknameInRoomResponseDto>> {
+      const body = buildBotNicknameInRoomPatchPayload(nicknameInRoom)
+      return await request<BotNicknameInRoomResponseDto>({
+        method: 'PATCH',
+        path: `/api/v2/rooms/${encodeURIComponent(roomId)}/members/${encodeURIComponent(botId)}/nickname`,
+        body,
+        sessionEpoch
+      })
+    },
+
+    async listRoomBotConfigs(roomId: string, sessionEpoch?: number): Promise<HttpResponse<RoomBotConfigsResponseDto>> {
+      return await request<RoomBotConfigsResponseDto>({
+        method: 'GET',
+        path: `/api/v2/rooms/${encodeURIComponent(roomId)}/bot-configs`,
+        sessionEpoch
+      })
+    },
+
+    async updateRoomBotConfig(
+      roomId: string,
+      botId: string,
+      patch: UpdateRoomBotConfigPayload,
+      sessionEpoch?: number
+    ): Promise<HttpResponse<UpdateRoomBotConfigResponseDto>> {
+      const body = buildUpdateRoomBotConfigPayload(patch)
+      return await request<UpdateRoomBotConfigResponseDto>({
+        method: 'PUT',
+        path: `/api/v2/rooms/${encodeURIComponent(roomId)}/bot-configs/${encodeURIComponent(botId)}`,
         body,
         sessionEpoch
       })
@@ -794,6 +867,20 @@ export function createV2ApiClient(options: V2ApiClientOptions) {
       })
     },
 
+    async getBotRuntimeMeta(
+      botId: string,
+      roomId?: string,
+      sessionEpoch?: number
+    ): Promise<HttpResponse<BotRuntimeMetaDto>> {
+      const trimmedRoomId = roomId?.trim()
+      return await request<BotRuntimeMetaDto>({
+        method: 'GET',
+        path: `/api/v2/bots/${encodeURIComponent(botId)}/runtime`,
+        query: trimmedRoomId ? { roomId: trimmedRoomId } : undefined,
+        sessionEpoch
+      })
+    },
+
     async getBotAccess(botId: string, sessionEpoch?: number): Promise<HttpResponse<BotAccessResponseDto>> {
       return await request<BotAccessResponseDto>({
         method: 'GET',
@@ -927,18 +1014,26 @@ export function createV2ApiClient(options: V2ApiClientOptions) {
       })
     },
 
-    async renameTopic(
+    async updateTopic(
       topicId: string,
-      name: string,
+      patch: { name?: string; announcement?: string | null },
       sessionEpoch?: number
-    ): Promise<HttpResponse<RenameTopicResponseDto>> {
-      const body = buildRenameTopicPayload(name)
-      return await request<RenameTopicResponseDto>({
+    ): Promise<HttpResponse<UpdateTopicResponseDto>> {
+      const body = buildUpdateTopicPayload(patch)
+      return await request<UpdateTopicResponseDto>({
         method: 'PATCH',
         path: `/api/v2/topics/${encodeURIComponent(topicId)}`,
         body,
         sessionEpoch
       })
+    },
+
+    async renameTopic(
+      topicId: string,
+      name: string,
+      sessionEpoch?: number
+    ): Promise<HttpResponse<RenameTopicResponseDto>> {
+      return await this.updateTopic(topicId, { name }, sessionEpoch)
     },
 
     async deleteTopic(topicId: string, sessionEpoch?: number): Promise<HttpResponse<DeleteTopicResponseDto>> {

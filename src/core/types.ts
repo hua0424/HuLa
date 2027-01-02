@@ -154,6 +154,7 @@ export interface RoomSummaryDto {
   peerUserId: string | null
   name?: string | null
   avatarUrl?: string | null
+  announcement?: string | null
   ownerId?: string | null
   myRole?: RoomMemberRole | null
   allMuted?: boolean
@@ -177,6 +178,7 @@ export interface TopicSummaryDto {
   parentRoomId: string
   parentRoomType: ParentRoomType
   name: string
+  announcement?: string | null
   creatorId: string | null
   joined: boolean
   roomLastSeq?: string
@@ -213,7 +215,15 @@ export interface RenameTopicResponseDto {
   topicId: string
   parentRoomId: string
   name: string
+  announcement?: string | null
   updatedAt: string
+}
+
+export type UpdateTopicResponseDto = RenameTopicResponseDto
+
+export interface UpdateTopicPayload {
+  name?: string
+  announcement?: string | null
 }
 
 export interface DeleteTopicResponseDto {
@@ -269,6 +279,63 @@ export interface UpdateTopicBotWorkspaceResponseDto {
   workspaceGeneration: string
   updatedAt?: string | null
 }
+
+export interface RoomBotConfigItemDto {
+  botId: string
+  customCwd: string | null
+  frameworkId: string | null
+  modelId: string | null
+  reasoningEffort: string | null
+  configGeneration: string
+  workspaceGeneration: string
+  hasConversation: boolean
+  updatedAt?: string | null
+}
+
+export interface RoomBotConfigsResponseDto {
+  roomId: string
+  items: RoomBotConfigItemDto[]
+}
+
+export interface UpdateRoomBotConfigPayload {
+  customCwd?: string | null
+  frameworkId?: string | null
+  modelId?: string | null
+  reasoningEffort?: string | null
+}
+
+export interface UpdateRoomBotConfigResponseDto {
+  roomId: string
+  botId: string
+  customCwd: string | null
+  frameworkId: string | null
+  modelId: string | null
+  reasoningEffort: string | null
+  configGeneration: string
+  workspaceGeneration: string
+  updatedAt?: string | null
+}
+
+export interface BotRuntimeMetaDto {
+  botId: string
+  roomId?: string
+  frameworkId: string | null
+  modelId: string | null
+  reasoningEffort: string | null
+}
+
+export interface BotNicknameInRoomPatchPayload {
+  nicknameInRoom: string | null
+}
+
+export interface BotNicknameInRoomResponseDto {
+  roomId: string
+  userId: string
+  nicknameInRoom: string | null
+}
+
+export type NotificationKindFilter = 'CONTACT_REQUEST' | 'ROOM_INVITE'
+export type NotificationStatusFilter = 'PENDING' | 'ACCEPTED' | 'DECLINED' | 'EXPIRED'
 
 export type BotMode = 'DIRECT_ONLY' | 'OFF' | 'ALL'
 
@@ -333,12 +400,15 @@ export interface UpdateRoomPayload {
   avatarUrl?: string | null
   /** 省略保持原状态；显式布尔值更新全员禁言 */
   allMuted?: boolean
+  /** 省略保持原公告；显式 null 或空白串清空公告（<=500 字符纯文本） */
+  announcement?: string | null
 }
 
 export interface UpdateRoomResponseDto {
   roomId: string
   name: string
   avatarUrl?: string | null
+  announcement?: string | null
   allMuted?: boolean
   membershipVersion: string
 }
@@ -1049,6 +1119,10 @@ export function buildProfilePatchPayload(input: {
  */
 export const MAX_TOPIC_NAME_LENGTH = 64
 export const MAX_TOPIC_CUSTOM_CWD_LENGTH = 1024
+export const MAX_ROOM_ANNOUNCEMENT_LENGTH = 500
+export const MAX_BOT_FRAMEWORK_ID_LENGTH = 64
+export const MAX_BOT_MODEL_ID_LENGTH = 128
+export const MAX_BOT_REASONING_EFFORT_LENGTH = 32
 
 function hasUnicodeControlChar(raw: string): boolean {
   for (let i = 0; i < raw.length; i += 1) {
@@ -1118,14 +1192,105 @@ export function buildCreateTopicPayload(input: {
   return payload
 }
 
+export function normalizeRoomAnnouncement(raw: string | null | undefined): string | null | undefined {
+  if (raw === undefined) return undefined
+  if (raw === null) return null
+  if (typeof raw !== 'string') {
+    throw new Error('公告内容必须为字符串或 null')
+  }
+  const trimmed = raw.trim()
+  if (trimmed.length === 0) return null
+  if (Array.from(trimmed).length > MAX_ROOM_ANNOUNCEMENT_LENGTH) {
+    throw new Error(`公告长度不能超过 ${MAX_ROOM_ANNOUNCEMENT_LENGTH} 个字符`)
+  }
+  return trimmed
+}
+
 export function buildRenameTopicPayload(name: string): { name: string } {
   return { name: normalizeTopicName(name) }
+}
+
+export function buildUpdateTopicPayload(input: { name?: string; announcement?: string | null }): UpdateTopicPayload {
+  const payload: UpdateTopicPayload = {}
+  if (input.name !== undefined) {
+    payload.name = normalizeTopicName(input.name)
+  }
+  if (input.announcement !== undefined) {
+    payload.announcement = normalizeRoomAnnouncement(input.announcement) ?? null
+  }
+  if (payload.name === undefined && payload.announcement === undefined) {
+    throw new Error('至少需要更新话题名称或话题公告中的一项')
+  }
+  return payload
 }
 
 export function buildUpdateTopicBotWorkspacePayload(customCwd: string | null | undefined): {
   customCwd: string | null
 } {
   return { customCwd: normalizeTopicCustomCwd(customCwd) }
+}
+
+function normalizeOptionalRuntimeField(
+  raw: string | null | undefined,
+  maxLength: number,
+  label: string
+): string | null {
+  if (raw === null || raw === undefined) return null
+  if (typeof raw !== 'string') {
+    throw new Error(`${label}必须为字符串或 null`)
+  }
+  if (hasUnicodeControlChar(raw)) {
+    throw new Error(`${label}不能包含控制字符`)
+  }
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  if (Array.from(trimmed).length > maxLength) {
+    throw new Error(`${label}长度不能超过 ${maxLength} 个字符`)
+  }
+  return trimmed
+}
+
+export function buildUpdateRoomBotConfigPayload(input: UpdateRoomBotConfigPayload): UpdateRoomBotConfigPayload {
+  const payload: UpdateRoomBotConfigPayload = {}
+  if (input.customCwd !== undefined) {
+    payload.customCwd = normalizeTopicCustomCwd(input.customCwd)
+  }
+  if (input.frameworkId !== undefined) {
+    payload.frameworkId = normalizeOptionalRuntimeField(input.frameworkId, MAX_BOT_FRAMEWORK_ID_LENGTH, 'Agent 框架')
+  }
+  if (input.modelId !== undefined) {
+    payload.modelId = normalizeOptionalRuntimeField(input.modelId, MAX_BOT_MODEL_ID_LENGTH, '模型')
+  }
+  if (input.reasoningEffort !== undefined) {
+    payload.reasoningEffort = normalizeOptionalRuntimeField(
+      input.reasoningEffort,
+      MAX_BOT_REASONING_EFFORT_LENGTH,
+      '思考强度'
+    )
+  }
+  if (
+    payload.customCwd === undefined &&
+    payload.frameworkId === undefined &&
+    payload.modelId === undefined &&
+    payload.reasoningEffort === undefined
+  ) {
+    throw new Error('至少需要更新一项 Bot 房间配置')
+  }
+  return payload
+}
+
+export function buildBotNicknameInRoomPatchPayload(nicknameInRoom: string | null): BotNicknameInRoomPatchPayload {
+  if (nicknameInRoom === null) {
+    return { nicknameInRoom: null }
+  }
+  if (typeof nicknameInRoom !== 'string') {
+    throw new Error('Bot 群昵称必须为字符串或 null')
+  }
+  const trimmed = nicknameInRoom.trim()
+  if (Array.from(trimmed).length > 64) {
+    throw new Error('群昵称长度不能超过 64 个字符')
+  }
+  return { nicknameInRoom: trimmed.length > 0 ? trimmed : null }
 }
 
 export function buildCreateGroupPayload(input: { name: string; avatarUrl?: string | null }): CreateGroupPayload {
@@ -1153,6 +1318,7 @@ export function buildUpdateRoomPayload(input: {
   name?: string
   avatarUrl?: string | null
   allMuted?: boolean
+  announcement?: string | null
 }): UpdateRoomPayload {
   const payload: UpdateRoomPayload = {}
   if (input.name !== undefined) {
@@ -1180,8 +1346,16 @@ export function buildUpdateRoomPayload(input: {
     }
     payload.allMuted = input.allMuted
   }
-  if (payload.name === undefined && payload.avatarUrl === undefined && payload.allMuted === undefined) {
-    throw new Error('至少需要更新群名称、群头像或全员禁言中的一项')
+  if (input.announcement !== undefined) {
+    payload.announcement = normalizeRoomAnnouncement(input.announcement) ?? null
+  }
+  if (
+    payload.name === undefined &&
+    payload.avatarUrl === undefined &&
+    payload.allMuted === undefined &&
+    payload.announcement === undefined
+  ) {
+    throw new Error('至少需要更新群名称、群头像、全员禁言或群公告中的一项')
   }
   return payload
 }

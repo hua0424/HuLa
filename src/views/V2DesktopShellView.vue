@@ -131,12 +131,20 @@
           data-testid="v2-shell-incoming-toast">
           新消息提醒：{{ incomingToast }}
         </div>
+        <div
+          v-if="actionErrorToast"
+          class="px-12px py-8px bg-#fef2f2 text-v2-danger text-12px border-b border-solid border-#fecaca shrink-0"
+          role="alert"
+          data-testid="v2-shell-action-toast">
+          {{ actionErrorToast }}
+        </div>
         <V2BotManagementPanel v-if="activeTab === 'bot'" class="flex-1 min-h-0" @start-direct="handleStartDirect" />
         <V2ContactsPane
           v-else-if="activeTab === 'contacts'"
           class="flex-1 min-h-0"
           :desktop-layout="true"
-          @start-direct="handleStartDirect" />
+          @start-direct="handleStartDirect"
+          @open-notifications="selectMainTab('notifications')" />
         <V2NotificationsPane v-else class="flex-1 min-h-0" :desktop-layout="true" />
       </div>
 
@@ -162,6 +170,13 @@
             data-testid="v2-shell-incoming-toast">
             新消息提醒：{{ incomingToast }}
           </div>
+          <div
+            v-if="actionErrorToast"
+            class="px-12px py-8px bg-#fef2f2 text-v2-danger text-12px border-b border-solid border-#fecaca"
+            role="alert"
+            data-testid="v2-shell-action-toast">
+            {{ actionErrorToast }}
+          </div>
           <V2RoomList
             :rooms="chatStore.sortedRooms"
             :mode="activeTab === 'groups' ? 'groups' : 'all'"
@@ -170,14 +185,12 @@
             :creating-group="creatingGroup"
             :create-group-error="createGroupError"
             :bot-ids="ownedBotIds"
-            :pinned-bot="pinnedBotInfo"
             :show-shortcut-hint="true"
             @select="handleSelectRoom"
             @refresh="chatStore.syncRooms()"
             @toggle-pin="handleTogglePin"
             @toggle-mute="handleToggleMute"
             @create-group="handleCreateGroup"
-            @start-bot-direct="handleStartDirect"
             @open-quick-search="quickSearchOpen = true" />
         </aside>
 
@@ -193,6 +206,7 @@
             :desktop-layout="true"
             @select-main="handleReturnToParent"
             @select-topic="handleSelectTopic"
+            @start-direct="handleStartDirect"
             @left-room="chatStore.clearActiveSelection()" />
         </main>
       </template>
@@ -233,13 +247,12 @@ import V2ContactsPane from '@/components/V2ContactsPane.vue'
 import V2NotificationsPane from '@/components/V2NotificationsPane.vue'
 import V2ProfilePane from '@/components/V2ProfilePane.vue'
 import V2QuickSearchModal from '@/components/V2QuickSearchModal.vue'
-import V2RoomList, { type V2PinnedBotInfo } from '@/components/V2RoomList.vue'
+import V2RoomList from '@/components/V2RoomList.vue'
 import V2RoomRightRail from '@/components/V2RoomRightRail.vue'
-import { DEFAULT_V2_API_PATH, resolveV2Endpoints } from '@/config/deployment'
-import { resolveAvatarDisplayUrl } from '@/core/api'
-import { getV2CoreContext } from '@/core/context'
 import { useV2BotStore } from '@/core/stores/bot'
 import { useV2Shell, type V2ShellTab } from '@/views/useV2Shell'
+
+const profileModalOpen = ref(false)
 
 const {
   sessionStore,
@@ -254,6 +267,7 @@ const {
   quickSearchOpen,
   quotaWarning,
   incomingToast,
+  actionErrorToast,
   ownedBotIds,
   chatPaneProps,
   chatPaneListeners,
@@ -267,10 +281,11 @@ const {
   handleToggleMute,
   handleLogout,
   handlePasswordChanged
-} = useV2Shell()
+} = useV2Shell({
+  isBlockedByOverlay: () => profileModalOpen.value
+})
 
 const botStore = useV2BotStore()
-const profileModalOpen = ref(false)
 
 watch(
   () => sessionStore.isAuthenticated,
@@ -356,25 +371,4 @@ const currentAvatarUrl = computed(() => {
   }
 })
 const profileTitle = computed(() => `账号与设置 — ${currentUserName.value}`)
-
-const apiBaseUrl = computed(() => {
-  try {
-    const ctx = getV2CoreContext()
-    return resolveV2Endpoints({ runtimePlatform: ctx.platform.runtime.runtimePlatform }).apiBaseUrl
-  } catch {
-    return DEFAULT_V2_API_PATH
-  }
-})
-
-const pinnedBotInfo = computed<V2PinnedBotInfo | null>(() => {
-  const firstBot = botStore.enabledBots[0]
-  if (!firstBot) return null
-  const host = botStore.hosts.find((item) => item.hostId === firstBot.hostId)
-  return {
-    botId: firstBot.botId,
-    displayName: firstBot.displayName,
-    avatarUrl: resolveAvatarDisplayUrl(firstBot.avatarUrl, apiBaseUrl.value),
-    hostOnline: Boolean(host?.online)
-  }
-})
 </script>
