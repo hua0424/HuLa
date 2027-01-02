@@ -3237,6 +3237,15 @@ export const useV2ChatStore = defineStore('v2-chat', () => {
     }
   }
 
+  let autoMarkReadPredicate: (() => boolean) | null = null
+
+  const setAutoMarkReadPredicate = (predicate: (() => boolean) | null, expectedPrevious?: (() => boolean) | null) => {
+    if (predicate === null && expectedPrevious && autoMarkReadPredicate !== expectedPrevious) {
+      return
+    }
+    autoMarkReadPredicate = predicate
+  }
+
   const resyncAfterReconnect = async (epoch: number): Promise<void> => {
     clearAuthoritativeHistoryCoverage()
     await syncRooms(epoch)
@@ -3252,11 +3261,13 @@ export const useV2ChatStore = defineStore('v2-chat', () => {
         if (!isRoomForbiddenError(err)) throw err
       })
       const isPageVisible = typeof document === 'undefined' || document.visibilityState !== 'hidden'
+      const isAutoReadAllowed = !autoMarkReadPredicate || autoMarkReadPredicate()
       if (
         ctx.platform.sessionEpoch.isCurrent(epoch) &&
         activeRoomId.value === targetActiveRoomId &&
         !isActiveTopicUnjoined.value &&
-        isPageVisible
+        isPageVisible &&
+        isAutoReadAllowed
       ) {
         void markRoomRead(targetActiveRoomId).catch(() => {})
       }
@@ -3380,6 +3391,7 @@ export const useV2ChatStore = defineStore('v2-chat', () => {
     discardFailedOutboxMessage,
     handleIncomingMessage,
     markRoomRead,
+    setAutoMarkReadPredicate,
     handleReadUpdated,
     handleRoomsChanged,
     updateRoomPreferences,

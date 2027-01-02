@@ -215,7 +215,7 @@
 
 <script setup lang="ts">
 import { Bot, MoreHorizontal, RefreshCw, VolumeX } from 'lucide-vue-next'
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useMobileBackEntry } from '@/components/useMobileBackStack'
 import V2ContextMenu, {
   type V2ContextMenuHeader,
@@ -241,6 +241,7 @@ import {
 import { useV2BotAdminStore } from '@/core/stores/botAdmin'
 import { useV2ChatStore } from '@/core/stores/chat'
 import { useV2ContactsStore } from '@/core/stores/contacts'
+import { useV2SessionStore } from '@/core/stores/session'
 import { formatBotShareAuthError, isBotAccount, type RoomMemberDto, resolveRoomDisplayName } from '@/core/types'
 import { V2HttpError } from '@/platform/contracts/http'
 
@@ -266,6 +267,7 @@ const emit = defineEmits<{
 const chatStore = useV2ChatStore()
 const contactsStore = useV2ContactsStore()
 const botAdminStore = useV2BotAdminStore()
+const sessionStore = useV2SessionStore()
 
 const desktopMenu = ref<{ member: RoomMemberDto; x: number; y: number; triggerEl: HTMLElement | null } | null>(null)
 const mobileActionMember = ref<RoomMemberDto | null>(null)
@@ -275,6 +277,9 @@ const editingBotNicknameMember = ref<RoomMemberDto | null>(null)
 const botNicknameDraft = ref('')
 const savingBotNickname = ref(false)
 const botNicknameError = ref<string | null>(null)
+let scopeGen = 0
+let botNicknameOpSeq = 0
+let isUnmounted = false
 
 const members = computed(() => chatStore.membersByRoom[props.roomId] ?? [])
 const sortedMembers = computed(() => sortGroupMembersForDisplay(members.value))
@@ -304,16 +309,21 @@ const apiBaseUrl = computed(() => {
   }
 })
 
-watch(
-  () => props.roomId,
-  () => {
-    desktopMenu.value = null
-    mobileActionMember.value = null
-    mobileMuteMember.value = null
-    editingBotNicknameMember.value = null
-    botNicknameError.value = null
-  }
-)
+watch([() => props.roomId, () => props.currentUserId, () => sessionStore.sessionEpoch], () => {
+  scopeGen += 1
+  botNicknameOpSeq += 1
+  desktopMenu.value = null
+  mobileActionMember.value = null
+  mobileMuteMember.value = null
+  editingBotNicknameMember.value = null
+  botNicknameDraft.value = ''
+  savingBotNickname.value = false
+  botNicknameError.value = null
+})
+
+onBeforeUnmount(() => {
+  isUnmounted = true
+})
 
 const isBotMember = (member: RoomMemberDto): boolean => member.role === 'BOT' || isBotAccount(member.user)
 
@@ -620,19 +630,29 @@ const closeBotNicknameDialog = () => {
 const submitBotNickname = async () => {
   const target = editingBotNicknameMember.value
   if (!target || savingBotNickname.value) return
+  const targetRoomId = props.roomId
+  const targetBotId = target.userId
+  const capturedScope = scopeGen
+  const opSeq = ++botNicknameOpSeq
   savingBotNickname.value = true
   botNicknameError.value = null
+  const isCurrent = () =>
+    !isUnmounted && capturedScope === scopeGen && opSeq === botNicknameOpSeq && props.roomId === targetRoomId
   try {
-    const res = await chatStore.updateGroupBotNickname(props.roomId, target.userId, botNicknameDraft.value)
+    const res = await chatStore.updateGroupBotNickname(targetRoomId, targetBotId, botNicknameDraft.value)
+    if (!isCurrent()) return
     editingBotNicknameMember.value = null
     emit('feedback', {
       message: res.nicknameInRoom ? 'Bot 群昵称已更新' : 'Bot 群昵称已恢复默认',
       kind: 'info'
     })
   } catch (error) {
+    if (!isCurrent()) return
     botNicknameError.value = formatRoomSettingsError(error)
   } finally {
-    savingBotNickname.value = false
+    if (isCurrent()) {
+      savingBotNickname.value = false
+    }
   }
 }
 
@@ -645,8 +665,10 @@ const copyMemberAccountId = async (accountId: string) => {
 }
 
 const handleAddFriend = async (member: RoomMemberDto) => {
+  const capturedScope = scopeGen
   try {
     const res = await contactsStore.sendFriendRequest(member.userId)
+    if (isUnmounted || capturedScope !== scopeGen) return
     emit('feedback', {
       message: res.autoAccepted
         ? '已添加为好友，现在可以发起私聊'
@@ -656,6 +678,7 @@ const handleAddFriend = async (member: RoomMemberDto) => {
       kind: 'info'
     })
   } catch (error) {
+    if (isUnmounted || capturedScope !== scopeGen) return
     if (error instanceof V2HttpError && error.status === 403) {
       const authError = formatBotShareAuthError(error.code, error.message)
       if (authError) {
@@ -668,54 +691,76 @@ const handleAddFriend = async (member: RoomMemberDto) => {
 }
 
 const refreshMembers = async () => {
+  const targetRoomId = props.roomId
+  const capturedScope = scopeGen
   try {
-    await chatStore.loadRoomMembers(props.roomId, { reset: true })
+    await chatStore.loadRoomMembers(targetRoomId, { reset: true })
   } catch (error) {
+    if (isUnmounted || capturedScope !== scopeGen || props.roomId !== targetRoomId) return
     emit('feedback', { message: formatRoomSettingsError(error), kind: 'error' })
   }
 }
 
 const loadMoreMembers = async () => {
   if (!membersNextCursor.value) return
+  const targetRoomId = props.roomId
+  const capturedScope = scopeGen
   try {
-    await chatStore.loadRoomMembers(props.roomId, { cursor: membersNextCursor.value })
+    await chatStore.loadRoomMembers(targetRoomId, { cursor: membersNextCursor.value })
   } catch (error) {
+    if (isUnmounted || capturedScope !== scopeGen || props.roomId !== targetRoomId) return
     emit('feedback', { message: formatRoomSettingsError(error), kind: 'error' })
   }
 }
 
 const handleSetAdmin = async (userId: string) => {
+  const targetRoomId = props.roomId
+  const capturedScope = scopeGen
   try {
-    await chatStore.setGroupAdmin(props.roomId, userId)
+    await chatStore.setGroupAdmin(targetRoomId, userId)
+    if (isUnmounted || capturedScope !== scopeGen || props.roomId !== targetRoomId) return
     emit('feedback', { message: '已设为管理员', kind: 'info' })
   } catch (error) {
+    if (isUnmounted || capturedScope !== scopeGen || props.roomId !== targetRoomId) return
     emit('feedback', { message: formatRoomSettingsError(error), kind: 'error' })
   }
 }
 
 const handleRemoveAdmin = async (userId: string) => {
+  const targetRoomId = props.roomId
+  const capturedScope = scopeGen
   try {
-    await chatStore.removeGroupAdmin(props.roomId, userId)
+    await chatStore.removeGroupAdmin(targetRoomId, userId)
+    if (isUnmounted || capturedScope !== scopeGen || props.roomId !== targetRoomId) return
     emit('feedback', { message: '已取消管理员', kind: 'info' })
   } catch (error) {
+    if (isUnmounted || capturedScope !== scopeGen || props.roomId !== targetRoomId) return
     emit('feedback', { message: formatRoomSettingsError(error), kind: 'error' })
   }
 }
 
 const handleMuteMember = async (userId: string, durationSeconds: number | null) => {
+  const targetRoomId = props.roomId
+  const capturedScope = scopeGen
   try {
-    await chatStore.muteGroupMember(props.roomId, userId, durationSeconds)
+    await chatStore.muteGroupMember(targetRoomId, userId, durationSeconds)
+    if (isUnmounted || capturedScope !== scopeGen || props.roomId !== targetRoomId) return
     emit('feedback', { message: durationSeconds === null ? '已永久禁言该成员' : '已禁言该成员', kind: 'info' })
   } catch (error) {
+    if (isUnmounted || capturedScope !== scopeGen || props.roomId !== targetRoomId) return
     emit('feedback', { message: formatRoomSettingsError(error), kind: 'error' })
   }
 }
 
 const handleUnmuteMember = async (userId: string) => {
+  const targetRoomId = props.roomId
+  const capturedScope = scopeGen
   try {
-    await chatStore.unmuteGroupMember(props.roomId, userId)
+    await chatStore.unmuteGroupMember(targetRoomId, userId)
+    if (isUnmounted || capturedScope !== scopeGen || props.roomId !== targetRoomId) return
     emit('feedback', { message: '已解除该成员禁言', kind: 'info' })
   } catch (error) {
+    if (isUnmounted || capturedScope !== scopeGen || props.roomId !== targetRoomId) return
     emit('feedback', { message: formatRoomSettingsError(error), kind: 'error' })
   }
 }

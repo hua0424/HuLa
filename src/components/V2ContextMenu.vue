@@ -65,6 +65,7 @@
           <button
             v-for="sub in item.children"
             :key="sub.id"
+            :ref="(el) => setSubItemRef(item.id, sub.id, el as HTMLButtonElement | null)"
             type="button"
             role="menuitem"
             :disabled="sub.disabled"
@@ -143,6 +144,7 @@ const posY = ref(props.y)
 const flipSubmenuLeft = ref(false)
 const openSubmenuId = ref<string | null>(null)
 const itemElMap = new Map<string, HTMLButtonElement>()
+const subItemElMap = new Map<string, HTMLButtonElement>()
 
 const nonEmptySections = computed(() => props.sections.filter((sec) => sec.items.length > 0))
 const flatItems = computed(() => nonEmptySections.value.flatMap((sec) => sec.items))
@@ -152,6 +154,17 @@ const setItemRef = (id: string, el: HTMLButtonElement | null) => {
     itemElMap.set(id, el)
   } else {
     itemElMap.delete(id)
+  }
+}
+
+const makeSubItemKey = (parentId: string, subId: string) => `${parentId}::${subId}`
+
+const setSubItemRef = (parentId: string, subId: string, el: HTMLButtonElement | null) => {
+  const key = makeSubItemKey(parentId, subId)
+  if (el) {
+    subItemElMap.set(key, el)
+  } else {
+    subItemElMap.delete(key)
   }
 }
 
@@ -169,11 +182,12 @@ const clampPosition = () => {
 }
 
 const closeWithFocusReturn = (restoreFocus = false) => {
+  const focusTarget = restoreFocus ? props.returnFocusEl : null
   openSubmenuId.value = null
   emit('close')
-  if (restoreFocus && props.returnFocusEl) {
+  if (focusTarget) {
     void nextTick(() => {
-      props.returnFocusEl?.focus()
+      focusTarget.focus()
     })
   }
 }
@@ -215,11 +229,24 @@ const focusItemAt = (index: number) => {
   itemElMap.get(target.id)?.focus()
 }
 
+const getEnabledSubItems = (parentId: string): V2ContextMenuSubItem[] => {
+  const parent = flatItems.value.find((it) => it.id === parentId)
+  if (!parent?.children) return []
+  return parent.children.filter((sub) => !sub.disabled)
+}
+
+const focusSubItemAt = (parentId: string, index: number) => {
+  const enabledSubs = getEnabledSubItems(parentId)
+  if (enabledSubs.length === 0) return
+  const wrapped = ((index % enabledSubs.length) + enabledSubs.length) % enabledSubs.length
+  const target = enabledSubs[wrapped]
+  subItemElMap.get(makeSubItemKey(parentId, target.id))?.focus()
+}
+
 const handleMenuKeydown = (event: KeyboardEvent) => {
   if (!props.open) return
   const enabled = flatItems.value.filter((it) => !it.disabled)
   const activeEl = typeof document !== 'undefined' ? document.activeElement : null
-  const currentIdx = enabled.findIndex((it) => itemElMap.get(it.id) === activeEl)
 
   if (event.key === 'Escape') {
     event.preventDefault()
@@ -227,6 +254,41 @@ const handleMenuKeydown = (event: KeyboardEvent) => {
     closeWithFocusReturn(true)
     return
   }
+
+  // 若当前焦点位于展开的子菜单项内，优先处理子菜单键盘导航
+  const activeSubParentId = openSubmenuId.value
+  if (activeSubParentId) {
+    const enabledSubs = getEnabledSubItems(activeSubParentId)
+    const subIdx = enabledSubs.findIndex(
+      (sub) => subItemElMap.get(makeSubItemKey(activeSubParentId, sub.id)) === activeEl
+    )
+    if (subIdx >= 0) {
+      if (event.key === 'ArrowDown') {
+        event.preventDefault()
+        focusSubItemAt(activeSubParentId, subIdx + 1)
+        return
+      }
+      if (event.key === 'ArrowUp') {
+        event.preventDefault()
+        focusSubItemAt(activeSubParentId, subIdx - 1)
+        return
+      }
+      if (event.key === 'ArrowLeft') {
+        event.preventDefault()
+        openSubmenuId.value = null
+        itemElMap.get(activeSubParentId)?.focus()
+        return
+      }
+      if (event.key === 'Enter') {
+        event.preventDefault()
+        selectSubItem(activeSubParentId, enabledSubs[subIdx].id)
+        return
+      }
+    }
+  }
+
+  const currentIdx = enabled.findIndex((it) => itemElMap.get(it.id) === activeEl)
+
   if (event.key === 'ArrowDown') {
     event.preventDefault()
     focusItemAt(currentIdx < 0 ? 0 : currentIdx + 1)
@@ -237,11 +299,14 @@ const handleMenuKeydown = (event: KeyboardEvent) => {
     focusItemAt(currentIdx < 0 ? enabled.length - 1 : currentIdx - 1)
     return
   }
-  if (event.key === 'ArrowRight' && currentIdx >= 0) {
+  if ((event.key === 'ArrowRight' || event.key === 'Enter') && currentIdx >= 0) {
     const item = enabled[currentIdx]
     if (item?.children && item.children.length > 0) {
       event.preventDefault()
       openSubmenuId.value = item.id
+      void nextTick(() => {
+        focusSubItemAt(item.id, 0)
+      })
     }
     return
   }
@@ -275,7 +340,7 @@ const handleWindowDismiss = () => {
 }
 
 watch(
-  () => [props.open, props.x, props.y] as const,
+  [() => props.open, () => props.x, () => props.y],
   ([isOpen]) => {
     openSubmenuId.value = null
     if (!isOpen) return
@@ -283,6 +348,7 @@ watch(
     posY.value = props.y
     void nextTick(() => {
       clampPosition()
+      focusItemAt(0)
     })
   },
   { immediate: true }

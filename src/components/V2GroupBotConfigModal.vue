@@ -40,6 +40,27 @@
       <!-- 表单滚动区 -->
       <div class="v2-scroll flex-1 min-h-0 overflow-y-auto px-16px py-14px flex flex-col gap-12px">
         <div
+          v-if="loadingConfig"
+          class="px-10px py-8px rounded-8px bg-v2-sidebar border border-solid border-v2-border text-12px text-v2-muted"
+          data-testid="v2-bot-config-loading">
+          正在加载当前作用域权威配置...
+        </div>
+
+        <div
+          v-else-if="loadError"
+          class="px-10px py-8px rounded-8px bg-#fef2f2 border border-solid border-#fecaca text-12px text-v2-danger flex items-center justify-between gap-8px break-words"
+          data-testid="v2-bot-config-load-error">
+          <span class="min-w-0 flex-1">{{ loadError }}</span>
+          <button
+            type="button"
+            class="px-8px py-4px rounded-6px border border-solid border-#fecaca bg-v2-canvas text-11px font-500 text-v2-danger hover:bg-#fee2e2 cursor-pointer shrink-0"
+            data-testid="v2-bot-config-retry"
+            @click="loadAuthoritativeConfig">
+            重试
+          </button>
+        </div>
+
+        <div
           v-if="formError"
           class="px-10px py-8px rounded-8px bg-#fef2f2 border border-solid border-#fecaca text-12px text-v2-danger break-words"
           data-testid="v2-bot-config-error">
@@ -242,7 +263,7 @@
             type="submit"
             class="px-14px py-6px rounded-8px border-0 bg-v2-accent hover:bg-v2-accent-hover text-white text-12px font-600 cursor-pointer disabled:opacity-45 transition-colors"
             data-testid="v2-bot-config-save"
-            :disabled="saving">
+            :disabled="saving || loadingConfig || Boolean(loadError)">
             {{ saving ? '保存中...' : '保存配置' }}
           </button>
         </div>
@@ -304,8 +325,12 @@ const originalCustomCwd = ref<string | null>(null)
 const originalFrameworkId = ref<string | null>(null)
 const hasConversation = ref(false)
 const showResetContextConfirm = ref(false)
+const loadingConfig = ref(false)
+const loadError = ref<string | null>(null)
+const authoritativeLoaded = ref(false)
 const saving = ref(false)
 const formError = ref<string | null>(null)
+let loadOpSeq = 0
 let saveOpSeq = 0
 
 const hasLocalConversationForBot = (roomId: string, botId: string): boolean => {
@@ -331,6 +356,12 @@ const hasLocalConversationForBot = (roomId: string, botId: string): boolean => {
 }
 
 const fallbackFrameworkId = computed(() => props.inheritedConfig?.frameworkId ?? props.bot.frameworkId ?? null)
+const fallbackModelId = computed(() => {
+  if (props.inheritedConfig?.frameworkId) {
+    return props.inheritedConfig.modelId ?? null
+  }
+  return props.inheritedConfig?.modelId ?? props.bot.modelId ?? null
+})
 
 const cascade = useBotRuntimeCascade({
   hostId: () => props.bot.hostId,
@@ -338,6 +369,7 @@ const cascade = useBotRuntimeCascade({
   modelId: formModelId,
   reasoningEffort: formReasoningEffort,
   fallbackFrameworkId,
+  fallbackModelId,
   effortOnModelChange: 'keep-empty'
 })
 
@@ -356,7 +388,7 @@ const inheritModelLabel = computed(() => {
   if (overriddenFw) {
     return '使用该框架默认模型'
   }
-  const inheritedModel = props.inheritedConfig?.modelId ?? props.bot.modelId
+  const inheritedModel = fallbackModelId.value
   return inheritedModel ? `留空继承上层（${inheritedModel}）` : '留空继承上层 / 框架默认'
 })
 
@@ -370,8 +402,7 @@ const inheritEffortLabel = computed(() => {
   return inheritedEffort ? `留空继承上层（${inheritedEffort}）` : '默认'
 })
 
-const syncFormFromInitial = () => {
-  const cfg = props.initialConfig
+const applyConfigToForm = (cfg: RoomBotConfigItemDto | null | undefined) => {
   formCustomCwd.value = cfg?.customCwd ?? ''
   formFrameworkId.value = cfg?.frameworkId ?? ''
   formModelId.value = cfg?.modelId ?? ''
@@ -383,15 +414,52 @@ const syncFormFromInitial = () => {
   formError.value = null
 }
 
+const loadAuthoritativeConfig = async () => {
+  if (!props.open) return
+  const seq = ++loadOpSeq
+  const capturedRoomId = props.roomId
+  const capturedBotId = props.bot.botId
+  loadingConfig.value = true
+  loadError.value = null
+  authoritativeLoaded.value = false
+  try {
+    const items = await chatStore.loadRoomBotConfigs(capturedRoomId)
+    if (seq !== loadOpSeq || !props.open || props.roomId !== capturedRoomId || props.bot.botId !== capturedBotId) {
+      return
+    }
+    const fresh = items.find((item) => item.botId === capturedBotId) ?? null
+    applyConfigToForm(fresh)
+    authoritativeLoaded.value = true
+    cascade.ensureHostLoaded()
+    cascade.ensureModelsLoaded(false)
+  } catch (error) {
+    if (seq !== loadOpSeq || !props.open || props.roomId !== capturedRoomId || props.bot.botId !== capturedBotId) {
+      return
+    }
+    loadError.value = formatTopicError(error)
+  } finally {
+    if (seq === loadOpSeq) {
+      loadingConfig.value = false
+    }
+  }
+}
+
 watch(
-  () => [props.open, props.roomId, props.bot.botId, props.initialConfig] as const,
+  [() => props.open, () => props.roomId, () => props.bot.botId],
   ([isOpen]) => {
+    loadOpSeq += 1
     saveOpSeq += 1
+    loadingConfig.value = false
+    loadError.value = null
+    authoritativeLoaded.value = false
     saving.value = false
+    showResetContextConfirm.value = false
+    formError.value = null
     if (isOpen) {
-      syncFormFromInitial()
+      applyConfigToForm(props.initialConfig)
       cascade.ensureHostLoaded()
       cascade.ensureModelsLoaded(false)
+      void loadAuthoritativeConfig()
     }
   },
   { immediate: true }
@@ -413,7 +481,7 @@ const normalizeOptional = (raw: string): string | null => {
 }
 
 const requestSave = async () => {
-  if (saving.value) return
+  if (saving.value || loadingConfig.value || Boolean(loadError.value)) return
   formError.value = null
   let normalizedCwd: string | null
   try {
@@ -423,18 +491,19 @@ const requestSave = async () => {
     return
   }
   const nextFw = normalizeOptional(formFrameworkId.value)
-  const hasKnownInitial = props.initialConfig !== null && props.initialConfig !== undefined
   const cwdChanged = normalizedCwd !== originalCustomCwd.value
   const fwChanged = nextFw !== originalFrameworkId.value
 
-  if (!hasKnownInitial || cwdChanged || fwChanged) {
+  if (!authoritativeLoaded.value || cwdChanged || fwChanged) {
     const opSeq = ++saveOpSeq
     const capturedRoomId = props.roomId
     const capturedBotId = props.bot.botId
     saving.value = true
     try {
       const latestItems = await chatStore.loadRoomBotConfigs(capturedRoomId)
-      if (opSeq !== saveOpSeq || props.roomId !== capturedRoomId || !props.open) return
+      if (opSeq !== saveOpSeq || props.roomId !== capturedRoomId || props.bot.botId !== capturedBotId || !props.open) {
+        return
+      }
       const fresh = latestItems.find((item) => item.botId === capturedBotId)
       const authoritativeCwd = fresh?.customCwd ?? null
       const authoritativeFw = fresh?.frameworkId ?? null
@@ -450,7 +519,9 @@ const requestSave = async () => {
         return
       }
     } catch (error) {
-      if (opSeq !== saveOpSeq || props.roomId !== capturedRoomId || !props.open) return
+      if (opSeq !== saveOpSeq || props.roomId !== capturedRoomId || props.bot.botId !== capturedBotId || !props.open) {
+        return
+      }
       formError.value = formatTopicError(error)
       saving.value = false
       return
@@ -463,7 +534,7 @@ const requestSave = async () => {
 }
 
 const executeSave = async (existingOpSeq?: number) => {
-  if (!existingOpSeq && saving.value) return
+  if (!existingOpSeq && (saving.value || loadingConfig.value || Boolean(loadError.value))) return
   const opSeq = existingOpSeq ?? ++saveOpSeq
   const capturedRoomId = props.roomId
   const capturedBotId = props.bot.botId
@@ -481,11 +552,15 @@ const executeSave = async (existingOpSeq?: number) => {
       modelId: nextModel,
       reasoningEffort: nextEffort
     })
-    if (opSeq !== saveOpSeq || props.roomId !== capturedRoomId || !props.open) return
+    if (opSeq !== saveOpSeq || props.roomId !== capturedRoomId || props.bot.botId !== capturedBotId || !props.open) {
+      return
+    }
     emit('saved', updated)
     emit('close')
   } catch (error) {
-    if (opSeq !== saveOpSeq || props.roomId !== capturedRoomId || !props.open) return
+    if (opSeq !== saveOpSeq || props.roomId !== capturedRoomId || props.bot.botId !== capturedBotId || !props.open) {
+      return
+    }
     formError.value = formatTopicError(error)
   } finally {
     if (opSeq === saveOpSeq) {
@@ -517,6 +592,8 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  loadOpSeq += 1
+  saveOpSeq += 1
   if (typeof window !== 'undefined') {
     window.removeEventListener('keydown', handleKeydown)
   }

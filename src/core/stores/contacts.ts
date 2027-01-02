@@ -259,7 +259,9 @@ export const useV2ContactsStore = defineStore('v2-contacts', () => {
     }
     ctx.platform.sessionEpoch.assertCurrent(epoch, 'v2Contacts.decideFriendRequest')
 
-    // 乐观移除待处理好友列表项，随后异步重拉校准
+    // 乐观移除待处理好友列表项，同步递增代次拦截在途旧拉取回包并干净复位加载态
+    pendingContactRequestsGen += 1
+    loadingPendingContactRequests.value = false
     pendingContactRequests.value = pendingContactRequests.value.filter((item) => item.subjectId !== requestId)
 
     const nextStatus = resp.data.contactRequest.status

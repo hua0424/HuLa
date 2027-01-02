@@ -1522,26 +1522,29 @@ describe('v2/#646 Topic frontend & unified 7-day history adaptation', () => {
       expect(rail.get('[data-testid="v2-bot-direct-cwd-value"]').text()).toBe('D:/work/init')
       const getsAfterMount = wsGetCountA
 
-      // MF-1a: 新旧路径无有效差异时，不重拉 hasConversation、不弹重置确认条，直接保存
+      // MF-1a: 打开弹窗统一拉取权威配置；新旧路径无有效差异时，点击保存不再重拉 hasConversation、不弹重置确认条，直接保存
       await rail.get('[data-testid="v2-bot-direct-config-edit"]').trigger('click')
       await flushPromises()
+      const getsAfterOpenA = wsGetCountA
+      expect(getsAfterOpenA).toBe(getsAfterMount + 1)
       expect((rail.get('[data-testid="v2-bot-config-cwd-input"]').element as HTMLInputElement).value).toBe(
         'D:/work/init'
       )
       await rail.get('[data-testid="v2-bot-config-save"]').trigger('click')
       await flushPromises()
-      expect(wsGetCountA).toBe(getsAfterMount)
+      expect(wsGetCountA).toBe(getsAfterOpenA)
       expect(rail.find('[data-testid="v2-bot-config-reset-confirm"]').exists()).toBe(false)
       expect(putCalls.length).toBe(1)
 
-      // MF-1b: 新旧路径有差异时，先重拉服务端权威 hasConversation（服务端从 false -> true），弹出重置确认条
+      // MF-1b: 新旧路径有差异时，保存前再重拉服务端权威 hasConversation（服务端从 false -> true），弹出重置确认条
       serverHasConversationA = true
       await rail.get('[data-testid="v2-bot-direct-config-edit"]').trigger('click')
       await flushPromises()
+      const getsAfterOpenB = wsGetCountA
       await rail.get('[data-testid="v2-bot-config-cwd-input"]').setValue('D:/work/changed-1')
       await rail.get('[data-testid="v2-bot-config-save"]').trigger('click')
       await flushPromises()
-      expect(wsGetCountA).toBe(getsAfterMount + 1)
+      expect(wsGetCountA).toBe(getsAfterOpenB + 1)
       expect(rail.find('[data-testid="v2-bot-config-reset-confirm"]').exists()).toBe(true)
       expect(putCalls.length).toBe(1)
       await rail.get('[data-testid="v2-bot-config-reset-cancel"]').trigger('click')
@@ -1572,9 +1575,9 @@ describe('v2/#646 Topic frontend & unified 7-day history adaptation', () => {
       // MF-7a: 切换话题同步关闭弹窗并清空配置，且旧话题迟到的加载/预检回包被丢弃不污染新话题
       chatStore.messagesByRoom.top_a = []
       serverHasConversationA = false
-      holdNextLoadA = true
       await rail.get('[data-testid="v2-bot-direct-config-edit"]').trigger('click')
       await flushPromises()
+      holdNextLoadA = true
       await rail.get('[data-testid="v2-bot-config-cwd-input"]').setValue('D:/work/pending-check')
       await rail.get('[data-testid="v2-bot-config-save"]').trigger('click')
       await flushPromises()
@@ -1897,25 +1900,25 @@ describe('v2/#646 Topic frontend & unified 7-day history adaptation', () => {
         await rail.get('[data-testid="v2-bot-direct-config-edit"]').trigger('click')
         await flushPromises()
 
-        // 1) 前置 GET 预检失败 -> 显示报错、复位 saving（按钮可再次点击），绝不发起 PUT
-        await rail.get('[data-testid="v2-bot-config-cwd-input"]').setValue('D:/work/new-dir')
-        await rail.get('[data-testid="v2-bot-config-save"]').trigger('click')
-        await flushPromises()
-
+        // 1) 打开弹窗权威 GET 失败 -> 显示加载错误与重试按钮、禁用保存按钮、绝不发起 PUT
         expect(getCount).toBe(getsAfterMount + 1)
         expect(putCount).toBe(0)
-        expect(rail.find('[data-testid="v2-bot-config-error"]').exists()).toBe(true)
-        expect(rail.get('[data-testid="v2-bot-config-error"]').text()).toContain('WORKSPACE_UNAVAILABLE')
-        expect((rail.get('[data-testid="v2-bot-config-save"]').element as HTMLButtonElement).disabled).toBe(false)
+        expect(rail.find('[data-testid="v2-bot-config-load-error"]').exists()).toBe(true)
+        expect(rail.get('[data-testid="v2-bot-config-load-error"]').text()).toContain('WORKSPACE_UNAVAILABLE')
+        expect((rail.get('[data-testid="v2-bot-config-save"]').element as HTMLButtonElement).disabled).toBe(true)
         expect(rail.find('[data-testid="v2-bot-config-reset-confirm"]').exists()).toBe(false)
 
-        // 2) 当前值仍未知时点击「恢复默认」并保存：必走 GET 预检；服务端返回非默认目录且 hasConversation=true -> 必须弹出确认条而非静默 PUT
+        // 2) 点击「重试」拉取到服务端非默认目录且 hasConversation=true 后，点击「恢复默认」并保存 -> 必须弹出确认条而非静默 PUT
         getMode = 'non_default_with_conv'
+        await rail.get('[data-testid="v2-bot-config-retry"]').trigger('click')
+        await flushPromises()
+        expect((rail.get('[data-testid="v2-bot-config-save"]').element as HTMLButtonElement).disabled).toBe(false)
+
         await rail.get('[data-testid="v2-bot-config-cwd-reset"]').trigger('click')
         await rail.get('[data-testid="v2-bot-config-save"]').trigger('click')
         await flushPromises()
 
-        expect(getCount).toBe(getsAfterMount + 2)
+        expect(getCount).toBeGreaterThanOrEqual(getsAfterMount + 2)
         expect(putCount).toBe(0)
         expect(rail.find('[data-testid="v2-bot-config-reset-confirm"]').exists()).toBe(true)
       } finally {

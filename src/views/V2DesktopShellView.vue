@@ -252,6 +252,8 @@ import V2RoomRightRail from '@/components/V2RoomRightRail.vue'
 import { useV2BotStore } from '@/core/stores/bot'
 import { useV2Shell, type V2ShellTab } from '@/views/useV2Shell'
 
+const profileModalOpen = ref(false)
+
 const {
   sessionStore,
   chatStore,
@@ -279,10 +281,11 @@ const {
   handleToggleMute,
   handleLogout,
   handlePasswordChanged
-} = useV2Shell()
+} = useV2Shell({
+  isBlockedByOverlay: () => profileModalOpen.value
+})
 
 const botStore = useV2BotStore()
-const profileModalOpen = ref(false)
 
 watch(
   () => sessionStore.isAuthenticated,

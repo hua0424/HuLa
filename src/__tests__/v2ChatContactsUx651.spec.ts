@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h, nextTick, ref } from 'vue'
 import {
   makeBotDetail as baseMakeBotDetail,
+  makeDeferred,
   makeHostSummary as baseMakeHostSummary,
   makePublicUser as baseMakePublicUser
 } from '@/__tests__/helpers/v2Fixtures'
@@ -11,6 +12,7 @@ import { useBotRuntimeCascade } from '@/components/useBotRuntimeCascade'
 import { provideMobileBackStack } from '@/components/useMobileBackStack'
 import { useTimedFeedback } from '@/components/useTimedFeedback'
 import V2ContactsPane from '@/components/V2ContactsPane.vue'
+import V2ContextMenu, { type V2ContextMenuSection } from '@/components/V2ContextMenu.vue'
 import V2DirectRoomSettings from '@/components/V2DirectRoomSettings.vue'
 import V2GroupBotConfigModal from '@/components/V2GroupBotConfigModal.vue'
 import V2GroupInviteModal from '@/components/V2GroupInviteModal.vue'
@@ -20,6 +22,7 @@ import V2InlineFieldRow from '@/components/V2InlineFieldRow.vue'
 import V2RoomAnnouncementCard from '@/components/V2RoomAnnouncementCard.vue'
 import V2RoomRightRail from '@/components/V2RoomRightRail.vue'
 import { resetV2CoreContextForTest } from '@/core/context'
+import { useV2BotStore } from '@/core/stores/bot'
 import { makeHostFrameworkKey, useV2BotAdminStore } from '@/core/stores/botAdmin'
 import { useV2ChatStore } from '@/core/stores/chat'
 import { useV2ContactsStore } from '@/core/stores/contacts'
@@ -30,8 +33,10 @@ import type {
   HostSummary,
   NotificationItemDto,
   RoomBotConfigItemDto,
+  RoomInviteResponseDto,
   RoomMemberDto,
   TopicSummaryDto,
+  UpdateRoomBotConfigResponseDto,
   V2RoomView
 } from '@/core/types'
 import { createPlatformContainer } from '@/platform'
@@ -1329,6 +1334,953 @@ describe('v2 #651 chat & contacts 12 UX refinements', () => {
       await flushPromises()
       expect(configOpen.value).toBe(false)
       wrapper.unmount()
+    })
+  })
+
+  describe('Group 4: PR #180 Targeted Review Regressions (7 Must-Fix Items)', () => {
+    it('R1: V2GroupInviteModal pins roomId & inviteOpSeq, resets state/submitting on room switch or close, stops queued invites, and discards stale batch writebacks', async () => {
+      const platform = createPlatformContainer({ mode: 'mock', runtimePlatform: 'tauri-windows' })
+      const sessionStore = useV2SessionStore()
+      const contactsStore = useV2ContactsStore()
+      const chatStore = useV2ChatStore()
+      const botAdminStore = useV2BotAdminStore()
+      sessionStore.bindPlatform(platform)
+      seedAuthenticatedSession(sessionStore, makeUser('usr_owner_01', 'Owner Alice'))
+
+      contactsStore.contacts = [
+        { user: makeUser('usr_inv_1', '用户一'), remark: null },
+        { user: makeUser('usr_inv_2', '用户二'), remark: null },
+        { user: makeUser('usr_inv_3', '用户三'), remark: null },
+        { user: makeUser('usr_inv_4', '用户四'), remark: null },
+        { user: makeUser('usr_inv_5', '用户五'), remark: null }
+      ]
+      botAdminStore.botsLoaded = true
+
+      const calls: Array<{ roomId: string; userId: string }> = []
+      const deferredByUser = new Map<string, ReturnType<typeof makeDeferred<RoomInviteResponseDto>>>()
+      vi.spyOn(chatStore, 'inviteMember').mockImplementation(async (roomId, targetUserId) => {
+        calls.push({ roomId, userId: targetUserId })
+        const d = makeDeferred<RoomInviteResponseDto>()
+        deferredByUser.set(targetUserId, d)
+        return await d.promise
+      })
+
+      const roomA = makeRoomView({ roomId: 'grp_a', name: '群 A', displayName: '群 A' })
+      const roomB = makeRoomView({ roomId: 'grp_b', name: '群 B', displayName: '群 B' })
+
+      const wrapper = mount(V2GroupInviteModal, {
+        props: { open: true, room: roomA, members: [], botMode: 'ALL' }
+      })
+      await flushPromises()
+
+      for (const uid of ['usr_inv_1', 'usr_inv_2', 'usr_inv_3', 'usr_inv_4', 'usr_inv_5']) {
+        await wrapper.get(`[data-testid="v2-group-invite-checkbox-${uid}"]`).trigger('change')
+      }
+      await wrapper.get('[data-testid="v2-group-invite-submit"]').trigger('click')
+      await nextTick()
+
+      // Concurrency 3: only first 3 are in-flight for grp_a
+      expect(calls).toEqual([
+        { roomId: 'grp_a', userId: 'usr_inv_1' },
+        { roomId: 'grp_a', userId: 'usr_inv_2' },
+        { roomId: 'grp_a', userId: 'usr_inv_3' }
+      ])
+      expect((wrapper.get('[data-testid="v2-group-invite-submit"]').element as HTMLButtonElement).disabled).toBe(true)
+
+      // Switch to grp_b while batch A is still in-flight
+      await wrapper.setProps({ room: roomB })
+      await nextTick()
+
+      // State & submitting reset cleanly for grp_b
+      expect(wrapper.get('[data-testid="v2-group-invite-count"]').text()).toBe('已选 0 人')
+      await wrapper.get('[data-testid="v2-group-invite-checkbox-usr_inv_1"]').trigger('change')
+      expect((wrapper.get('[data-testid="v2-group-invite-submit"]').element as HTMLButtonElement).disabled).toBe(false)
+
+      // Settle old grp_a requests (mix of reject & fulfill)
+      deferredByUser.get('usr_inv_1')!.reject(new Error('旧群 A 失败'))
+      deferredByUser.get('usr_inv_2')!.resolve({
+        status: 'JOINED',
+        roomId: 'grp_a',
+        targetUserId: 'usr_inv_2',
+        memberEpoch: '1',
+        membershipVersion: '2'
+      })
+      deferredByUser.get('usr_inv_3')!.resolve({
+        status: 'PENDING',
+        roomId: 'grp_a',
+        targetUserId: 'usr_inv_3',
+        inviteId: 'inv_3'
+      })
+      await flushPromises()
+
+      // Queued items 4 & 5 were NEVER sent to grp_a or grp_b
+      expect(calls).toHaveLength(3)
+      // Old batch never writes failures, never emits invited/close, and preserves grp_b selection
+      expect(wrapper.find('[data-testid="v2-group-invite-errors"]').exists()).toBe(false)
+      expect(wrapper.emitted('invited')).toBeUndefined()
+      expect(wrapper.emitted('close')).toBeUndefined()
+      expect(wrapper.get('[data-testid="v2-group-invite-count"]').text()).toBe('已选 1 人')
+      wrapper.unmount()
+    })
+
+    it('R2: V2GroupBotConfigModal ignores initialConfig reference churn, gates save on authoritative load with retry, and drops stale load/save replies by opSeq + (roomId, botId)', async () => {
+      const platform = createPlatformContainer({ mode: 'mock', runtimePlatform: 'tauri-windows' })
+      const sessionStore = useV2SessionStore()
+      const chatStore = useV2ChatStore()
+      const botAdminStore = useV2BotAdminStore()
+      sessionStore.bindPlatform(platform)
+      seedAuthenticatedSession(sessionStore, makeUser('usr_owner_01', 'Owner Alice'))
+
+      const host = makeHost({ hostId: 'h_dev_01' })
+      const botA = makeBot({ botId: 'bot_a', hostId: 'h_dev_01', displayName: 'Bot A' })
+      const botB = makeBot({ botId: 'bot_b', hostId: 'h_dev_01', displayName: 'Bot B' })
+      botAdminStore.hosts = [host]
+      botAdminStore.hostsLoaded = true
+      botAdminStore.bots = [botA, botB]
+      botAdminStore.botsLoaded = true
+      vi.spyOn(botAdminStore, 'loadFrameworkModels').mockResolvedValue({
+        hostId: 'h_dev_01',
+        frameworkId: 'codex',
+        models: [],
+        cached: false,
+        fetchedAt: null
+      })
+
+      const load1 = makeDeferred<RoomBotConfigItemDto[]>()
+      const load2 = makeDeferred<RoomBotConfigItemDto[]>()
+      const load3 = makeDeferred<RoomBotConfigItemDto[]>()
+      const load4 = makeDeferred<RoomBotConfigItemDto[]>()
+      const load5 = makeDeferred<RoomBotConfigItemDto[]>()
+      let loadIdx = 0
+      const loadQueue = [load1, load2, load3, load4, load5]
+      vi.spyOn(chatStore, 'loadRoomBotConfigs').mockImplementation(async () => {
+        const next = loadQueue[loadIdx]
+        loadIdx += 1
+        return next ? await next.promise : []
+      })
+
+      const slowSaveA = makeDeferred<UpdateRoomBotConfigResponseDto>()
+      vi.spyOn(chatStore, 'updateRoomBotConfig').mockImplementationOnce(async () => await slowSaveA.promise)
+
+      const wrapper = mount(V2GroupBotConfigModal, {
+        props: {
+          open: true,
+          roomId: 'room_1',
+          scopeLabel: '群 1',
+          bot: botA,
+          initialConfig: null
+        }
+      })
+      await nextTick()
+
+      // 1) Loading authoritative config disables save
+      expect(wrapper.find('[data-testid="v2-bot-config-loading"]').exists()).toBe(true)
+      expect((wrapper.get('[data-testid="v2-bot-config-save"]').element as HTMLButtonElement).disabled).toBe(true)
+
+      // 2) Load failure shows error + retry button and keeps save disabled
+      load1.reject(new Error('网络超时'))
+      await flushPromises()
+      expect(wrapper.find('[data-testid="v2-bot-config-load-error"]').text()).toContain('网络超时')
+      expect((wrapper.get('[data-testid="v2-bot-config-save"]').element as HTMLButtonElement).disabled).toBe(true)
+
+      // 3) Retry succeeds and populates authoritative config, unlocking save
+      await wrapper.get('[data-testid="v2-bot-config-retry"]').trigger('click')
+      await nextTick()
+      load2.resolve([
+        {
+          botId: 'bot_a',
+          customCwd: '/srv/auth-a',
+          frameworkId: 'codex',
+          modelId: 'gpt-5.4',
+          reasoningEffort: 'medium',
+          configGeneration: '1',
+          workspaceGeneration: '1',
+          hasConversation: false,
+          updatedAt: '2027-01-02T10:00:00.000Z'
+        }
+      ])
+      await flushPromises()
+      expect((wrapper.get('[data-testid="v2-bot-config-cwd-input"]').element as HTMLInputElement).value).toBe(
+        '/srv/auth-a'
+      )
+      expect((wrapper.get('[data-testid="v2-bot-config-save"]').element as HTMLButtonElement).disabled).toBe(false)
+
+      // 4) User edits draft; parent changing initialConfig reference does NOT reset user's draft
+      await wrapper.get('[data-testid="v2-bot-config-cwd-input"]').setValue('/srv/user-draft')
+      await wrapper.setProps({
+        initialConfig: {
+          botId: 'bot_a',
+          customCwd: '/srv/stale-prop-ref',
+          frameworkId: null,
+          modelId: null,
+          reasoningEffort: null,
+          configGeneration: '1',
+          workspaceGeneration: '1',
+          hasConversation: false,
+          updatedAt: null
+        }
+      })
+      await nextTick()
+      expect((wrapper.get('[data-testid="v2-bot-config-cwd-input"]').element as HTMLInputElement).value).toBe(
+        '/srv/user-draft'
+      )
+
+      // 5) Start save for (room_1, bot_a) -> preflight load3 resolves, slowSaveA stays in flight -> switch to botB -> slowSaveA settles stale & is ignored
+      await wrapper.get('form').trigger('submit')
+      await nextTick()
+      load3.resolve([
+        {
+          botId: 'bot_a',
+          customCwd: '/srv/auth-a',
+          frameworkId: 'codex',
+          modelId: 'gpt-5.4',
+          reasoningEffort: 'medium',
+          configGeneration: '1',
+          workspaceGeneration: '1',
+          hasConversation: false,
+          updatedAt: null
+        }
+      ])
+      await flushPromises()
+
+      // Switch to botB while slowSaveA is still pending
+      await wrapper.setProps({ bot: botB })
+      await nextTick()
+      load4.resolve([
+        {
+          botId: 'bot_b',
+          customCwd: '/srv/auth-b',
+          frameworkId: null,
+          modelId: null,
+          reasoningEffort: null,
+          configGeneration: '1',
+          workspaceGeneration: '1',
+          hasConversation: false,
+          updatedAt: null
+        }
+      ])
+      await flushPromises()
+      expect((wrapper.get('[data-testid="v2-bot-config-cwd-input"]').element as HTMLInputElement).value).toBe(
+        '/srv/auth-b'
+      )
+
+      slowSaveA.resolve({
+        roomId: 'room_1',
+        botId: 'bot_a',
+        customCwd: '/srv/user-draft',
+        frameworkId: 'codex',
+        modelId: 'gpt-5.4',
+        reasoningEffort: 'medium',
+        configGeneration: '2',
+        workspaceGeneration: '2',
+        updatedAt: null
+      })
+      await flushPromises()
+      expect(wrapper.emitted('saved')).toBeUndefined()
+      expect(wrapper.emitted('close')).toBeUndefined()
+      expect((wrapper.get('[data-testid="v2-bot-config-cwd-input"]').element as HTMLInputElement).value).toBe(
+        '/srv/auth-b'
+      )
+
+      // 6) Stale load reply from a previous scope (room_2) resolves AFTER switching back to room_1 -> must NOT clobber current draft
+      await wrapper.setProps({ roomId: 'room_2' })
+      await nextTick()
+      // load5 is now in-flight for (room_2, bot_b); immediately switch back to (room_1, bot_b) where default mock resolves []
+      await wrapper.setProps({ roomId: 'room_1' })
+      await flushPromises()
+      await wrapper.get('[data-testid="v2-bot-config-cwd-input"]').setValue('/srv/keep-my-draft')
+      load5.resolve([
+        {
+          botId: 'bot_b',
+          customCwd: '/srv/stale-room2-reply',
+          frameworkId: 'claude-code',
+          modelId: null,
+          reasoningEffort: null,
+          configGeneration: '9',
+          workspaceGeneration: '9',
+          hasConversation: true,
+          updatedAt: null
+        }
+      ])
+      await flushPromises()
+      expect((wrapper.get('[data-testid="v2-bot-config-cwd-input"]').element as HTMLInputElement).value).toBe(
+        '/srv/keep-my-draft'
+      )
+      wrapper.unmount()
+    })
+
+    it('R3: useBotRuntimeCascade isolates fallbackModelId across frameworks and deduplicates concurrent non-refresh model loads per key', async () => {
+      const platform = createPlatformContainer({ mode: 'mock', runtimePlatform: 'tauri-windows' })
+      const sessionStore = useV2SessionStore()
+      const botAdminStore = useV2BotAdminStore()
+      sessionStore.bindPlatform(platform)
+      seedAuthenticatedSession(sessionStore, makeUser('usr_owner_01', 'Owner Alice'))
+
+      const host = makeHost({ hostId: 'h_iso_01' })
+      botAdminStore.hosts = [host]
+      botAdminStore.hostsLoaded = true
+
+      const codexDeferred = makeDeferred<{
+        hostId: string
+        frameworkId: string
+        models: Array<{ id: string; label: string; provider?: string; effortLevels?: string[]; defaultEffort?: string }>
+        cached: boolean
+        fetchedAt: string | null
+      }>()
+      const loadSpy = vi.spyOn(botAdminStore, 'loadFrameworkModels').mockImplementation(async (hostId, frameworkId) => {
+        if (frameworkId === 'codex') {
+          const entry = await codexDeferred.promise
+          botAdminStore.modelsCacheByHostFramework[makeHostFrameworkKey(hostId, frameworkId)] = entry
+          return entry
+        }
+        const entry = {
+          hostId,
+          frameworkId,
+          models: [
+            {
+              id: 'claude-sonnet-4-6',
+              label: 'Claude Sonnet 4.6',
+              provider: 'Anthropic',
+              effortLevels: ['minimal', 'max']
+            }
+          ],
+          cached: false,
+          fetchedAt: null
+        }
+        botAdminStore.modelsCacheByHostFramework[makeHostFrameworkKey(hostId, frameworkId)] = entry
+        return entry
+      })
+
+      const fw = ref('')
+      const model = ref('')
+      const effort = ref('')
+      let cascade!: ReturnType<typeof useBotRuntimeCascade>
+
+      const Host = defineComponent({
+        setup() {
+          cascade = useBotRuntimeCascade({
+            hostId: () => 'h_iso_01',
+            frameworkId: fw,
+            modelId: model,
+            reasoningEffort: effort,
+            fallbackFrameworkId: () => 'codex',
+            fallbackModelId: () => 'gpt-5.4'
+          })
+          return () => h('div')
+        }
+      })
+
+      const wrapper = mount(Host)
+
+      // Concurrent non-refresh calls share exact in-flight Promise (1 call total)
+      const p1 = cascade.ensureModelsLoaded(false)
+      const p2 = cascade.ensureModelsLoaded(false)
+      expect(p1).toBe(p2)
+      expect(loadSpy).toHaveBeenCalledTimes(1)
+
+      codexDeferred.resolve({
+        hostId: 'h_iso_01',
+        frameworkId: 'codex',
+        models: [
+          {
+            id: 'gpt-5.4',
+            label: 'GPT-5.4',
+            provider: 'OpenAI',
+            effortLevels: ['low', 'medium', 'high'],
+            defaultEffort: 'medium'
+          }
+        ],
+        cached: false,
+        fetchedAt: null
+      })
+      await flushPromises()
+
+      // Own framework empty -> inherits fallbackModelId ('gpt-5.4') effort levels
+      expect(cascade.effectiveModelId.value).toBe('gpt-5.4')
+      expect(cascade.availableEffortLevels.value).toEqual(['low', 'medium', 'high'])
+
+      // Override framework to claude-code with empty model -> MUST NOT inherit gpt-5.4 across frameworks
+      cascade.handleFrameworkChange('claude-code')
+      await flushPromises()
+      expect(cascade.effectiveModelId.value).toBe('')
+      expect(cascade.availableEffortLevels.value).toEqual([])
+
+      // Explicitly selecting claude model restores claude effort levels
+      cascade.handleModelChange('claude-sonnet-4-6')
+      expect(cascade.availableEffortLevels.value).toEqual(['minimal', 'max'])
+      wrapper.unmount()
+    })
+
+    it('R4: contactsStore.decideFriendRequest increments pendingContactRequestsGen so stale in-flight refresh cannot restore removed item or leave loading stuck', async () => {
+      const platform = createPlatformContainer({ mode: 'mock', runtimePlatform: 'tauri-windows' })
+      const sessionStore = useV2SessionStore()
+      const contactsStore = useV2ContactsStore()
+      sessionStore.bindPlatform(platform)
+      seedAuthenticatedSession(sessionStore, makeUser('usr_owner_01', 'Owner Alice'))
+
+      contactsStore.pendingContactRequests = [
+        makeNotification({
+          notificationId: 'ntf_race_1',
+          subjectId: 'req_race_1',
+          kind: 'CONTACT_REQUEST',
+          status: 'PENDING',
+          actorId: 'usr_req_1'
+        }),
+        makeNotification({
+          notificationId: 'ntf_race_2',
+          subjectId: 'req_race_2',
+          kind: 'CONTACT_REQUEST',
+          status: 'PENDING',
+          actorId: 'usr_req_2'
+        })
+      ]
+
+      const staleRefreshDeferred = makeDeferred<{
+        status: number
+        requestId: string
+        headers: Record<string, string>
+        data: { items: NotificationItemDto[]; nextCursor: null }
+      }>()
+      let pendingQueryCount = 0
+
+      vi.spyOn(platform.http, 'request').mockImplementation(async (req) => {
+        if (req.path.includes('/notifications') && req.query?.kind === 'CONTACT_REQUEST') {
+          pendingQueryCount += 1
+          if (pendingQueryCount === 1) {
+            return await staleRefreshDeferred.promise
+          }
+          // Follow-up refresh returns post-decision list
+          return {
+            status: 200,
+            requestId: 'req_fresh_pending',
+            headers: {},
+            data: {
+              items: [
+                makeNotification({
+                  notificationId: 'ntf_race_2',
+                  subjectId: 'req_race_2',
+                  kind: 'CONTACT_REQUEST',
+                  status: 'PENDING',
+                  actorId: 'usr_req_2'
+                })
+              ],
+              nextCursor: null
+            }
+          }
+        }
+        if (req.path.includes('/contact-requests/')) {
+          return {
+            status: 200,
+            requestId: 'req_decide',
+            headers: {},
+            data: { contactRequest: { status: 'ACCEPTED', targetUserId: 'usr_owner_01' } }
+          }
+        }
+        if (req.path.includes('/contacts')) {
+          // Simulate syncContacts failure before final refreshPendingContactRequests to verify loading is never stuck
+          throw new Error('contacts sync transient failure')
+        }
+        return { status: 200, requestId: 'req_ok', headers: {}, data: { items: [], nextCursor: null } }
+      })
+
+      // 1) Start gen 1 refresh (in-flight -> loadingPendingContactRequests = true)
+      const staleRefreshPromise = contactsStore.refreshPendingContactRequests()
+      expect(contactsStore.loadingPendingContactRequests).toBe(true)
+
+      // 2) Decide req_race_1 while gen 1 is in flight (syncContacts fails mid-way)
+      await expect(contactsStore.decideFriendRequest('req_race_1', 'accept')).rejects.toThrow(
+        'contacts sync transient failure'
+      )
+      // Optimistic removal applied AND loadingPendingContactRequests cleanly reset to false
+      expect(contactsStore.pendingContactRequests.map((n) => n.subjectId)).toEqual(['req_race_2'])
+      expect(contactsStore.loadingPendingContactRequests).toBe(false)
+
+      // 3) Stale gen 1 resolves with old list still containing req_race_1 -> MUST be ignored!
+      staleRefreshDeferred.resolve({
+        status: 200,
+        requestId: 'req_stale',
+        headers: {},
+        data: {
+          items: [
+            makeNotification({
+              notificationId: 'ntf_race_1',
+              subjectId: 'req_race_1',
+              kind: 'CONTACT_REQUEST',
+              status: 'PENDING',
+              actorId: 'usr_req_1'
+            }),
+            makeNotification({
+              notificationId: 'ntf_race_2',
+              subjectId: 'req_race_2',
+              kind: 'CONTACT_REQUEST',
+              status: 'PENDING',
+              actorId: 'usr_req_2'
+            })
+          ],
+          nextCursor: null
+        }
+      })
+      await staleRefreshPromise
+      await flushPromises()
+
+      expect(contactsStore.pendingContactRequests.map((n) => n.subjectId)).toEqual(['req_race_2'])
+      expect(contactsStore.loadingPendingContactRequests).toBe(false)
+    })
+
+    it('R5: useV2Shell gates auto markRoomRead on activeTab=chat, non-overlay desktop, and active mobile room while keeping calibrateActiveRoomTasks intact', async () => {
+      const platform = createPlatformContainer({ mode: 'mock', runtimePlatform: 'tauri-windows' })
+      const sessionStore = useV2SessionStore()
+      const chatStore = useV2ChatStore()
+      const botStore = useV2BotStore()
+      sessionStore.bindPlatform(platform)
+      seedAuthenticatedSession(sessionStore, makeUser('usr_owner_01', 'Owner Alice'))
+
+      const readPaths: string[] = []
+      vi.spyOn(platform.http, 'request').mockImplementation(async (req) => {
+        if (req.path.endsWith('/read-position') && req.method === 'PUT') {
+          readPaths.push(req.path)
+          return { status: 200, requestId: 'req_rp', headers: {}, data: { roomId: 'grp_ux_651', readSeq: '15' } }
+        }
+        if (req.path.startsWith('/api/v2/rooms') && req.method === 'GET') {
+          return {
+            status: 200,
+            requestId: 'req_rooms',
+            headers: {},
+            data: {
+              items: [
+                {
+                  roomId: 'grp_ux_651',
+                  roomType: 'GROUP',
+                  name: '群',
+                  avatarUrl: null,
+                  announcement: null,
+                  allMuted: false,
+                  peerUserId: null,
+                  ownerId: 'usr_owner_01',
+                  memberEpoch: '1',
+                  membershipVersion: '1',
+                  pinned: false,
+                  muted: false,
+                  roomLastSeq: '15',
+                  unreadCount: 3,
+                  previewMessage: null,
+                  updatedAt: '2027-01-02T10:00:00.000Z',
+                  readSeq: '12'
+                }
+              ],
+              nextCursor: null
+            }
+          }
+        }
+        if (req.path.includes('/messages')) {
+          return { status: 200, requestId: 'req_msgs', headers: {}, data: { items: [], hasMore: false } }
+        }
+        if (req.path.includes('/topics')) {
+          return { status: 200, requestId: 'req_topics', headers: {}, data: { items: [] } }
+        }
+        return { status: 200, requestId: 'req_ok', headers: {}, data: {} }
+      })
+
+      const markReadSpy = vi.spyOn(chatStore, 'markRoomRead')
+      const calibrateSpy = vi.spyOn(botStore, 'calibrateActiveRoomTasks').mockResolvedValue()
+
+      chatStore.roomsById.grp_ux_651 = {
+        roomId: 'grp_ux_651',
+        roomType: 'GROUP',
+        name: '群',
+        avatarUrl: null,
+        announcement: null,
+        allMuted: false,
+        peerUserId: null,
+        ownerId: 'usr_owner_01',
+        memberEpoch: '1',
+        membershipVersion: '1',
+        pinned: false,
+        muted: false,
+        roomLastSeq: '15',
+        serverUnreadCount: 3,
+        previewJson: null,
+        updatedAt: '2027-01-02T10:00:00.000Z'
+      }
+      chatStore.activeParentRoomId = 'grp_ux_651'
+      chatStore.activeRoomId = 'grp_ux_651'
+
+      const overlayOpen = ref(false)
+      let shell!: ReturnType<typeof useV2Shell>
+      const ShellHost = defineComponent({
+        setup() {
+          shell = useV2Shell({ isBlockedByOverlay: () => overlayOpen.value })
+          return () => h('div')
+        }
+      })
+      const wrapper = mount(ShellHost)
+      Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
+
+      // 1) Desktop on non-chat tab (contacts / notifications / bot / profile) -> skips markRoomRead on BOTH foreground & reconnect, keeps calibrateActiveRoomTasks
+      for (const tab of ['contacts', 'notifications', 'bot', 'profile'] as const) {
+        markReadSpy.mockClear()
+        calibrateSpy.mockClear()
+        readPaths.length = 0
+        shell.activeTab.value = tab
+
+        document.dispatchEvent(new Event('visibilitychange'))
+        await flushPromises()
+        expect(calibrateSpy).toHaveBeenCalledTimes(1)
+        expect(markReadSpy).not.toHaveBeenCalled()
+
+        await chatStore.resyncAfterReconnect(sessionStore.sessionEpoch)
+        await flushPromises()
+        expect(readPaths).toEqual([])
+      }
+
+      // 2) Desktop settings modal overlay open while activeTab === 'chat' -> skips markRoomRead, keeps calibrateActiveRoomTasks
+      shell.activeTab.value = 'chat'
+      overlayOpen.value = true
+      markReadSpy.mockClear()
+      calibrateSpy.mockClear()
+      readPaths.length = 0
+      document.dispatchEvent(new Event('visibilitychange'))
+      await flushPromises()
+      expect(calibrateSpy).toHaveBeenCalledTimes(1)
+      expect(markReadSpy).not.toHaveBeenCalled()
+      await chatStore.resyncAfterReconnect(sessionStore.sessionEpoch)
+      await flushPromises()
+      expect(readPaths).toEqual([])
+
+      // 3) Mobile room list page (activeTab === 'chat', activeRoomId === null) -> skips markRoomRead
+      overlayOpen.value = false
+      chatStore.clearActiveSelection()
+      markReadSpy.mockClear()
+      readPaths.length = 0
+      document.dispatchEvent(new Event('visibilitychange'))
+      await flushPromises()
+      expect(markReadSpy).not.toHaveBeenCalled()
+      await chatStore.resyncAfterReconnect(sessionStore.sessionEpoch)
+      await flushPromises()
+      expect(readPaths).toEqual([])
+
+      // 4) Back in concrete joined room on chat tab -> marks read on BOTH foreground & reconnect
+      chatStore.activeParentRoomId = 'grp_ux_651'
+      chatStore.activeRoomId = 'grp_ux_651'
+      markReadSpy.mockClear()
+      readPaths.length = 0
+      await chatStore.resyncAfterReconnect(sessionStore.sessionEpoch)
+      await flushPromises()
+      expect(readPaths).toEqual(['/api/v2/rooms/grp_ux_651/read-position'])
+
+      markReadSpy.mockClear()
+      document.dispatchEvent(new Event('visibilitychange'))
+      await flushPromises()
+      expect(markReadSpy).toHaveBeenCalledWith('grp_ux_651')
+      wrapper.unmount()
+    })
+
+    it('R6: V2ContextMenu auto-focuses first enabled item, supports full submenu keyboard navigation, and restores focus to trigger even when parent clears returnFocusEl synchronously on close', async () => {
+      const open = ref(false)
+      const returnEl = ref<HTMLElement | null>(null)
+      const selectedEvents: Array<[string, string | undefined]> = []
+
+      const sections: V2ContextMenuSection[] = [
+        {
+          id: 'main',
+          items: [
+            { id: 'disabled-first', label: '禁用项', disabled: true, testId: 'cm-disabled' },
+            { id: 'copy', label: '复制 ID', testId: 'cm-copy' },
+            {
+              id: 'mute',
+              label: '禁言',
+              testId: 'cm-mute',
+              submenuTestId: 'cm-mute-sub',
+              children: [
+                { id: '10m', label: '10 分钟', testId: 'cm-mute-10m' },
+                { id: '1h', label: '1 小时', testId: 'cm-mute-1h' }
+              ]
+            }
+          ]
+        }
+      ]
+
+      const Host = defineComponent({
+        setup() {
+          const triggerRef = ref<HTMLButtonElement | null>(null)
+          return () =>
+            h('div', [
+              h(
+                'button',
+                {
+                  ref: triggerRef,
+                  type: 'button',
+                  'data-testid': 'cm-trigger',
+                  onClick: () => {
+                    returnEl.value = triggerRef.value
+                    open.value = true
+                  }
+                },
+                '触发按钮'
+              ),
+              h(V2ContextMenu, {
+                open: open.value,
+                x: 80,
+                y: 80,
+                sections,
+                returnFocusEl: returnEl.value,
+                onClose: () => {
+                  // Parent synchronously nulls returnFocusEl & closes menu (exact real-world pattern)
+                  open.value = false
+                  returnEl.value = null
+                },
+                onSelect: (id: string, subId?: string) => {
+                  selectedEvents.push([id, subId])
+                  open.value = false
+                  returnEl.value = null
+                }
+              })
+            ])
+        }
+      })
+
+      const wrapper = mount(Host, { attachTo: document.body })
+      const triggerEl = wrapper.get('[data-testid="cm-trigger"]').element as HTMLButtonElement
+
+      // Open menu -> auto-focuses first enabled item ('copy', skipping disabled first item)
+      await wrapper.get('[data-testid="cm-trigger"]').trigger('click')
+      await nextTick()
+      await nextTick()
+      expect(document.activeElement).toBe(wrapper.get('[data-testid="cm-copy"]').element)
+
+      // ArrowDown moves to 'mute', ArrowRight opens submenu & focuses first submenu item ('10m')
+      await wrapper.get('[data-testid="v2-context-menu"]').trigger('keydown', { key: 'ArrowDown' })
+      expect(document.activeElement).toBe(wrapper.get('[data-testid="cm-mute"]').element)
+
+      await wrapper.get('[data-testid="v2-context-menu"]').trigger('keydown', { key: 'ArrowRight' })
+      await nextTick()
+      expect(wrapper.find('[data-testid="cm-mute-sub"]').exists()).toBe(true)
+      expect(document.activeElement).toBe(wrapper.get('[data-testid="cm-mute-10m"]').element)
+
+      // ArrowDown / ArrowUp navigate inside submenu
+      await wrapper.get('[data-testid="v2-context-menu"]').trigger('keydown', { key: 'ArrowDown' })
+      expect(document.activeElement).toBe(wrapper.get('[data-testid="cm-mute-1h"]').element)
+      await wrapper.get('[data-testid="v2-context-menu"]').trigger('keydown', { key: 'ArrowUp' })
+      expect(document.activeElement).toBe(wrapper.get('[data-testid="cm-mute-10m"]').element)
+
+      // ArrowLeft closes submenu & returns focus to parent item ('mute')
+      await wrapper.get('[data-testid="v2-context-menu"]').trigger('keydown', { key: 'ArrowLeft' })
+      await nextTick()
+      expect(wrapper.find('[data-testid="cm-mute-sub"]').exists()).toBe(false)
+      expect(document.activeElement).toBe(wrapper.get('[data-testid="cm-mute"]').element)
+
+      // Enter on parent item also opens submenu & focuses first submenu item; Esc closes menu & restores focus to trigger!
+      await wrapper.get('[data-testid="v2-context-menu"]').trigger('keydown', { key: 'Enter' })
+      await nextTick()
+      expect(document.activeElement).toBe(wrapper.get('[data-testid="cm-mute-10m"]').element)
+
+      await wrapper.get('[data-testid="v2-context-menu"]').trigger('keydown', { key: 'Escape' })
+      await nextTick()
+      await nextTick()
+      expect(open.value).toBe(false)
+      expect(document.activeElement).toBe(triggerEl)
+
+      // Re-open, navigate to submenu and press Enter to select subitem
+      await wrapper.get('[data-testid="cm-trigger"]').trigger('click')
+      await nextTick()
+      await nextTick()
+      await wrapper.get('[data-testid="v2-context-menu"]').trigger('keydown', { key: 'ArrowDown' })
+      await wrapper.get('[data-testid="v2-context-menu"]').trigger('keydown', { key: 'ArrowRight' })
+      await nextTick()
+      await wrapper.get('[data-testid="v2-context-menu"]').trigger('keydown', { key: 'Enter' })
+      expect(selectedEvents).toEqual([['mute', '10m']])
+      wrapper.unmount()
+    })
+
+    it('R7: resets drafts/edit/modals/busy/errors and drops stale opSeq replies on room/topic/peer/sessionEpoch switch across all 5 components', async () => {
+      const platform = createPlatformContainer({ mode: 'mock', runtimePlatform: 'tauri-windows' })
+      const sessionStore = useV2SessionStore()
+      const chatStore = useV2ChatStore()
+      const contactsStore = useV2ContactsStore()
+      const botAdminStore = useV2BotAdminStore()
+      sessionStore.bindPlatform(platform)
+      seedAuthenticatedSession(sessionStore, makeUser('usr_owner_01', 'Owner Alice'))
+
+      const botA = makeBot({ botId: 'bot_a', hostId: 'h_dev_01', displayName: 'Bot A' })
+      const botB = makeBot({ botId: 'bot_b', hostId: 'h_dev_01', displayName: 'Bot B' })
+      botAdminStore.hosts = [makeHost({ hostId: 'h_dev_01' })]
+      botAdminStore.hostsLoaded = true
+      botAdminStore.bots = [botA, botB]
+      botAdminStore.botsLoaded = true
+
+      // (a) V2RoomAnnouncementCard + V2RoomRightRail: announcement save in-flight on grp_a -> switch to grp_b -> scopeKey resets edit & stale reply ignored
+      const roomA = makeRoomView({ roomId: 'grp_a', name: '群 A', displayName: '群 A', announcement: '公告 A' })
+      const roomB = makeRoomView({ roomId: 'grp_b', name: '群 B', displayName: '群 B', announcement: '公告 B' })
+      const ownerMember: RoomMemberDto = {
+        userId: 'usr_owner_01',
+        role: 'OWNER',
+        memberEpoch: '1',
+        nicknameInRoom: null,
+        speakMutedUntil: null,
+        user: makeUser('usr_owner_01', 'Owner Alice')
+      }
+      const botAMember: RoomMemberDto = {
+        userId: 'bot_a',
+        role: 'BOT',
+        memberEpoch: '1',
+        nicknameInRoom: null,
+        speakMutedUntil: null,
+        user: makeUser('bot_a', 'Bot A')
+      }
+      chatStore.membersByRoom.grp_a = [ownerMember, botAMember]
+      chatStore.membersByRoom.grp_b = [ownerMember]
+      vi.spyOn(chatStore, 'loadTopics').mockResolvedValue([])
+      vi.spyOn(chatStore, 'loadRoomMembers').mockResolvedValue([])
+      vi.spyOn(chatStore, 'loadRoomBotConfigs').mockResolvedValue([])
+
+      const annDeferred = makeDeferred<{
+        roomId: string
+        name: string
+        avatarUrl: string | null
+        announcement: string | null
+        allMuted: boolean
+        membershipVersion: string
+      }>()
+      vi.spyOn(chatStore, 'updateRoomAnnouncement').mockImplementationOnce(async () => await annDeferred.promise)
+
+      const rail = mount(V2RoomRightRail, {
+        props: { parentRoom: roomA, activeTopic: null, desktopLayout: true }
+      })
+      await rail.get('[data-testid="v2-group-announcement-edit"]').trigger('click')
+      await rail.get('[data-testid="v2-group-announcement-input"]').setValue('新公告 A')
+      await rail.get('[data-testid="v2-group-announcement-save"]').trigger('click')
+      await nextTick()
+
+      // Switch to roomB -> scopeKey immediately closes edit & resets saving/error
+      await rail.setProps({ parentRoom: roomB })
+      await nextTick()
+      expect(rail.find('[data-testid="v2-group-announcement-input"]').exists()).toBe(false)
+      expect(rail.get('[data-testid="v2-group-announcement-content"]').text()).toBe('公告 B')
+
+      // Stale roomA announcement rejection must NOT surface error or toast in roomB
+      annDeferred.reject(new Error('群 A 公告保存失败'))
+      await flushPromises()
+      expect(rail.find('[data-testid="v2-group-announcement-error"]').exists()).toBe(false)
+      expect(rail.find('[data-testid="v2-settings-feedback"]').exists()).toBe(false)
+      rail.unmount()
+
+      // (b) V2GroupRoomSettings: slow group name save on grp_a -> switch to grp_b -> resets edit & ignores stale error
+      const groupNameDeferred = makeDeferred<{
+        roomId: string
+        name: string
+        avatarUrl: string | null
+        announcement: string | null
+        allMuted: boolean
+        membershipVersion: string
+      }>()
+      vi.spyOn(chatStore, 'updateGroupInfo').mockImplementationOnce(async () => await groupNameDeferred.promise)
+
+      const groupSettings = mount(V2GroupRoomSettings, {
+        props: { room: roomA, desktopLayout: true }
+      })
+      await groupSettings.get('[data-testid="v2-group-name-edit-trigger"]').trigger('click')
+      await groupSettings.get('[data-testid="v2-group-name-input"]').setValue('改名群 A')
+      await groupSettings.get('[data-testid="v2-group-name-save"]').trigger('click')
+      await nextTick()
+
+      await groupSettings.setProps({ room: roomB })
+      await nextTick()
+      expect(groupSettings.find('[data-testid="v2-group-name-input"]').exists()).toBe(false)
+      expect(groupSettings.get('[data-testid="v2-group-settings-name"]').text()).toBe('群 B')
+
+      groupNameDeferred.reject(new Error('旧群 A 改名失败'))
+      await flushPromises()
+      expect(groupSettings.find('[data-testid="v2-group-name-error"]').exists()).toBe(false)
+      expect(groupSettings.emitted('feedback')).toBeUndefined()
+      groupSettings.unmount()
+
+      // (c) V2GroupMemberList: slow Bot nickname save on grp_a -> sessionEpoch switch resets dialog/busy & drops stale reply
+      const botNickDeferred = makeDeferred<{ roomId: string; userId: string; nicknameInRoom: string | null }>()
+      vi.spyOn(chatStore, 'updateGroupBotNickname').mockImplementationOnce(async () => await botNickDeferred.promise)
+
+      const memberList = mount(V2GroupMemberList, {
+        props: { roomId: 'grp_a', myRole: 'OWNER', currentUserId: 'usr_owner_01', desktopLayout: true }
+      })
+      await memberList.get('[data-testid="v2-group-member-bot_a"]').trigger('contextmenu')
+      await nextTick()
+      await memberList.get('[data-testid="v2-group-member-edit-bot-nickname-bot_a"]').trigger('click')
+      await nextTick()
+      await memberList.get('[data-testid="v2-bot-nickname-input"]').setValue('慢昵称')
+      await memberList.get('[data-testid="v2-bot-nickname-save"]').trigger('click')
+      await nextTick()
+
+      // Bump sessionEpoch (account switch) -> dialog closes & resets busy
+      sessionStore.sessionEpoch += 1
+      await nextTick()
+      expect(memberList.find('[data-testid="v2-bot-nickname-dialog"]').exists()).toBe(false)
+
+      botNickDeferred.resolve({ roomId: 'grp_a', userId: 'bot_a', nicknameInRoom: '慢昵称' })
+      await flushPromises()
+      expect(memberList.emitted('feedback')).toBeUndefined()
+      memberList.unmount()
+
+      // (d) V2DirectRoomSettings: slow remark & global Bot save on dm_bot_a -> switch to dm_bot_b -> resets & drops stale replies
+      const remarkDeferred = makeDeferred<{ peerUserId: string; remark: string }>()
+      vi.spyOn(contactsStore, 'updateRemark').mockImplementationOnce(async () => await remarkDeferred.promise)
+      const globalBotDeferred = makeDeferred<BotDetail>()
+      vi.spyOn(botAdminStore, 'updateBot').mockImplementationOnce(async () => await globalBotDeferred.promise)
+      const codexEntry = {
+        hostId: 'h_dev_01',
+        frameworkId: 'codex',
+        models: [{ id: 'gpt-5.4', label: 'GPT-5.4', effortLevels: ['low', 'medium', 'high'] }],
+        cached: false,
+        fetchedAt: null
+      }
+      botAdminStore.modelsCacheByHostFramework[makeHostFrameworkKey('h_dev_01', 'codex')] = codexEntry
+      vi.spyOn(botAdminStore, 'loadFrameworkModels').mockResolvedValue(codexEntry)
+
+      const dmA = makeRoomView({
+        roomId: 'dm_a',
+        roomType: 'DIRECT',
+        peerUserId: 'bot_a',
+        peerUser: makeUser('bot_a', 'Bot A'),
+        displayName: 'Bot A',
+        remark: '备注 A'
+      })
+      const dmB = makeRoomView({
+        roomId: 'dm_b',
+        roomType: 'DIRECT',
+        peerUserId: 'bot_b',
+        peerUser: makeUser('bot_b', 'Bot B'),
+        displayName: 'Bot B',
+        remark: '备注 B'
+      })
+
+      const directSettings = mount(V2DirectRoomSettings, {
+        props: { room: dmA, activeTopic: null, desktopLayout: true }
+      })
+      await flushPromises()
+
+      // Start slow remark save & slow global Bot save on dmA
+      await directSettings.get('[data-testid="v2-direct-remark-edit"]').trigger('click')
+      await directSettings.get('[data-testid="v2-direct-remark-input"]').setValue('新备注 A')
+      await directSettings.get('[data-testid="v2-direct-remark-save"]').trigger('click')
+
+      await directSettings.get('[data-testid="v2-bot-direct-config-edit"]').trigger('click')
+      await flushPromises()
+      await directSettings.get('[data-testid="v2-bot-direct-effort-select"]').setValue('high')
+      await directSettings.get('[data-testid="v2-bot-direct-global-form"]').trigger('submit')
+      await nextTick()
+
+      // Switch to dmB -> closes both edit forms & resets busy/errors
+      await directSettings.setProps({ room: dmB })
+      await nextTick()
+      expect(directSettings.find('[data-testid="v2-direct-remark-input"]').exists()).toBe(false)
+      expect(directSettings.find('[data-testid="v2-bot-direct-global-form"]').exists()).toBe(false)
+
+      // Settle old dmA requests -> completely ignored, no feedback or error in dmB
+      remarkDeferred.reject(new Error('旧备注保存失败'))
+      globalBotDeferred.reject(new Error('旧全局保存失败'))
+      await flushPromises()
+      expect(directSettings.find('[data-testid="v2-direct-remark-error"]').exists()).toBe(false)
+      expect(directSettings.find('[data-testid="v2-bot-direct-global-error"]').exists()).toBe(false)
+      expect(directSettings.emitted('feedback')).toBeUndefined()
+      directSettings.unmount()
     })
   })
 })

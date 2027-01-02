@@ -98,6 +98,7 @@
         <V2RoomAnnouncementCard
           v-if="!activeTopic"
           ref="announcementCardRef"
+          :scope-key="`room:${parentRoom.roomId}:${sessionStore.sessionEpoch}`"
           title="群公告"
           :announcement="parentRoom.announcement ?? null"
           :can-edit="groupPerms.canEditGroupInfo"
@@ -109,6 +110,7 @@
         <V2RoomAnnouncementCard
           v-else-if="activeTopic.joined"
           ref="announcementCardRef"
+          :scope-key="`topic:${activeTopic.topicId}:${sessionStore.sessionEpoch}`"
           title="话题公告"
           :announcement="activeTopic.announcement ?? null"
           :can-edit="canManageTopic(activeTopic)"
@@ -871,6 +873,13 @@ const { feedback, feedbackKind, showFeedback, clearFeedback } = useTimedFeedback
 const announcementCardRef = ref<InstanceType<typeof V2RoomAnnouncementCard> | null>(null)
 const savingAnnouncement = ref(false)
 const announcementError = ref<string | null>(null)
+let announcementSaveOpSeq = 0
+let railScopeGen = 0
+let renameOpSeq = 0
+let topicConfirmOpSeq = 0
+let groupConfirmOpSeq = 0
+let topicMemberOpSeq = 0
+let isUnmounted = false
 
 // 新建/右键菜单/移动动作表/重命名/删除退出确认状态
 const createModalOpen = ref(false)
@@ -972,37 +981,64 @@ const handleFeedback = (payload: { message: string; kind?: 'info' | 'error' } | 
 
 const handleSaveGroupAnnouncement = async (nextAnnouncement: string | null) => {
   if (savingAnnouncement.value) return
+  const targetRoomId = props.parentRoom.roomId
+  const capturedScope = railScopeGen
+  const opSeq = ++announcementSaveOpSeq
   savingAnnouncement.value = true
   announcementError.value = null
+  const isCurrent = () =>
+    !isUnmounted &&
+    capturedScope === railScopeGen &&
+    opSeq === announcementSaveOpSeq &&
+    props.parentRoom.roomId === targetRoomId &&
+    !props.activeTopic
   try {
-    await chatStore.updateRoomAnnouncement(props.parentRoom.roomId, nextAnnouncement)
+    await chatStore.updateRoomAnnouncement(targetRoomId, nextAnnouncement)
+    if (!isCurrent()) return
     announcementCardRef.value?.closeEdit()
     showFeedback({
       message: nextAnnouncement ? '群公告已更新' : '群公告已清空',
       kind: 'info'
     })
   } catch (error) {
+    if (!isCurrent()) return
     announcementError.value = formatRoomSettingsError(error)
   } finally {
-    savingAnnouncement.value = false
+    if (isCurrent()) {
+      savingAnnouncement.value = false
+    }
   }
 }
 
 const handleSaveTopicAnnouncement = async (nextAnnouncement: string | null) => {
   if (!props.activeTopic || savingAnnouncement.value) return
+  const targetRoomId = props.parentRoom.roomId
+  const targetTopicId = props.activeTopic.topicId
+  const capturedScope = railScopeGen
+  const opSeq = ++announcementSaveOpSeq
   savingAnnouncement.value = true
   announcementError.value = null
+  const isCurrent = () =>
+    !isUnmounted &&
+    capturedScope === railScopeGen &&
+    opSeq === announcementSaveOpSeq &&
+    props.parentRoom.roomId === targetRoomId &&
+    props.activeTopic?.topicId === targetTopicId
   try {
-    await chatStore.updateTopicAnnouncement(props.activeTopic.topicId, nextAnnouncement)
+    await chatStore.updateTopicAnnouncement(targetTopicId, nextAnnouncement)
+    if (!isCurrent()) return
     announcementCardRef.value?.closeEdit()
     showFeedback({
       message: nextAnnouncement ? '话题公告已更新' : '话题公告已清空',
       kind: 'info'
     })
   } catch (error) {
+    if (!isCurrent()) return
     announcementError.value = formatTopicError(error)
   } finally {
-    savingAnnouncement.value = false
+    if (isCurrent()) {
+      savingAnnouncement.value = false
+    }
   }
 }
 
@@ -1085,16 +1121,29 @@ const submitRenameTopic = async () => {
   const target = renamingTopic.value
   const trimmed = renameInput.value.trim()
   if (!target || !trimmed || renameBusy.value) return
+  const targetParentId = props.parentRoom.roomId
+  const targetTopicId = target.topicId
+  const capturedScope = railScopeGen
+  const opSeq = ++renameOpSeq
   renameBusy.value = true
   renameError.value = null
+  const isCurrent = () =>
+    !isUnmounted &&
+    capturedScope === railScopeGen &&
+    opSeq === renameOpSeq &&
+    props.parentRoom.roomId === targetParentId
   try {
-    await chatStore.renameTopic(target.topicId, trimmed)
+    await chatStore.renameTopic(targetTopicId, trimmed)
+    if (!isCurrent()) return
     renamingTopic.value = null
     showFeedback({ message: '话题已重命名', kind: 'info' })
   } catch (error) {
+    if (!isCurrent()) return
     renameError.value = formatTopicError(error)
   } finally {
-    renameBusy.value = false
+    if (isCurrent()) {
+      renameBusy.value = false
+    }
   }
 }
 
@@ -1107,22 +1156,36 @@ const closeTopicConfirmDialog = () => {
 const executePendingTopicAction = async () => {
   const pending = pendingTopicAction.value
   if (!pending || topicConfirmBusy.value) return
+  const targetParentId = props.parentRoom.roomId
+  const targetTopicId = pending.topic.topicId
+  const capturedScope = railScopeGen
+  const opSeq = ++topicConfirmOpSeq
   topicConfirmBusy.value = true
   topicConfirmError.value = null
+  const isCurrent = () =>
+    !isUnmounted &&
+    capturedScope === railScopeGen &&
+    opSeq === topicConfirmOpSeq &&
+    props.parentRoom.roomId === targetParentId
   try {
     if (pending.kind === 'delete') {
-      await chatStore.deleteTopic(pending.topic.topicId)
+      await chatStore.deleteTopic(targetTopicId)
+      if (!isCurrent()) return
       pendingTopicAction.value = null
       showFeedback({ message: '话题已删除（本机工作目录文件不受影响）', kind: 'info' })
     } else {
-      await chatStore.leaveTopic(pending.topic.topicId)
+      await chatStore.leaveTopic(targetTopicId)
+      if (!isCurrent()) return
       pendingTopicAction.value = null
       showFeedback({ message: '已退出话题', kind: 'info' })
     }
   } catch (error) {
+    if (!isCurrent()) return
     topicConfirmError.value = formatTopicError(error)
   } finally {
-    topicConfirmBusy.value = false
+    if (isCurrent()) {
+      topicConfirmBusy.value = false
+    }
   }
 }
 
@@ -1135,26 +1198,42 @@ const toggleAddMemberPicker = () => {
 
 const handleAddTopicMember = async (userId: string) => {
   if (!props.activeTopic || addingMemberId.value) return
+  const targetTopicId = props.activeTopic.topicId
+  const capturedScope = railScopeGen
+  const opSeq = ++topicMemberOpSeq
   addingMemberId.value = userId
+  const isCurrent = () =>
+    !isUnmounted &&
+    capturedScope === railScopeGen &&
+    opSeq === topicMemberOpSeq &&
+    props.activeTopic?.topicId === targetTopicId
   try {
-    await chatStore.addTopicMembers(props.activeTopic.topicId, [userId])
+    await chatStore.addTopicMembers(targetTopicId, [userId])
+    if (!isCurrent()) return
     showFeedback({ message: '已邀请加入话题', kind: 'info' })
   } catch (error) {
+    if (!isCurrent()) return
     showFeedback({ message: formatTopicError(error), kind: 'error' })
   } finally {
-    addingMemberId.value = null
+    if (isCurrent()) {
+      addingMemberId.value = null
+    }
   }
 }
 
 const handleRemoveTopicMember = async (userId: string) => {
   if (!props.activeTopic) return
+  const targetTopicId = props.activeTopic.topicId
+  const capturedScope = railScopeGen
   try {
-    await chatStore.removeTopicMember(props.activeTopic.topicId, userId)
+    await chatStore.removeTopicMember(targetTopicId, userId)
+    if (isUnmounted || capturedScope !== railScopeGen || props.activeTopic?.topicId !== targetTopicId) return
     if (configuringTopicBot.value?.botId === userId) {
       configuringTopicBot.value = null
     }
     showFeedback({ message: '已将该成员移出话题', kind: 'info' })
   } catch (error) {
+    if (isUnmounted || capturedScope !== railScopeGen || props.activeTopic?.topicId !== targetTopicId) return
     showFeedback({ message: formatTopicError(error), kind: 'error' })
   }
 }
@@ -1259,24 +1338,37 @@ const closeGroupConfirm = () => {
 const executeGroupConfirm = async () => {
   const action = pendingGroupConfirm.value
   if (!action || groupConfirmBusy.value) return
+  const targetRoomId = props.parentRoom.roomId
+  const capturedScope = railScopeGen
+  const opSeq = ++groupConfirmOpSeq
   groupConfirmError.value = null
   groupConfirmBusy.value = true
+  const isCurrent = () =>
+    !isUnmounted &&
+    capturedScope === railScopeGen &&
+    opSeq === groupConfirmOpSeq &&
+    props.parentRoom.roomId === targetRoomId
   try {
     if (action.kind === 'remove-member') {
-      await chatStore.removeMember(props.parentRoom.roomId, action.targetUserId)
+      await chatStore.removeMember(targetRoomId, action.targetUserId)
+      if (!isCurrent()) return
       pendingGroupConfirm.value = null
       showFeedback({ message: '已移出该成员', kind: 'info' })
     } else {
-      await chatStore.transferGroupOwner(props.parentRoom.roomId, action.targetUserId)
+      await chatStore.transferGroupOwner(targetRoomId, action.targetUserId)
+      if (!isCurrent()) return
       pendingGroupConfirm.value = null
       showFeedback({ message: `已将群主转让给「${action.targetName}」`, kind: 'info' })
     }
   } catch (error) {
+    if (!isCurrent()) return
     const errMsg = formatRoomSettingsError(error)
     groupConfirmError.value = errMsg
     showFeedback({ message: errMsg, kind: 'error' })
   } finally {
-    groupConfirmBusy.value = false
+    if (isCurrent()) {
+      groupConfirmBusy.value = false
+    }
   }
 }
 
@@ -1314,6 +1406,12 @@ useMobileBackEntry(
 )
 
 const resetTopicDialogStates = () => {
+  railScopeGen += 1
+  announcementSaveOpSeq += 1
+  renameOpSeq += 1
+  topicConfirmOpSeq += 1
+  groupConfirmOpSeq += 1
+  topicMemberOpSeq += 1
   desktopContextMenu.value = null
   mobileActionTopic.value = null
   createModalOpen.value = false
@@ -1329,6 +1427,8 @@ const resetTopicDialogStates = () => {
   groupConfirmBusy.value = false
   groupConfirmError.value = null
   showAddMemberPicker.value = false
+  addingMemberId.value = null
+  savingAnnouncement.value = false
   announcementError.value = null
   announcementCardRef.value?.closeEdit()
 }
@@ -1352,18 +1452,23 @@ watch(
 )
 
 watch(
-  () =>
-    [
-      props.parentRoom.roomId,
-      props.activeTopic?.topicId ?? null,
-      props.activeTopic?.joined ?? false,
-      ownedEnabledBotIds.value.join(','),
-      sessionStore.sessionEpoch,
-      currentUserId.value
-    ] as const,
+  [
+    () => props.parentRoom.roomId,
+    () => props.activeTopic?.topicId ?? null,
+    () => props.activeTopic?.joined ?? false,
+    () => ownedEnabledBotIds.value.join(','),
+    () => sessionStore.sessionEpoch,
+    () => currentUserId.value
+  ],
   () => {
+    announcementSaveOpSeq += 1
+    topicMemberOpSeq += 1
+    desktopContextMenu.value = null
+    mobileActionTopic.value = null
     showAddMemberPicker.value = false
+    addingMemberId.value = null
     configuringTopicBot.value = null
+    savingAnnouncement.value = false
     announcementError.value = null
     announcementCardRef.value?.closeEdit()
     void loadGroupTopicBotConfigs()
@@ -1392,6 +1497,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  isUnmounted = true
   if (typeof window !== 'undefined') {
     window.removeEventListener('keydown', handleGlobalKeydown)
   }

@@ -308,6 +308,7 @@ const selectedIds = ref<string[]>([])
 const submitting = ref(false)
 const failedResults = ref<Array<{ id: string; label: string; error: string }>>([])
 const searchInputRef = ref<HTMLInputElement | null>(null)
+let inviteOpSeq = 0
 
 const memberIdSet = computed(() => new Set(props.members.map((m) => m.userId)))
 const ownedBotIdSet = computed(() => new Set(botAdminStore.ownedBotIds))
@@ -433,15 +434,18 @@ const handleClose = () => {
 async function runWithConcurrency<T, R>(
   items: readonly T[],
   concurrency: number,
-  worker: (item: T) => Promise<R>
-): Promise<Array<PromiseSettledResult<R>>> {
-  const results = new Array<PromiseSettledResult<R>>(items.length)
+  worker: (item: T) => Promise<R>,
+  shouldContinue?: () => boolean
+): Promise<Array<PromiseSettledResult<R> | undefined>> {
+  const results = new Array<PromiseSettledResult<R> | undefined>(items.length)
   let nextIndex = 0
   const workerCount = Math.min(Math.max(1, concurrency), items.length)
   const workers = Array.from({ length: workerCount }, async () => {
     while (nextIndex < items.length) {
+      if (shouldContinue && !shouldContinue()) break
       const current = nextIndex
       nextIndex += 1
+      if (shouldContinue && !shouldContinue()) break
       try {
         const value = await worker(items[current])
         results[current] = { status: 'fulfilled', value }
@@ -456,6 +460,9 @@ async function runWithConcurrency<T, R>(
 
 const submitInvites = async () => {
   if (submitting.value || selectedIds.value.length === 0) return
+  const targetRoomId = props.room.roomId
+  const opSeq = ++inviteOpSeq
+  const isActiveBatch = () => opSeq === inviteOpSeq && props.open && props.room.roomId === targetRoomId
   const targets = [...selectedIds.value]
   submitting.value = true
   failedResults.value = []
@@ -464,8 +471,11 @@ const submitInvites = async () => {
     const settled = await runWithConcurrency<string, RoomInviteResponseDto>(
       targets,
       MAX_INVITE_CONCURRENCY,
-      (targetId) => chatStore.inviteMember(props.room.roomId, targetId)
+      (targetId) => chatStore.inviteMember(targetRoomId, targetId),
+      isActiveBatch
     )
+
+    if (!isActiveBatch()) return
 
     let joined = 0
     let pending = 0
@@ -473,6 +483,7 @@ const submitInvites = async () => {
     const failures: Array<{ id: string; label: string; error: string }> = []
 
     settled.forEach((outcome, index) => {
+      if (!outcome) return
       const id = targets[index]
       if (outcome.status === 'fulfilled') {
         if (outcome.value.status === 'JOINED') {
@@ -520,7 +531,9 @@ const submitInvites = async () => {
       emit('close')
     }
   } finally {
-    submitting.value = false
+    if (opSeq === inviteOpSeq) {
+      submitting.value = false
+    }
   }
 }
 
@@ -533,12 +546,14 @@ useMobileBackEntry(
 )
 
 watch(
-  () => props.open,
-  (isOpen) => {
-    if (!isOpen) return
+  [() => props.open, () => props.room.roomId],
+  ([isOpen]) => {
+    inviteOpSeq += 1
+    submitting.value = false
     searchQuery.value = ''
     selectedIds.value = []
     failedResults.value = []
+    if (!isOpen) return
     if (!botAdminStore.botsLoaded && !botAdminStore.loadingBots) {
       void botAdminStore.loadBots().catch(() => {})
     }
@@ -564,6 +579,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  inviteOpSeq += 1
   if (typeof window !== 'undefined') {
     window.removeEventListener('keydown', handleKeydown)
   }

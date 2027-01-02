@@ -19,7 +19,12 @@ import { resolveEffectiveLayoutMode, resolveRouteFamily } from '@/router/webLayo
 
 export type V2ShellTab = 'chat' | 'groups' | 'contacts' | 'notifications' | 'bot' | 'profile'
 
-export function useV2Shell() {
+export interface UseV2ShellOptions {
+  /** 当外层模态遮罩（如桌面端账号设置弹窗）阻挡聊天界面时返回 true，抑制自动已读推进 */
+  isBlockedByOverlay?: () => boolean
+}
+
+export function useV2Shell(options: UseV2ShellOptions = {}) {
   const route = useRoute()
   const router = useRouter()
   const sessionStore = useV2SessionStore()
@@ -175,11 +180,24 @@ export function useV2Shell() {
     }
   )
 
+  const canAutoMarkActiveRoomRead = computed(() => {
+    if (!sessionStore.isAuthenticated) return false
+    if (activeTab.value !== 'chat') return false
+    if (options.isBlockedByOverlay?.()) return false
+    if (!chatStore.activeRoomId || chatStore.isActiveTopicUnjoined) return false
+    return true
+  })
+
+  const autoMarkReadPredicate = () => canAutoMarkActiveRoomRead.value
+  chatStore.setAutoMarkReadPredicate(autoMarkReadPredicate)
+
   const handleForegroundCalibrate = () => {
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
     if (sessionStore.isAuthenticated && chatStore.activeRoomId && !chatStore.isActiveTopicUnjoined) {
       void botStore.calibrateActiveRoomTasks()
-      void chatStore.markRoomRead(chatStore.activeRoomId).catch(() => {})
+      if (canAutoMarkActiveRoomRead.value) {
+        void chatStore.markRoomRead(chatStore.activeRoomId).catch(() => {})
+      }
     }
   }
 
@@ -238,6 +256,7 @@ export function useV2Shell() {
   })
 
   onBeforeUnmount(() => {
+    chatStore.setAutoMarkReadPredicate(null, autoMarkReadPredicate)
     botStore.stopRoomTaskPolling()
     setBotTerminalSelectRoomHandler(null)
     if (typeof document !== 'undefined') {

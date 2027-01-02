@@ -573,7 +573,15 @@ const showAllMutedTooltip = ref(false)
 const myNicknameRowRef = ref<InstanceType<typeof V2InlineFieldRow> | null>(null)
 const savingNickname = ref(false)
 const myNicknameError = ref<string | null>(null)
+let scopeGen = 0
+let groupNameSaveSeq = 0
+let groupAvatarOpSeq = 0
+let allMutedOpSeq = 0
 let nicknameSaveSeq = 0
+let confirmOpSeq = 0
+const botAvatarOpSeqById: Record<string, number> = {}
+const botNameOpSeqById: Record<string, number> = {}
+const botNickOpSeqById: Record<string, number> = {}
 let isUnmounted = false
 
 // A7 「我的助手」群级配置与原地修改
@@ -703,27 +711,41 @@ const loadGroupBotConfigs = async () => {
   }
 }
 
-watch(
-  () => props.room.roomId,
-  () => {
-    nicknameSaveSeq += 1
-    savingNickname.value = false
-    myNicknameError.value = null
-    myNicknameRowRef.value?.closeEdit(serverMyNickname.value)
-    editingGroupName.value = false
-    groupNameInput.value = props.room.name
-    groupNameError.value = null
-    showAllMutedTooltip.value = false
-    configuringBot.value = null
-    inviteModalOpen.value = false
-    roomBotConfigsByBotId.value = {}
-    pendingConfirm.value = null
-    confirmError.value = null
-    void chatStore.loadRoomMembers(props.room.roomId, { reset: true }).catch(() => {})
-    ensureOwnBotsLoaded()
-    void loadGroupBotConfigs()
-  }
-)
+watch([() => props.room.roomId, () => sessionStore.sessionEpoch, () => currentUserId.value], () => {
+  scopeGen += 1
+  groupNameSaveSeq += 1
+  groupAvatarOpSeq += 1
+  allMutedOpSeq += 1
+  nicknameSaveSeq += 1
+  confirmOpSeq += 1
+  botConfigsLoadSeq += 1
+  savingNickname.value = false
+  myNicknameError.value = null
+  myNicknameRowRef.value?.closeEdit(serverMyNickname.value)
+  editingGroupName.value = false
+  savingGroupName.value = false
+  groupNameInput.value = props.room.name
+  groupNameError.value = null
+  avatarBusy.value = false
+  togglingAllMuted.value = false
+  showAllMutedTooltip.value = false
+  configuringBot.value = null
+  inviteModalOpen.value = false
+  roomBotConfigsByBotId.value = {}
+  botAvatarBusyById.value = {}
+  botNameSavingById.value = {}
+  botNameErrorById.value = {}
+  botNickSavingById.value = {}
+  botNickErrorById.value = {}
+  for (const row of botNameRowRefs.values()) row.closeEdit()
+  for (const row of botNickRowRefs.values()) row.closeEdit()
+  pendingConfirm.value = null
+  confirmBusy.value = false
+  confirmError.value = null
+  void chatStore.loadRoomMembers(props.room.roomId, { reset: true }).catch(() => {})
+  ensureOwnBotsLoaded()
+  void loadGroupBotConfigs()
+})
 
 watch(
   () => props.room.name,
@@ -821,24 +843,38 @@ const saveGroupName = async () => {
     groupNameError.value = null
     return
   }
+  const targetRoomId = props.room.roomId
+  const capturedScope = scopeGen
+  const opSeq = ++groupNameSaveSeq
   savingGroupName.value = true
   groupNameError.value = null
+  const isCurrent = () =>
+    !isUnmounted && capturedScope === scopeGen && opSeq === groupNameSaveSeq && props.room.roomId === targetRoomId
   try {
-    await chatStore.updateGroupInfo(props.room.roomId, { name: trimmed })
+    await chatStore.updateGroupInfo(targetRoomId, { name: trimmed })
+    if (!isCurrent()) return
     editingGroupName.value = false
     emit('feedback', { message: '群名称已更新', kind: 'info' })
   } catch (error) {
+    if (!isCurrent()) return
     const msg = formatRoomSettingsError(error)
     groupNameError.value = msg
     emit('feedback', { message: msg, kind: 'error' })
   } finally {
-    savingGroupName.value = false
+    if (isCurrent()) {
+      savingGroupName.value = false
+    }
   }
 }
 
 const uploadGroupAvatar = async () => {
   if (avatarBusy.value) return
+  const targetRoomId = props.room.roomId
+  const capturedScope = scopeGen
+  const opSeq = ++groupAvatarOpSeq
   avatarBusy.value = true
+  const isCurrent = () =>
+    !isUnmounted && capturedScope === scopeGen && opSeq === groupAvatarOpSeq && props.room.roomId === targetRoomId
   try {
     const ctx = getV2CoreContext()
     const files = await ctx.platform.file.pickFiles({
@@ -846,21 +882,32 @@ const uploadGroupAvatar = async () => {
       multiple: false,
       maxBytes: MAX_AVATAR_BYTES
     })
-    if (files.length === 0) return
-    await chatStore.updateGroupInfo(props.room.roomId, { avatarFile: files[0] })
+    if (!isCurrent() || files.length === 0) return
+    await chatStore.updateGroupInfo(targetRoomId, { avatarFile: files[0] })
+    if (!isCurrent()) return
     emit('feedback', { message: '群头像已更新', kind: 'info' })
   } catch (error) {
+    if (!isCurrent()) return
     emit('feedback', { message: formatRoomSettingsError(error), kind: 'error' })
   } finally {
-    avatarBusy.value = false
+    if (isCurrent()) {
+      avatarBusy.value = false
+    }
   }
 }
 
 const clearGroupAvatar = async () => {
+  const targetRoomId = props.room.roomId
+  const capturedScope = scopeGen
+  const opSeq = ++groupAvatarOpSeq
+  const isCurrent = () =>
+    !isUnmounted && capturedScope === scopeGen && opSeq === groupAvatarOpSeq && props.room.roomId === targetRoomId
   try {
-    await chatStore.updateGroupInfo(props.room.roomId, { avatarUrl: null })
+    await chatStore.updateGroupInfo(targetRoomId, { avatarUrl: null })
+    if (!isCurrent()) return
     emit('feedback', { message: '群头像已恢复默认', kind: 'info' })
   } catch (error) {
+    if (!isCurrent()) return
     emit('feedback', { message: formatRoomSettingsError(error), kind: 'error' })
   }
 }
@@ -871,15 +918,24 @@ const toggleAllMutedTooltip = () => {
 
 const toggleAllMuted = async () => {
   if (togglingAllMuted.value) return
+  const targetRoomId = props.room.roomId
+  const capturedScope = scopeGen
+  const opSeq = ++allMutedOpSeq
   togglingAllMuted.value = true
+  const isCurrent = () =>
+    !isUnmounted && capturedScope === scopeGen && opSeq === allMutedOpSeq && props.room.roomId === targetRoomId
   try {
     const nextVal = !props.room.allMuted
-    await chatStore.setGroupAllMuted(props.room.roomId, nextVal)
+    await chatStore.setGroupAllMuted(targetRoomId, nextVal)
+    if (!isCurrent()) return
     emit('feedback', { message: nextVal ? '已开启全员禁言' : '已关闭全员禁言', kind: 'info' })
   } catch (error) {
+    if (!isCurrent()) return
     emit('feedback', { message: formatRoomSettingsError(error), kind: 'error' })
   } finally {
-    togglingAllMuted.value = false
+    if (isCurrent()) {
+      togglingAllMuted.value = false
+    }
   }
 }
 
@@ -887,9 +943,11 @@ const saveMyNickname = async (draftValue: string) => {
   if (savingNickname.value) return
   myNicknameError.value = null
   const targetRoomId = props.room.roomId
+  const capturedScope = scopeGen
   const requestSeq = ++nicknameSaveSeq
   savingNickname.value = true
-  const isLatestForRoom = () => !isUnmounted && requestSeq === nicknameSaveSeq && props.room.roomId === targetRoomId
+  const isLatestForRoom = () =>
+    !isUnmounted && capturedScope === scopeGen && requestSeq === nicknameSaveSeq && props.room.roomId === targetRoomId
   try {
     const res = await chatStore.updateMyRoomNickname(targetRoomId, draftValue)
     if (isLatestForRoom()) {
@@ -914,7 +972,17 @@ const saveMyNickname = async (draftValue: string) => {
 
 const uploadBotGlobalAvatar = async (bot: BotDetail) => {
   if (botAvatarBusyById.value[bot.botId]) return
-  botAvatarBusyById.value = { ...botAvatarBusyById.value, [bot.botId]: true }
+  const targetRoomId = props.room.roomId
+  const targetBotId = bot.botId
+  const capturedScope = scopeGen
+  const opSeq = (botAvatarOpSeqById[targetBotId] ?? 0) + 1
+  botAvatarOpSeqById[targetBotId] = opSeq
+  botAvatarBusyById.value = { ...botAvatarBusyById.value, [targetBotId]: true }
+  const isCurrent = () =>
+    !isUnmounted &&
+    capturedScope === scopeGen &&
+    botAvatarOpSeqById[targetBotId] === opSeq &&
+    props.room.roomId === targetRoomId
   try {
     const ctx = getV2CoreContext()
     const files = await ctx.platform.file.pickFiles({
@@ -922,61 +990,93 @@ const uploadBotGlobalAvatar = async (bot: BotDetail) => {
       multiple: false,
       maxBytes: MAX_AVATAR_BYTES
     })
-    if (files.length === 0) return
-    await botAdminStore.updateBot(bot.botId, { avatarFile: files[0] })
+    if (!isCurrent() || files.length === 0) return
+    await botAdminStore.updateBot(targetBotId, { avatarFile: files[0] })
     // 组件层联动刷新群成员缓存，严守 Layer 2 botAdmin 不反向 import Layer 3 chat
-    await chatStore.loadRoomMembers(props.room.roomId, { reset: true }).catch(() => {})
+    await chatStore.loadRoomMembers(targetRoomId, { reset: true }).catch(() => {})
+    if (!isCurrent()) return
     emit('feedback', { message: `已全局更新「${bot.displayName}」头像`, kind: 'info' })
   } catch (error) {
+    if (!isCurrent()) return
     emit('feedback', { message: formatHostRpcError(error), kind: 'error' })
   } finally {
-    const next = { ...botAvatarBusyById.value }
-    delete next[bot.botId]
-    botAvatarBusyById.value = next
+    if (isCurrent()) {
+      const next = { ...botAvatarBusyById.value }
+      delete next[targetBotId]
+      botAvatarBusyById.value = next
+    }
   }
 }
 
 const saveBotGlobalName = async (botId: string, nextName: string) => {
   const trimmed = nextName.trim()
   if (!trimmed || botNameSavingById.value[botId]) return
-  botNameSavingById.value = { ...botNameSavingById.value, [botId]: true }
-  botNameErrorById.value = { ...botNameErrorById.value, [botId]: null }
+  const targetRoomId = props.room.roomId
+  const targetBotId = botId
+  const capturedScope = scopeGen
+  const opSeq = (botNameOpSeqById[targetBotId] ?? 0) + 1
+  botNameOpSeqById[targetBotId] = opSeq
+  botNameSavingById.value = { ...botNameSavingById.value, [targetBotId]: true }
+  botNameErrorById.value = { ...botNameErrorById.value, [targetBotId]: null }
+  const isCurrent = () =>
+    !isUnmounted &&
+    capturedScope === scopeGen &&
+    botNameOpSeqById[targetBotId] === opSeq &&
+    props.room.roomId === targetRoomId
   try {
-    const updated = await botAdminStore.updateBot(botId, { displayName: trimmed })
+    const updated = await botAdminStore.updateBot(targetBotId, { displayName: trimmed })
     // 组件层同步刷新群成员缓存
-    await chatStore.loadRoomMembers(props.room.roomId, { reset: true }).catch(() => {})
-    botNameRowRefs.get(botId)?.closeEdit(updated.displayName)
+    await chatStore.loadRoomMembers(targetRoomId, { reset: true }).catch(() => {})
+    if (!isCurrent()) return
+    botNameRowRefs.get(targetBotId)?.closeEdit(updated.displayName)
     emit('feedback', { message: `已全局更新助手名称为「${updated.displayName}」`, kind: 'info' })
   } catch (error) {
+    if (!isCurrent()) return
     const msg = formatHostRpcError(error)
-    botNameErrorById.value = { ...botNameErrorById.value, [botId]: msg }
+    botNameErrorById.value = { ...botNameErrorById.value, [targetBotId]: msg }
     emit('feedback', { message: msg, kind: 'error' })
   } finally {
-    const next = { ...botNameSavingById.value }
-    delete next[botId]
-    botNameSavingById.value = next
+    if (isCurrent()) {
+      const next = { ...botNameSavingById.value }
+      delete next[targetBotId]
+      botNameSavingById.value = next
+    }
   }
 }
 
 const saveBotGroupNickname = async (botId: string, nextNick: string) => {
   if (botNickSavingById.value[botId]) return
-  botNickSavingById.value = { ...botNickSavingById.value, [botId]: true }
-  botNickErrorById.value = { ...botNickErrorById.value, [botId]: null }
+  const targetRoomId = props.room.roomId
+  const targetBotId = botId
+  const capturedScope = scopeGen
+  const opSeq = (botNickOpSeqById[targetBotId] ?? 0) + 1
+  botNickOpSeqById[targetBotId] = opSeq
+  botNickSavingById.value = { ...botNickSavingById.value, [targetBotId]: true }
+  botNickErrorById.value = { ...botNickErrorById.value, [targetBotId]: null }
+  const isCurrent = () =>
+    !isUnmounted &&
+    capturedScope === scopeGen &&
+    botNickOpSeqById[targetBotId] === opSeq &&
+    props.room.roomId === targetRoomId
   try {
-    const res = await chatStore.updateGroupBotNickname(props.room.roomId, botId, nextNick)
-    botNickRowRefs.get(botId)?.closeEdit(res.nicknameInRoom ?? '')
+    const res = await chatStore.updateGroupBotNickname(targetRoomId, targetBotId, nextNick)
+    if (!isCurrent()) return
+    botNickRowRefs.get(targetBotId)?.closeEdit(res.nicknameInRoom ?? '')
     emit('feedback', {
       message: res.nicknameInRoom ? 'Bot 群昵称已更新' : 'Bot 群昵称已恢复默认',
       kind: 'info'
     })
   } catch (error) {
+    if (!isCurrent()) return
     const msg = formatRoomSettingsError(error)
-    botNickErrorById.value = { ...botNickErrorById.value, [botId]: msg }
+    botNickErrorById.value = { ...botNickErrorById.value, [targetBotId]: msg }
     emit('feedback', { message: msg, kind: 'error' })
   } finally {
-    const next = { ...botNickSavingById.value }
-    delete next[botId]
-    botNickSavingById.value = next
+    if (isCurrent()) {
+      const next = { ...botNickSavingById.value }
+      delete next[targetBotId]
+      botNickSavingById.value = next
+    }
   }
 }
 
@@ -1039,36 +1139,48 @@ const requestDissolveGroup = () => {
 const executePendingConfirm = async () => {
   const action = pendingConfirm.value
   if (!action || confirmBusy.value) return
+  const targetRoomId = props.room.roomId
+  const capturedScope = scopeGen
+  const opSeq = ++confirmOpSeq
   confirmError.value = null
   confirmBusy.value = true
+  const isCurrent = () =>
+    !isUnmounted && capturedScope === scopeGen && opSeq === confirmOpSeq && props.room.roomId === targetRoomId
   try {
     if (action.kind === 'remove-member') {
-      await chatStore.removeMember(props.room.roomId, action.targetUserId)
+      await chatStore.removeMember(targetRoomId, action.targetUserId)
+      if (!isCurrent()) return
       pendingConfirm.value = null
       confirmError.value = null
       emit('feedback', { message: '已移出该成员', kind: 'info' })
     } else if (action.kind === 'transfer-owner') {
-      await chatStore.transferGroupOwner(props.room.roomId, action.targetUserId)
+      await chatStore.transferGroupOwner(targetRoomId, action.targetUserId)
+      if (!isCurrent()) return
       pendingConfirm.value = null
       confirmError.value = null
       emit('feedback', { message: `已将群主转让给「${action.targetName}」`, kind: 'info' })
     } else if (action.kind === 'leave') {
-      await chatStore.leaveGroup(props.room.roomId)
+      await chatStore.leaveGroup(targetRoomId)
+      if (!isCurrent()) return
       pendingConfirm.value = null
       confirmError.value = null
       emit('left-room')
     } else {
-      await chatStore.dissolveGroup(props.room.roomId)
+      await chatStore.dissolveGroup(targetRoomId)
+      if (!isCurrent()) return
       pendingConfirm.value = null
       confirmError.value = null
       emit('left-room')
     }
   } catch (error) {
+    if (!isCurrent()) return
     const errMessage = formatRoomSettingsError(error)
     confirmError.value = errMessage
     emit('feedback', { message: errMessage, kind: 'error' })
   } finally {
-    confirmBusy.value = false
+    if (isCurrent()) {
+      confirmBusy.value = false
+    }
   }
 }
 </script>

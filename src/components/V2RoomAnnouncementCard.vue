@@ -114,6 +114,7 @@ import { MAX_ROOM_ANNOUNCEMENT_LENGTH } from '@/core/types'
 
 const props = withDefaults(
   defineProps<{
+    scopeKey?: string
     title?: string
     announcement?: string | null
     canEdit?: boolean
@@ -122,6 +123,7 @@ const props = withDefaults(
     testIdPrefix?: string
   }>(),
   {
+    scopeKey: '',
     title: '群公告',
     announcement: null,
     canEdit: false,
@@ -157,6 +159,16 @@ const canToggleExpand = computed(() => {
   const lineBreaks = (text.match(/\n/g) ?? []).length
   return lineBreaks >= 2 || Array.from(text).length > 68
 })
+
+watch(
+  () => props.scopeKey,
+  () => {
+    editing.value = false
+    expanded.value = false
+    draft.value = ''
+    localError.value = null
+  }
+)
 
 watch(
   () => [props.title, props.announcement] as const,

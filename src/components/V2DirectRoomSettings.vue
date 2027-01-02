@@ -344,7 +344,7 @@
 
 <script setup lang="ts">
 import { Bot, Copy, Cpu, Pencil, RefreshCw, Shield, ShieldOff } from 'lucide-vue-next'
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useBotRuntimeCascade } from '@/components/useBotRuntimeCascade'
 import V2GroupBotConfigModal from '@/components/V2GroupBotConfigModal.vue'
 import V2InlineFieldRow from '@/components/V2InlineFieldRow.vue'
@@ -396,7 +396,15 @@ const formReasoningEffort = ref('')
 const showMainFrameworkSwitchConfirm = ref(false)
 const savingGlobal = ref(false)
 const globalFormError = ref<string | null>(null)
+let scopeGen = 0
 let topicConfigLoadSeq = 0
+let remarkSaveOpSeq = 0
+let globalSaveOpSeq = 0
+let isUnmounted = false
+
+onBeforeUnmount(() => {
+  isUnmounted = true
+})
 
 const isBotPeer = computed(
   () => isBotAccount(props.room.peerUser) || isBotAccount({ id: props.room.peerUserId ?? undefined })
@@ -505,7 +513,7 @@ const loadTopicBotConfigIfNeeded = async () => {
   const botId = ownedBot.value.botId
   try {
     const items = await chatStore.loadRoomBotConfigs(topicId)
-    if (seq !== topicConfigLoadSeq || props.activeTopic?.topicId !== topicId) return
+    if (isUnmounted || seq !== topicConfigLoadSeq || props.activeTopic?.topicId !== topicId) return
     topicBotConfig.value = items.find((item) => item.botId === botId) ?? null
   } catch {
     // ignore transient load failures
@@ -519,19 +527,30 @@ const loadNonOwnerRuntimeMetaIfNeeded = () => {
 }
 
 watch(
-  () =>
-    [
-      props.room.roomId,
-      props.room.peerUserId,
-      props.activeTopic?.topicId ?? null,
-      ownedBot.value?.botId ?? null
-    ] as const,
+  [
+    () => props.room.roomId,
+    () => props.room.peerUserId,
+    () => props.activeTopic?.topicId ?? null,
+    () => ownedBot.value?.botId ?? null,
+    () => sessionStore.sessionEpoch,
+    () => sessionStore.currentAccount?.id ?? ''
+  ],
   () => {
+    scopeGen += 1
+    topicConfigLoadSeq += 1
+    remarkSaveOpSeq += 1
+    globalSaveOpSeq += 1
+    savingRemark.value = false
     directRemarkError.value = null
     remarkRowRef.value?.closeEdit(props.room.remark ?? '')
     editingMainGlobal.value = false
     topicConfigModalOpen.value = false
+    topicBotConfig.value = null
+    formFrameworkId.value = ''
+    formModelId.value = ''
+    formReasoningEffort.value = ''
     showMainFrameworkSwitchConfirm.value = false
+    savingGlobal.value = false
     globalFormError.value = null
     if (isBotPeer.value && ownedBot.value) {
       void loadTopicBotConfigIfNeeded()
@@ -580,9 +599,19 @@ const requestSaveMainGlobal = async () => {
 
 const executeSaveMainGlobal = async () => {
   if (!ownedBot.value || savingGlobal.value) return
+  const targetRoomId = props.room.roomId
+  const targetBotId = ownedBot.value.botId
+  const capturedScope = scopeGen
+  const opSeq = ++globalSaveOpSeq
   savingGlobal.value = true
   globalFormError.value = null
   showMainFrameworkSwitchConfirm.value = false
+  const isCurrent = () =>
+    !isUnmounted &&
+    capturedScope === scopeGen &&
+    opSeq === globalSaveOpSeq &&
+    props.room.roomId === targetRoomId &&
+    ownedBot.value?.botId === targetBotId
   try {
     const nextFw = normalizeOptional(formFrameworkId.value)
     const nextModel = nextFw ? normalizeOptional(formModelId.value) : null
@@ -592,19 +621,23 @@ const executeSaveMainGlobal = async () => {
         : nextFw && formModelId.value === (ownedBot.value.modelId ?? '')
           ? normalizeOptional(formReasoningEffort.value)
           : null
-    await botAdminStore.updateBot(ownedBot.value.botId, {
+    await botAdminStore.updateBot(targetBotId, {
       frameworkId: nextFw,
       modelId: nextModel,
       reasoningEffort: nextEffort
     })
+    if (!isCurrent()) return
     editingMainGlobal.value = false
     emit('feedback', { message: 'Bot 全局默认配置已保存', kind: 'info' })
   } catch (error) {
+    if (!isCurrent()) return
     const msg = formatHostRpcError(error)
     globalFormError.value = msg
     emit('feedback', { message: msg, kind: 'error' })
   } finally {
-    savingGlobal.value = false
+    if (isCurrent()) {
+      savingGlobal.value = false
+    }
   }
 }
 
@@ -626,28 +659,45 @@ const handleTopicBotConfigSaved = (updated: UpdateRoomBotConfigResponseDto) => {
 
 const saveDirectRemark = async (draftValue: string) => {
   if (!props.room.peerUserId || savingRemark.value) return
+  const targetRoomId = props.room.roomId
+  const targetPeerUserId = props.room.peerUserId
+  const capturedScope = scopeGen
+  const opSeq = ++remarkSaveOpSeq
   savingRemark.value = true
   directRemarkError.value = null
+  const isCurrent = () =>
+    !isUnmounted &&
+    capturedScope === scopeGen &&
+    opSeq === remarkSaveOpSeq &&
+    props.room.roomId === targetRoomId &&
+    props.room.peerUserId === targetPeerUserId
   try {
-    await contactsStore.updateRemark(props.room.peerUserId, draftValue)
+    await contactsStore.updateRemark(targetPeerUserId, draftValue)
+    if (!isCurrent()) return
     const msg = draftValue.trim() ? '好友备注已更新' : '好友备注已清空'
     remarkRowRef.value?.closeEdit(draftValue.trim())
     emit('feedback', { message: msg, kind: 'info' })
   } catch (error) {
+    if (!isCurrent()) return
     const msg = formatRoomSettingsError(error)
     directRemarkError.value = msg
     emit('feedback', { message: msg, kind: 'error' })
   } finally {
-    savingRemark.value = false
+    if (isCurrent()) {
+      savingRemark.value = false
+    }
   }
 }
 
 const toggleBlockUser = async (userId: string) => {
+  const capturedScope = scopeGen
   const nextBlocked = !contactsStore.isUserBlocked(userId)
   try {
     await contactsStore.setBlocked(userId, nextBlocked)
+    if (isUnmounted || capturedScope !== scopeGen) return
     emit('feedback', { message: nextBlocked ? '已拉黑该用户' : '已取消拉黑', kind: 'info' })
   } catch (error) {
+    if (isUnmounted || capturedScope !== scopeGen) return
     emit('feedback', { message: formatRoomSettingsError(error), kind: 'error' })
   }
 }
